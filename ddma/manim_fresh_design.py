@@ -27,10 +27,11 @@ _ZW = "\u200b\ue020\uf000\uf001"
 def normalize_eq(text):
     """Canonical form for equation comparison (catalog membership, reuse)."""
     t = str(text or "")
+    t = re.sub(r"\ue020\s*=", "≠", t)
     for ch in _ZW:
         t = t.replace(ch, "")
     t = re.sub(r"\s+", " ", t).strip()
-    t = re.sub(r"(\s\d+)+$", "", t).strip()
+    t = re.sub(r"(?<![=+\-−⋅×/≡≠])(\s\d+)+$", "", t).strip()
     return t
 
 
@@ -49,16 +50,26 @@ def hook_sentence(transcript):
 
 
 class _DisplayMathParser(HTMLParser):
-    """Collect text strictly inside span.katex-display blocks + section head."""
+    """Collect text strictly inside span.katex-display blocks + section head.
+
+    Understands KaTeX HTML structure (mfrac, sqrt, msupsub, \ue020 negation)
+    so fractions, square roots, subscripts, and negated operators extract cleanly.
+    """
 
     def __init__(self):
         super().__init__()
         self.depth = 0
-        self.buf = []
         self.blocks = []
         self.section = ""
         self._in_head = False
         self._head = ""
+        self._stack = []
+
+    def _cur_buf(self):
+        for frame in reversed(self._stack):
+            if frame["buf"] is not None:
+                return frame["buf"]
+        return None
 
     def handle_starttag(self, tag, attrs):
         if tag in ("h1", "h2", "h3"):
@@ -69,15 +80,47 @@ class _DisplayMathParser(HTMLParser):
             cls = ""
             for k, v in attrs:
                 if k == "class":
-                    cls = v
-            if "katex-display" in cls:
+                    cls = v or ""
+            cls_tokens = set(cls.split())
+            if "katex-display" in cls_tokens:
                 if self.depth == 0:
-                    self.buf = []
+                    self._stack = [{"type": "root", "buf": []}]
+                else:
+                    self._stack.append({"type": "span", "buf": None})
                 self.depth += 1
-                self.buf.append(' ')
+                cb = self._cur_buf()
+                if cb is not None:
+                    cb.append(" ")
             elif self.depth > 0:
                 self.depth += 1
-                self.buf.append(' ')
+                if "mfrac" in cls_tokens:
+                    self._stack.append({"type": "mfrac", "buf": None, "parts": []})
+                elif "frac-line" in cls_tokens:
+                    self._stack.append({"type": "ignore", "buf": []})
+                elif "vlist-s" in cls_tokens:
+                    self._stack.append({"type": "ignore", "buf": []})
+                elif "sqrt" in cls_tokens:
+                    self._stack.append({"type": "sqrt", "buf": []})
+                elif "msupsub" in cls_tokens:
+                    self._stack.append({"type": "msupsub", "buf": []})
+                else:
+                    is_mfrac_row = False
+                    for frame in reversed(self._stack):
+                        if frame["type"] in ("sqrt", "msupsub"):
+                            break
+                        if frame["type"] == "mfrac":
+                            for k, v in attrs:
+                                if k == "style" and "top:" in (v or ""):
+                                    is_mfrac_row = True
+                                    break
+                            break
+                    if is_mfrac_row:
+                        self._stack.append({"type": "mfrac_part", "buf": []})
+                    else:
+                        self._stack.append({"type": "span", "buf": None})
+                        cb = self._cur_buf()
+                        if cb is not None:
+                            cb.append(" ")
 
     def handle_endtag(self, tag):
         if tag in ("h1", "h2", "h3"):
@@ -87,18 +130,104 @@ class _DisplayMathParser(HTMLParser):
             return
         if tag == "span" and self.depth > 0:
             self.depth -= 1
-            self.buf.append(' ')
-            if self.depth == 0:
-                txt = re.sub(r"\s+", " ", "".join(self.buf)).strip()
+            frame = self._stack.pop() if self._stack else {"type": "span", "buf": None}
+            ftype = frame["type"]
+            if ftype == "mfrac_part":
+                part_txt = re.sub(r"\s+", " ", "".join(frame["buf"])).strip()
+                if part_txt:
+                    for pframe in reversed(self._stack):
+                        if pframe["type"] == "mfrac":
+                            pframe["parts"].append(part_txt)
+                            break
+            elif ftype == "mfrac":
+                parts = frame.get("parts") or []
+                cb = self._cur_buf()
+                if cb is not None:
+                    if len(parts) == 2:
+                        denom, numer = parts[0], parts[1]
+                        n_str = f"( {numer} )" if " " in numer else numer
+                        d_str = f"( {denom} )" if " " in denom else denom
+                        cb.append(f" {n_str} / {d_str} ")
+                    elif parts:
+                        cb.append(" " + " ".join(parts) + " ")
+            elif ftype == "sqrt":
+                inner = re.sub(r"\s+", " ", "".join(frame["buf"])).strip()
+                cb = self._cur_buf()
+                if cb is not None and inner:
+                    cb.append(f" √({inner}) " if " " in inner else f" √{inner} ")
+            elif ftype == "msupsub":
+                sub_txt = re.sub(r"\s+", "", "".join(frame["buf"])).strip()
+                cb = self._cur_buf()
+                if cb is not None and sub_txt:
+                    while cb and cb[-1] == " ":
+                        cb.pop()
+                    if cb and re.search(r"[A-Za-z0-9\u0370-\u03ff]$", cb[-1]) and sub_txt.isdigit():
+                        cb[-1] = cb[-1] + "_" + sub_txt
+                    else:
+                        cb.append(" " + sub_txt)
+                    cb.append(" ")
+            elif ftype == "root":
+                raw = "".join(frame["buf"])
+                raw = re.sub(r"\ue020\s*=", "≠", raw)
+                txt = re.sub(r"\s+", " ", raw).strip()
                 if len(txt) > 4:
                     self.blocks.append({"section": self.section, "text": txt})
-                self.buf = []
+            else:
+                cb = self._cur_buf()
+                if cb is not None:
+                    cb.append(" ")
 
     def handle_data(self, data):
         if self._in_head:
             self._head += data
         elif self.depth > 0:
-            self.buf.append(data)
+            cb = self._cur_buf()
+            if cb is not None:
+                cb.append(data)
+
+
+def _tex_to_readable_norm(tex):
+    """Fallback readable plain-unicode equation norm from a TeX string."""
+    t = str(tex or "").strip()
+    if not t:
+        return ""
+    if r"\begin{pmatrix}" in t:
+        def _fmt_mat(m):
+            rows = [r.strip() for r in m.group(1).split(r"\\") if r.strip()]
+            r_strs = [" ".join(c.strip() for c in r.split("&")) for r in rows]
+            return "( " + " ; ".join(r_strs) + " )"
+        t = re.sub(r"\\begin\{pmatrix\}([\s\S]*?)\\end\{pmatrix\}", _fmt_mat, t)
+    t = re.sub(r"\\frac\{([^{}]+)\}\{\\sqrt\{([^{}]+)\}\}", r"( \1 ) / √\2", t)
+    t = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"( \1 ) / ( \2 )", t)
+    t = re.sub(r"\\sqrt\{([^{}]+)\}", r"√\1", t)
+    t = re.sub(r"_\{([^{}]+)\}", r"_\1", t)
+    t = re.sub(r"\^\{([^{}]+)\}", r"^\1", t)
+    repls = [
+        (r"\equiv", "≡"), (r"\neq", "≠"), (r"\cdot", "⋅"), (r"\times", "×"),
+        (r"\sum", "∑"), (r"\forall", "∀"), (r"\in", "∈"), (r"\mathbb{O}", "O"),
+        (r"\mathbb{R}", "R"), (r"\mathbb{E}", "E"), (r"\mathcal{M}", "M"),
+        (r"\mathrm{KL}", "KL"), (r"\mathrm{thermal}", "thermal"),
+        (r"\alpha", "α"), (r"\beta", "β"), (r"\eta", "η"), (r"\rho", "ρ"),
+        (r"\Delta", "Δ"), (r"\left", ""), (r"\right", ""), (r"\quad", " "),
+        (r"\;", " "), (r"\,", " "), ("-", "−"),
+    ]
+    for k, v in repls:
+        t = t.replace(k, v)
+    t = re.sub(r"\\text\{([^{}]*)\}", r"\1", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def _is_broken_equation_norm(norm):
+    """Return True if an extracted equation norm is truncated or missing a side."""
+    n = str(norm or "").strip()
+    if not n or len(n) < 3:
+        return True
+    if n[-1] in ("=", "+", "-", "−", "⋅", "×", "/", "≡", "≠"):
+        return True
+    if n[0] in ("=", "⋅", "×", "/", "≡", "≠"):
+        return True
+    return False
 
 
 def _src_markdown_display_blocks(ep_num):
@@ -144,7 +273,10 @@ def fetch_episode_equations(ep_num, cache_path=None, refresh=False):
     if os.path.exists(cache_path) and not refresh:
         try:
             with open(cache_path, "r", encoding="utf-8") as f:
-                catalog = json.load(f)
+                loaded = json.load(f)
+            if isinstance(loaded, list) and loaded and not any(
+                    _is_broken_equation_norm(c.get("norm", "")) for c in loaded if isinstance(c, dict)):
+                catalog = loaded
         except Exception:
             catalog = None
     if catalog is None:
@@ -154,27 +286,40 @@ def fetch_episode_equations(ep_num, cache_path=None, refresh=False):
             html_text = r.read().decode("utf-8", "replace")
         parser = _DisplayMathParser()
         parser.feed(html_text)
+        md_blocks = _src_markdown_display_blocks(ep_num)
         catalog = []
         seen = set()
-        for b in parser.blocks:
+        for idx, b in enumerate(parser.blocks):
             norm = normalize_eq(b["text"])
-            if len(norm) < 6 or norm in seen:
+            tex = md_blocks[idx] if idx < len(md_blocks) else resolve_catalog_tex({"norm": norm}, idx=idx, ep_num=ep_num)
+            if _is_broken_equation_norm(norm) and tex:
+                norm = _tex_to_readable_norm(tex)
+            if _is_broken_equation_norm(norm) or len(norm) < 5 or norm in seen:
                 continue
             seen.add(norm)
-            catalog.append({"section": b["section"], "text": b["text"][:400],
-                            "norm": norm})
+            entry = {"section": b["section"], "text": b["text"][:400], "norm": norm}
+            if tex:
+                entry["tex"] = tex
+            catalog.append(entry)
         try:
             os.makedirs(os.path.dirname(cache_path), exist_ok=True)
             with open(cache_path, "w", encoding="utf-8") as f:
                 json.dump(catalog, f, ensure_ascii=False, indent=1)
         except Exception:
             pass
+    cleaned_catalog = []
     for idx, entry in enumerate(catalog):
-        if isinstance(entry, dict) and not entry.get("tex"):
+        if not isinstance(entry, dict):
+            continue
+        if not entry.get("tex"):
             tex = resolve_catalog_tex(entry, idx=idx, ep_num=ep_num)
             if tex:
                 entry["tex"] = tex
-    return catalog
+        if _is_broken_equation_norm(entry.get("norm", "")) and entry.get("tex"):
+            entry["norm"] = _tex_to_readable_norm(entry["tex"])
+        if not _is_broken_equation_norm(entry.get("norm", "")):
+            cleaned_catalog.append(entry)
+    return cleaned_catalog
 
 
 _FRESH_PROMPT = """You design ONE sustained Manim artifact for a single podcast clip.
@@ -194,7 +339,7 @@ NEW DESIGN RULES (absolute):
 1. ONE design call for this clip; output ONE artifact: the clip title first, plus AT MOST ONE of: (a) an equation from the catalog above, (b) one diagram, (c) one anchor (a label + arrow keyed to the hook sentence below). Never a list of per-beat scenes. Never a figurative cartoon, never an archetype.
 2. Equation ONLY if it is that clip's own (it must match the transcript topic). If none fits, choose diagram or anchor. If the clip has no suitable artifact at all, choose anchor with the title words as the label (title-only is retired; never emit it).
 3. Hook sentence (first sentence, for the anchor fallback): {hook}
-4. Formula reuse across clips is allowed only when the equation genuinely belongs to both clips; it is reported, never silent.
+4. Formula reuse across clips is allowed only when the equation genuinely belongs to both clips; it is reported, never silent.{context_block}
 
 Return ONLY a JSON object, no other text:
 {{"kind": "equation|diagram|anchor",
@@ -208,25 +353,20 @@ Return ONLY a JSON object, no other text:
 def compose_design_prompt(transcript, title, body_duration, catalog,
                           prior_equations=None, hook=None, directive=None,
                           kind=None, equation_ref=None, diagram=None,
-                          anchor_label=None, anchor_hook=None):
+                          diagram_text=None, anchor_label=None,
+                          anchor_hook=None, rerender=False):
     """Compose the full effective prompt the design system uses for a clip."""
     transcript = str(transcript or "").strip()
     title = str(title or "Deep Dive").strip()
     body_duration = float(body_duration or 120.0)
-    catalog = list(catalog or [])
+    catalog = [c for c in (catalog or [])
+               if isinstance(c, dict) and not _is_broken_equation_norm(c.get("norm", ""))]
     prior = prior_equations or {}
     if hook is None:
         hook = hook_sentence(transcript)
     cat_lines = [f"[{i}] ({c.get('section', '')[:60]}) {c.get('norm', '')[:200]}"
                  for i, c in enumerate(catalog)]
     sents = split_sentences(transcript)
-    prompt = _FRESH_PROMPT.format(
-        transcript=transcript[:6000], title=title,
-        body_duration=body_duration, n_sent=len(sents),
-        sent_list=json.dumps(sents[:12], ensure_ascii=False)[:1500],
-        catalog="\n".join(cat_lines) if cat_lines else "(none)",
-        prior=json.dumps(prior, ensure_ascii=False)[:800] or "(none)",
-        hook=str(hook)[:300])
     struct_parts = []
     k_clean = str(kind or "").strip().lower()
     if k_clean in ("formula", "equation", "anchor", "diagram"):
@@ -234,19 +374,46 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
         struct_parts.append(f"kind={k_norm.upper()}")
         if k_norm == "formula" and equation_ref is not None and str(equation_ref) != "":
             struct_parts.append(f"equation_ref={equation_ref}")
-        elif k_norm == "diagram" and diagram:
-            struct_parts.append(f"diagram={str(diagram).strip().lower()}")
+        elif k_norm == "diagram":
+            if diagram:
+                struct_parts.append(f"diagram={str(diagram).strip().lower()}")
+            if diagram_text is not None and str(diagram_text).strip() != "":
+                struct_parts.append(f"diagram_text={str(diagram_text).strip()[:220]!r}")
         elif k_norm == "anchor":
             if anchor_label:
                 struct_parts.append(f"anchor_label={str(anchor_label).strip().upper()[:32]!r}")
             if anchor_hook:
                 struct_parts.append(f"anchor_hook={str(anchor_hook).strip()[:220]!r}")
+    ctx_lines = []
     if struct_parts:
-        prompt += "\nStructured design parameters: " + ", ".join(struct_parts)
+        ctx_lines.append("Structured design parameters: " + ", ".join(struct_parts))
+        if rerender:
+            ctx_lines.append(
+                "Design mode: RE-RENDER — the structured design parameters above "
+                "explicitly decide the artifact choice (they override fresh selection).")
+        else:
+            ctx_lines.append(
+                "Design mode: CONFIGURED / FRESH DESIGN — when structured design "
+                "parameters are set above (or on Re-render), they explicitly override "
+                "fresh selection; otherwise choose the best artifact under the rules above.")
+    else:
+        ctx_lines.append(
+            "Design mode: FRESH DESIGN — choose the best artifact for this clip "
+            "under the rules above.")
     if directive and str(directive).strip():
-        prompt += ("\nUser design instruction for this clip (honor it; the "
-                   "catalog-membership rule still applies): "
-                   + str(directive).strip()[:300])
+        ctx_lines.append(
+            "User design instruction for this clip (honor it; the "
+            "catalog-membership rule still applies): "
+            + str(directive).strip()[:300])
+    context_block = ("\n\n" + "\n".join(ctx_lines)) if ctx_lines else ""
+    prompt = _FRESH_PROMPT.format(
+        transcript=transcript[:6000], title=title,
+        body_duration=body_duration, n_sent=len(sents),
+        sent_list=json.dumps(sents, ensure_ascii=False),
+        catalog="\n".join(cat_lines) if cat_lines else "(none)",
+        prior=json.dumps(prior, ensure_ascii=False)[:800] or "(none)",
+        hook=str(hook)[:300],
+        context_block=context_block)
     return prompt
 
 
@@ -295,7 +462,21 @@ def _wrap_lines(text, width=38):
     return chr(10).join(lines) if lines else ""
 
 
-def _build_stages(title, kind, visual, transcript, body_duration):
+def default_diagram_stage_text(transcript, title="Deep Dive"):
+    """Default transcript-derived stage text shown on the first diagram stage."""
+    sents = split_sentences(transcript)
+    if not sents:
+        return str(title or "Deep Dive")
+    rest = sents[1:]
+    if not rest:
+        return sents[0][:220]
+    n_build = min(5, max(1, len(rest)))
+    per = max(1, (len(rest) + n_build - 1) // n_build)
+    return " ".join(rest[:per])[:220]
+
+
+def _build_stages(title, kind, visual, transcript, body_duration,
+                  diagram_text=None):
     """Stages at sentence boundaries: title stage, then build stages of the
     ONE visual. Returns (stages, reports)."""
     sents = split_sentences(transcript)
@@ -310,6 +491,9 @@ def _build_stages(title, kind, visual, transcript, body_duration):
             groups.append(rest[i:i + per])
     lens = [max(1, sum(len(s) for s in g)) for g in groups]
     total = float(sum(lens))
+    diag_override = (str(diagram_text).strip()[:220]
+                     if (kind == "diagram" and diagram_text is not None and str(diagram_text).strip() != "")
+                     else None)
     stages, t = [], 0.0
     for gi, g in enumerate(groups):
         dur = max(3.0, body_duration * lens[gi] / total)
@@ -320,7 +504,7 @@ def _build_stages(title, kind, visual, transcript, body_duration):
             skind, text = "title", title
         else:
             skind = kind if kind in ("formula", "diagram", "anchor") else "title"
-            text = " ".join(g)[:220]
+            text = diag_override if (skind == "diagram" and diag_override is not None) else " ".join(g)[:220]
         frac = (gi) / max(1, len(groups) - 1) if len(groups) > 1 else 1.0
         stages.append({"start": start, "end": end, "kind": skind,
                        "title": title, "text": text,
@@ -344,8 +528,8 @@ def _normalize_anchor_label(raw_label, fallback_title):
 def design_clip_artifact(transcript, title, body_duration, catalog,
                          genai_mod=None, prior_equations=None, clip_num=None,
                          directive=None, kind=None, equation_ref=None,
-                         diagram=None, anchor_label=None, anchor_hook=None,
-                         prompt_override=None):
+                         diagram=None, diagram_text=None, anchor_label=None,
+                         anchor_hook=None, prompt_override=None):
     """Fresh-cast ONE artifact. Returns (storyboard_design_dict, reports).
 
     Never reads caches or plan scenes. The returned equation (if any) is
@@ -354,10 +538,10 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     is honored deterministically: unnegated "anchor" forces kind anchor;
     an equation name picks the best-matching catalog member (never
     invented); anything else acts as a topic hint. Structured parameters
-    (kind, equation_ref, diagram, anchor_label, anchor_hook, prompt_override)
-    from the Manim configurator are resolved deterministically with full
-    catalog-guard enforcement. Empty directive + no structured params means
-    exactly the historical behavior (no extra keys are stored).
+    (kind, equation_ref, diagram, diagram_text, anchor_label, anchor_hook,
+    prompt_override) from the Manim configurator are resolved deterministically
+    with full catalog-guard enforcement. Empty directive + no structured params
+    means exactly the historical behavior (no extra keys are stored).
     """
     reports = []
     transcript = str(transcript or "").strip()
@@ -367,6 +551,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     prior = prior_equations or {}
     directive = str(directive or "").strip()
     p_override = str(prompt_override or "").strip()
+    d_text = str(diagram_text).strip()[:220] if (diagram_text is not None and str(diagram_text).strip() != "") else ""
     req_kind = str(kind or "").strip().lower()
     if req_kind == "equation":
         req_kind = "formula"
@@ -374,6 +559,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
         req_kind in ("formula", "anchor", "diagram")
         or (equation_ref is not None and str(equation_ref).strip() != "")
         or (diagram is not None and str(diagram).strip() != "")
+        or d_text
         or (anchor_label is not None and str(anchor_label).strip() != "")
         or (anchor_hook is not None and str(anchor_hook).strip() != "")
         or p_override
@@ -573,13 +759,21 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
             d = "groundzero"
         kind_out = "diagram"
         visual = {"type": "diagram", "diagram": d}
+        if d_text:
+            visual["diagram_text"] = d_text
+            outcome_parts.append("diagram-text: override")
+            reports.append("diagram-text: override")
+        elif has_structured or diagram_text is not None:
+            outcome_parts.append("diagram-text: transcript")
+            reports.append("diagram-text: transcript")
     elif want == "anchor":
         raw_lab = anchor_label if (anchor_label is not None and str(anchor_label).strip()) else choice.get("anchor_label")
         lab = _normalize_anchor_label(raw_lab, title)
         kind_out = "anchor"
         visual = {"type": "anchor", "label": lab[:32],
                   "hook": hook[:220]}
-    stages, _ = _build_stages(title, kind_out, visual, transcript, body_duration)
+    stages, _ = _build_stages(title, kind_out, visual, transcript, body_duration,
+                              diagram_text=d_text if kind_out == "diagram" else None)
     design = {"kind": kind_out, "title": title,
               "equation_text": visual.get("full") if kind_out == "formula"
               else None,
@@ -592,6 +786,8 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
               "diagram": visual.get("diagram") if kind_out == "diagram" else None,
               "reports": reports,
               "reason": str((choice or {}).get("reason") or "")[:300]}
+    if kind_out == "diagram" and (has_structured or diagram_text is not None or d_text):
+        design["diagram_text"] = d_text if d_text else None
     if resolved_eq_ref is not None and has_structured:
         design["equation_ref"] = resolved_eq_ref
     if p_override:
@@ -608,8 +804,8 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
 def apply_configurator_overrides_to_storyboard(
         storyboard, transcript, title, body_duration, catalog,
         prior_equations=None, clip_num=None, kind=None, equation_ref=None,
-        diagram=None, anchor_label=None, anchor_hook=None, directive=None,
-        prompt_override=None, ep_num=None):
+        diagram=None, diagram_text=None, anchor_label=None, anchor_hook=None,
+        directive=None, prompt_override=None, ep_num=None):
     """Update a stored storyboard in-place with explicit configurator overrides
     for Re-render (layers 2+3). If no fields changed from the stored design,
     leaves the storyboard dict untouched (pure redraw, byte-identical)."""
@@ -633,6 +829,7 @@ def apply_configurator_overrides_to_storyboard(
                 stored_eq_ref = idx
                 break
     stored_diag = stored.get("diagram")
+    stored_diag_text = str(stored.get("diagram_text") or "").strip()
     stored_anc = stored.get("anchor") or {}
     stored_lab = stored_anc.get("label") or ""
     stored_hook = stored_anc.get("hook") or ""
@@ -642,6 +839,12 @@ def apply_configurator_overrides_to_storyboard(
     eff_eq_ref = stored_eq_ref if (equation_ref is None or str(equation_ref).strip() == "") else equation_ref
     eff_diag = (str(diagram).strip().lower() if (diagram is not None and str(diagram).strip() != "")
                 else (stored_diag or "groundzero"))
+    default_d_txt = default_diagram_stage_text(transcript, title)
+    if diagram_text is not None:
+        cand_dt = str(diagram_text).strip()[:220]
+        eff_diag_text = "" if cand_dt == default_d_txt else cand_dt
+    else:
+        eff_diag_text = stored_diag_text
     eff_lab = (str(anchor_label).strip() if (anchor_label is not None and str(anchor_label).strip() != "")
                else stored_lab)
     eff_hook = (str(anchor_hook).strip() if (anchor_hook is not None and str(anchor_hook).strip() != "")
@@ -657,7 +860,7 @@ def apply_configurator_overrides_to_storyboard(
     if req_kind == "anchor":
         same_slot = (_normalize_anchor_label(eff_lab, title) == stored_lab and eff_hook == stored_hook)
     elif req_kind == "diagram":
-        same_slot = (eff_diag == stored_diag)
+        same_slot = (eff_diag == stored_diag and eff_diag_text == stored_diag_text)
     elif req_kind == "formula":
         try:
             same_slot = (int(eff_eq_ref) == int(stored_eq_ref))
@@ -671,7 +874,8 @@ def apply_configurator_overrides_to_storyboard(
         transcript, title, body_duration, catalog,
         genai_mod=None, prior_equations=prior, clip_num=clip_num,
         directive=eff_dir or None, kind=req_kind, equation_ref=eff_eq_ref,
-        diagram=eff_diag, anchor_label=eff_lab, anchor_hook=eff_hook,
+        diagram=eff_diag, diagram_text=eff_diag_text,
+        anchor_label=eff_lab, anchor_hook=eff_hook,
         prompt_override=eff_po or None)
     new_design = art["design"]
     if new_design.get("kind") == "formula" and new_design.get("equation_norm"):
@@ -898,13 +1102,13 @@ def match_tex_for_norm(norm):
     must refuse to render math in that case, never invent TeX).
     """
     t = str(norm or '')
-    if 'D KL (' in t and t.startswith('F = E q'):
+    if ('D KL (' in t or 'D_KL (' in t) and (t.startswith('F = E q') or t.startswith('F = E_q')):
         return 4
     if t.startswith('[ x , y , z ]'):
         return 1
-    if t.startswith('t thermal'):
+    if t.startswith('t thermal') or t.startswith('t_thermal'):
         return 6
-    if t.startswith('\u03b1 t \u03c1'):
+    if t.startswith('\u03b1 t \u03c1') or t.startswith('\u03b1_t'):
         return 5
     return None
 
@@ -1152,8 +1356,10 @@ def _render_stage_body(stage, cls_name, duration):
     # the clip-constant archetype (transient ``_render_archetype``
     # hint from the driver, taken from the board design kind).
     chrome_title = str((stage or {}).get("_render_title") or title)
-    sent_txt = _wrap_lines(str((stage or {}).get("text") or " ").strip()
-                           or " ", 36)
+    raw_sent = str((visual.get("diagram_text") if kind == "diagram" and visual.get("diagram_text") else (stage or {}).get("text")) or " ").strip() or " "
+    sent_txt = _wrap_lines(raw_sent, 44 if kind == "diagram" else 36)
+    sent_max_h = "1.1" if kind == "diagram" else "1.5"
+    sent_y = "3.20" if kind == "diagram" else "3.05"
     head = (f"class {cls_name}(Scene):\n    def construct(self):\n"
             + _chrome_bottom(chrome_title, archetype=arch, ep=ep)
             + f'    _sent = Text({_lit(sent_txt)}, font="DejaVu Sans", '
@@ -1161,8 +1367,8 @@ def _render_stage_body(stage, cls_name, duration):
             f'    _ssw = _sent.width\n'
             f'    _ssh = _sent.height\n'
             f'    _sent.scale(min(1.0, 6.2 / _ssw if _ssw > 0 else 1.0, '
-            f'1.5 / _ssh if _ssh > 0 else 1.0))\n'
-            f'    _sent.move_to([0, 3.05, 0])\n')
+            f'{sent_max_h} / _ssh if _ssh > 0 else 1.0))\n'
+            f'    _sent.move_to([0, {sent_y}, 0])\n')
     if kind == "formula":
         svg_rows = (stage or {}).get("_render_svg_rows") or []
         if svg_rows:
@@ -1215,25 +1421,25 @@ def _render_stage_body(stage, cls_name, duration):
                 f'stroke_width=5)' for i in range(4))
             return (head +
                     f'    sqs = [{squares}]\n'
-                    f'    tunnel = VGroup(*sqs).move_to([0, 0.3, 0])\n'
-                    f'    dot = Dot(color="#FFFFFF").move_to([-3, 0.3, 0])\n'
+                    f'    tunnel = VGroup(*sqs).move_to([0, 0.0, 0])\n'
+                    f'    dot = Dot(color="#FFFFFF").move_to([-3, 0.0, 0])\n'
                     f'    self.play(FadeIn(tunnel), FadeIn(_sent), run_time={t_enter})\n'
                     f'    self.play(*[FadeIn(sqs[i]) for i in range({n})], '
                     f'run_time={t_build})\n'
-                    f'    self.play(dot.animate.move_to([3, 0.3, 0]), '
+                    f'    self.play(dot.animate.move_to([3, 0.0, 0]), '
                     f'run_time={t_hold})\n')
         if which == "numberline":
             n = max(2, min(6, 2 + int(round(prog * 4))))
             return (head +
-                    f'    line = Line([-3.2, 0.3, 0], [3.2, 0.3, 0], '
+                    f'    line = Line([-3.2, 0.0, 0], [3.2, 0.0, 0], '
                     f'color="#FFFFFF", stroke_width=5)\n'
-                    f'    ticks = VGroup(*[Line([x, 0.05, 0], [x, 0.55, 0], '
+                    f'    ticks = VGroup(*[Line([x, -0.25, 0], [x, 0.25, 0], '
                     f'color="#FFFFFF", stroke_width=4) for x in '
                     f'[-2.4, -1.2, 0.0, 1.2, 2.4][: {n}]])\n'
-                    f'    dot = Dot(color="#FFFFFF").move_to([-3.2, 0.3, 0])\n'
+                    f'    dot = Dot(color="#FFFFFF").move_to([-3.2, 0.0, 0])\n'
                     f'    self.play(FadeIn(line), FadeIn(_sent), run_time={t_enter})\n'
                     f'    self.play(FadeIn(ticks), run_time={t_build})\n'
-                    f'    self.play(dot.animate.move_to([3.2, 0.3, 0]), '
+                    f'    self.play(dot.animate.move_to([3.2, 0.0, 0]), '
                     f'run_time={t_hold})\n')
         n = max(1, min(3, 1 + int(round(prog * 2))))
         rings = ", ".join(
@@ -1241,8 +1447,8 @@ def _render_stage_body(stage, cls_name, duration):
             f'stroke_width=5)' for i in range(3))
         return (head +
                 f'    rings = [{rings}]\n'
-                f'    gz = VGroup(*rings).move_to([0, 0.3, 0])\n'
-                f'    core = Dot(color="#FFFFFF").scale(1.4).move_to([0, 0.3, 0])\n'
+                f'    gz = VGroup(*rings).move_to([0, 0.0, 0])\n'
+                f'    core = Dot(color="#FFFFFF").scale(1.4).move_to([0, 0.0, 0])\n'
                 f'    self.play(FadeIn(gz), FadeIn(_sent), run_time={t_enter})\n'
                 f'    self.play(*[FadeIn(rings[i]) for i in range({n})], '
                 f'FadeIn(core), run_time={t_build})\n'

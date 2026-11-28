@@ -182,9 +182,9 @@ def _h2_run_design_group(group_id):
                 "title": str(_pc.get("title") or ""),
                 "directive": str(job.get("directive") or ""),
             }
-            for _sk in ("kind", "equation_ref", "diagram", "anchor_label",
-                        "anchor_hook", "prompt_override", "rerender"):
-                if job.get(_sk) is not None and str(job.get(_sk)) != "":
+            for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
+                        "anchor_label", "anchor_hook", "prompt_override", "rerender"):
+                if _sk in job and job.get(_sk) is not None and (_sk == "diagram_text" or str(job.get(_sk)) != ""):
                     _req_payload[_sk] = job[_sk]
             body = json.dumps(_req_payload).encode("utf-8")
             req = urllib.request.Request(
@@ -211,7 +211,7 @@ def _h2_run_design_group(group_id):
                 with H2_DESIGN_LOCK:
                     if grp.get("cancelled"):
                         raise RuntimeError("design group cancelled")
-                _ptime.sleep(10)
+                _ptime.sleep(1.5)
                 sreq = urllib.request.Request(
                     f"{CURATOR_BASE}/generate-manim-status?job={job_id}",
                     method="GET")
@@ -707,6 +707,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 det_kind = "formula" if det_choice.get("kind") == "equation" else str(det_choice.get("kind") or "anchor")
                 det_eq_ref = det_choice.get("equation_ref") if det_kind == "formula" else (0 if catalog else None)
                 det_label = det_choice.get("anchor_label") or _fresh._normalize_anchor_label(None, title)
+                det_diag_text = _fresh.default_diagram_stage_text(transcript, title)
 
                 # Resolve active defaults from stored_design if present, else deterministic pick
                 if stored_design:
@@ -722,6 +723,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     if cur_eq_ref is None and catalog:
                         cur_eq_ref = 0
                     cur_diag = stored_design.get("diagram") or "numberline"
+                    cur_diag_text = str(stored_design.get("diagram_text") or "").strip() or det_diag_text
                     anc = stored_design.get("anchor") or {}
                     cur_label = anc.get("label") or det_label
                     cur_hook = anc.get("hook") or hook
@@ -731,6 +733,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     cur_kind = det_kind
                     cur_eq_ref = det_eq_ref
                     cur_diag = "numberline"
+                    cur_diag_text = det_diag_text
                     cur_label = det_label
                     cur_hook = hook
                     cur_dir = ""
@@ -740,12 +743,15 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 q_kind = params.get("kind", [None])[0]
                 q_eq = params.get("equation_ref", [None])[0]
                 q_diag = params.get("diagram", [None])[0]
+                q_diag_text = params.get("diagram_text", [None])[0]
                 q_lab = params.get("anchor_label", [None])[0]
                 q_hook = params.get("anchor_hook", [None])[0]
                 q_dir = params.get("directive", [None])[0]
                 eff_kind = str(q_kind).strip().lower() if q_kind else cur_kind
                 eff_eq = q_eq if (q_eq is not None and str(q_eq) != "") else cur_eq_ref
                 eff_diag = str(q_diag).strip().lower() if q_diag else cur_diag
+                eff_diag_text = str(q_diag_text).strip() if q_diag_text is not None else (
+                    str((stored_design or {}).get("diagram_text") or "").strip())
                 eff_lab = str(q_lab).strip() if q_lab is not None else cur_label
                 eff_hook = str(q_hook).strip() if q_hook is not None else cur_hook
                 eff_dir = str(q_dir).strip() if q_dir is not None else cur_dir
@@ -755,11 +761,13 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     prior_equations=prior, hook=eff_hook or hook,
                     directive=eff_dir or None, kind=eff_kind,
                     equation_ref=eff_eq, diagram=eff_diag,
+                    diagram_text=eff_diag_text or None,
                     anchor_label=eff_lab, anchor_hook=eff_hook)
                 self.send_json({
                     "success": True, "ep": ep, "clip_num": clip_num,
                     "title": title, "transcript": transcript,
                     "body_duration": body_dur, "hook": hook,
+                    "default_diagram_text": det_diag_text,
                     "catalog": catalog, "prior_equations": prior,
                     "has_storyboard": has_storyboard,
                     "stored_design": stored_design,
@@ -767,6 +775,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                         "kind": cur_kind,
                         "equation_ref": cur_eq_ref,
                         "diagram": cur_diag,
+                        "diagram_text": cur_diag_text,
                         "anchor_label": cur_label,
                         "anchor_hook": cur_hook,
                         "directive": cur_dir,
@@ -1102,9 +1111,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                           "transcript": _h2_clip_transcript(_rc) or "",
                           "title": str(_rc.get("title") or ""),
                           "directive": str(data.get("directive") or "")}
-            for _sk in ("kind", "equation_ref", "diagram", "anchor_label",
-                        "anchor_hook", "prompt_override", "rerender"):
-                if data.get(_sk) is not None and str(data.get(_sk)) != "":
+            for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
+                        "anchor_label", "anchor_hook", "prompt_override", "rerender"):
+                if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
                     _re_body[_sk] = data[_sk]
             req = urllib.request.Request(
                 f"{CURATOR_BASE}/generate-manim-infographic?id={project_id}&num={clip_num}",
@@ -1184,9 +1193,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                                "rerender": _is_rerender,
                                "progress": 0, "stage": "queued"}
                     if _is_clip_scope:
-                        for _sk in ("kind", "equation_ref", "diagram",
+                        for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
                                     "anchor_label", "anchor_hook", "prompt_override"):
-                            if data.get(_sk) is not None and str(data.get(_sk)) != "":
+                            if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
                                 j_entry[_sk] = data[_sk]
                     jobs.append(j_entry)
                 H2_DESIGN_GROUPS[group_id] = {"ep": ep, "finished": False,

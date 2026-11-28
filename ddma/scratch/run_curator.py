@@ -5303,13 +5303,14 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 req_kind = req_body.get("kind")
                 req_eq_ref = req_body.get("equation_ref")
                 req_diagram = req_body.get("diagram")
+                req_diagram_text = req_body.get("diagram_text")
                 req_anchor_label = req_body.get("anchor_label")
                 req_anchor_hook = req_body.get("anchor_hook")
                 req_prompt_override = req_body.get("prompt_override")
                 is_rerender = bool(req_body.get("rerender")) or (
                     not force_regen and any(
                         req_body.get(k) is not None and str(req_body.get(k)).strip() != ""
-                        for k in ("kind", "equation_ref", "diagram", "anchor_label", "anchor_hook", "prompt_override")
+                        for k in ("kind", "equation_ref", "diagram", "diagram_text", "anchor_label", "anchor_hook", "prompt_override")
                     )
                 )
 
@@ -5358,7 +5359,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         clip_num=clip_num,
                         directive=custom_directive or None,
                         kind=req_kind, equation_ref=req_eq_ref,
-                        diagram=req_diagram, anchor_label=req_anchor_label,
+                        diagram=req_diagram, diagram_text=req_diagram_text,
+                        anchor_label=req_anchor_label,
                         anchor_hook=req_anchor_hook,
                         prompt_override=req_prompt_override)
                     fresh_design = _art['design']
@@ -5438,7 +5440,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         storyboard, _transcript, _title, _design_dur, _catalog,
                         prior_equations=_prior, clip_num=clip_num,
                         kind=req_kind, equation_ref=req_eq_ref,
-                        diagram=req_diagram, anchor_label=req_anchor_label,
+                        diagram=req_diagram, diagram_text=req_diagram_text,
+                        anchor_label=req_anchor_label,
                         anchor_hook=req_anchor_hook,
                         directive=req_body.get("directive"),
                         prompt_override=req_prompt_override,

@@ -50,6 +50,17 @@ a { color: var(--accent-indigo); }
 #beats-toast-container { position: fixed; right: 16px; bottom: 16px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; max-width: 460px; pointer-events: none; }
 .beats-toast-item { min-width: 320px; padding: 10px 14px; border-radius: 8px; font-family: var(--font-mono); font-size: 0.76rem; line-height: 1.4; white-space: normal; word-break: break-word; pointer-events: auto; background: var(--panel-bg); color: var(--text-main); border: 1px solid var(--border-color); box-shadow: 0 8px 24px rgba(0,0,0,0.45); }
 .beats-toast-item.is-err { background: var(--danger); color: #fecaca; border-color: var(--danger); }
+.btn-mosaic-progress {
+  position: relative;
+  background: linear-gradient(90deg, #2563eb var(--progress, 0%), #4338ca var(--progress, 0%), #1e1b4b var(--progress, 0%)) !important;
+  border: 1px solid #6366f1 !important;
+  color: #ffffff !important;
+  font-family: var(--font-mono);
+  font-weight: 800 !important;
+  box-shadow: 0 0 10px rgba(99, 102, 241, 0.45);
+  transition: background 0.3s ease, border-color 0.3s ease;
+  overflow: hidden;
+}
 </style>
 </head>
 <body>
@@ -71,13 +82,13 @@ a { color: var(--accent-indigo); }
   </div>
 </header>
 <div id="beats-toast-container" aria-live="polite"></div>
-                <div id="submode-view-longform" style="display: block; width: 100%; max-width: 1520px; margin: 0 auto;">
+                <div id="submode-view-longform" style="display: block; width: 100%; max-width: 1760px; margin: 0 auto;">
                     <div id="beats-empty-state" style="display: none; background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 48px 24px; text-align: center; color: var(--text-main);">
                         <h2 style="margin: 0 0 8px 0; font-size: 1.15rem;">No clips rendered. Go to Cutroom!</h2>
                         <p style="color: var(--text-muted); font-size: 0.85rem; margin: 0 0 16px 0;">Render at least one clip in Cutroom first.</p>
                         <a class="btn-mini" data-cutroom-home data-cutroom-page="curator.html">Go to Cutroom</a>
                     </div>
-                    <div id="beats-workspace-grid" style="display: grid; grid-template-columns: 260px minmax(0, 1fr) 360px; gap: 12px; align-items: start;">
+                    <div id="beats-workspace-grid" style="display: grid; grid-template-columns: 320px minmax(0, 1fr) 440px; gap: 14px; align-items: start;">
 
                         <!-- LEFT PANE: Clips / Chapters -->
                         <button type="button" id="tab-expand-left" onclick="toggleSidePane('left', false)" title="Expand Clips pane" style="display:none;background:var(--panel-bg);color:var(--text-muted);border:1px solid var(--border-color);border-radius:6px;padding:8px 2px;font-size:0.7rem;cursor:pointer;align-items:center;justify-content:center;width:18px;min-height:80px;">▶</button>
@@ -184,9 +195,9 @@ a { color: var(--accent-indigo); }
             if (rightPane) rightPane.style.display = lfPaneState.right ? 'none' : 'flex';
             if (tabR) tabR.style.display = lfPaneState.right ? 'flex' : 'none';
             if (grid) {
-                const lCol = lfPaneState.left ? '18px' : '260px';
-                const rCol = lfPaneState.right ? '18px' : '360px';
-                grid.style.gap = (lfPaneState.left && lfPaneState.right) ? '4px' : '12px';
+                const lCol = lfPaneState.left ? '18px' : '320px';
+                const rCol = lfPaneState.right ? '18px' : '440px';
+                grid.style.gap = (lfPaneState.left && lfPaneState.right) ? '4px' : '14px';
                 grid.style.gridTemplateColumns = `${lCol} minmax(0, 1fr) ${rCol}`;
             }
         }
@@ -451,8 +462,8 @@ a { color: var(--accent-indigo); }
                     : `Part ${ch.clip_num}: ${escapeHtml(ch.title)} (${formatDuration(ch.start)} - ${formatDuration(ch.end)}) [${isMosaic ? 'Mosaic Master' : 'Manim Master'}]`;
                 const clickAttr = isOpenable ? `onclick="selectLfChapter(${ch.clip_num}, true)"` : 'disabled';
                 const extraStyle = isOpenable ? 'cursor:pointer;' : 'opacity:0.45;cursor:not-allowed;';
-                return `<button type="button" id="lf-ch-btn-${ch.clip_num}" ${clickAttr} style="background:${bg};color:${col};border:1px solid ${border};border-radius:5px;padding:4px 8px;font-size:0.68rem;font-weight:700;${extraStyle}font-family:var(--font-mono);white-space:nowrap;text-align:left;transition:all 0.12s;" title="${tip}">
-                    ${prefix}P${ch.clip_num}: ${escapeHtml(ch.title.slice(0, 18))}${pubBadge}
+                return `<button type="button" id="lf-ch-btn-${ch.clip_num}" ${clickAttr} style="background:${bg};color:${col};border:1px solid ${border};border-radius:6px;padding:6px 10px;font-size:0.74rem;font-weight:700;${extraStyle}font-family:var(--font-mono);white-space:normal;word-break:break-word;line-height:1.3;text-align:left;transition:all 0.12s;" title="${tip}">
+                    ${prefix}P${ch.clip_num}: ${escapeHtml(ch.title)}${pubBadge}
                 </button>`;
             }).join('');
         }
@@ -490,36 +501,75 @@ a { color: var(--accent-indigo); }
             const catLines = cat.map((c, i) => `[${i}] (${String(c.section || '').slice(0, 60)}) ${String(c.norm || '').slice(0, 200)}`).join('\n') || '(none)';
             const priorStr = JSON.stringify(cfg.prior_equations || {}).slice(0, 800) || '(none)';
             const hookStr = String(cfg.anchor_hook || cfg.hook || '').slice(0, 300);
-            let prompt = `You design ONE sustained Manim artifact for a single podcast clip.\nTranscript (this clip only):\n${transcript}\n\nClip title: ${title}\nClip duration: ${dur}s. Sentences (${sents.length}): ${JSON.stringify(sents.slice(0, 12)).slice(0, 1500)}\n\nCandidate equations from the episode page (use ONLY these; never invent):\n${catLines}\n\nEquations already used by other clips (avoid; reuse must be reported, so prefer an unused one):\n${priorStr}\n\nNEW DESIGN RULES (absolute):\n1. ONE design call for this clip; output ONE artifact: the clip title first, plus AT MOST ONE of: (a) an equation from the catalog above, (b) one diagram, (c) one anchor (a label + arrow keyed to the hook sentence below). Never a list of per-beat scenes. Never a figurative cartoon, never an archetype.\n2. Equation ONLY if it is that clip's own (it must match the transcript topic). If none fits, choose diagram or anchor. If the clip has no suitable artifact at all, choose anchor with the title words as the label (title-only is retired; never emit it).\n3. Hook sentence (first sentence, for the anchor fallback): ${hookStr}\n4. Formula reuse across clips is allowed only when the equation genuinely belongs to both clips; it is reported, never silent.\n\nReturn ONLY a JSON object, no other text:\n{"kind": "equation|diagram|anchor",\n  "equation_ref": <catalog index or null>,\n  "equation_display": "<short display form, <=140 chars, plain unicode, no TeX commands>",\n  "anchor_label": "<1-4 WORD LABEL or null>",\n  "diagram": "tunnel|numberline|groundzero|null",\n  "reason": "<one line: why this artifact is this clip's own>"}`;
             const k = String(cfg.kind || 'anchor').toLowerCase();
             const sp = [`kind=${k.toUpperCase()}`];
             if (k === 'formula' && cfg.equation_ref != null && String(cfg.equation_ref) !== '') {
                 sp.push(`equation_ref=${cfg.equation_ref}`);
-            } else if (k === 'diagram' && cfg.diagram) {
-                sp.push(`diagram=${cfg.diagram}`);
+            } else if (k === 'diagram') {
+                if (cfg.diagram) sp.push(`diagram=${cfg.diagram}`);
+                const dt = String(cfg.diagram_text || '').trim();
+                const defDt = String(cfg.default_diagram_text || '').trim();
+                if (dt && dt !== defDt) {
+                    sp.push(`diagram_text='${dt.slice(0, 220)}'`);
+                }
             } else if (k === 'anchor') {
                 if (cfg.anchor_label) sp.push(`anchor_label='${String(cfg.anchor_label).trim().toUpperCase().slice(0, 32)}'`);
                 if (cfg.anchor_hook) sp.push(`anchor_hook='${String(cfg.anchor_hook).trim().slice(0, 220)}'`);
             }
-            prompt += `\nStructured design parameters: ${sp.join(', ')}`;
+            const ctxLines = [
+                `Structured design parameters: ${sp.join(', ')}`,
+                `Design mode: CONFIGURED / FRESH DESIGN — when structured design parameters are set above (or on Re-render), they explicitly override fresh selection; otherwise choose the best artifact under the rules above.`
+            ];
             if (cfg.directive && String(cfg.directive).trim()) {
-                prompt += `\nUser design instruction for this clip (honor it; the catalog-membership rule still applies): ${String(cfg.directive).trim().slice(0, 300)}`;
+                ctxLines.push(`User design instruction for this clip (honor it; the catalog-membership rule still applies): ${String(cfg.directive).trim().slice(0, 300)}`);
             }
-            return prompt;
+            const contextBlock = `\n\n${ctxLines.join('\n')}`;
+            return `You design ONE sustained Manim artifact for a single podcast clip.\nTranscript (this clip only):\n${transcript}\n\nClip title: ${title}\nClip duration: ${dur}s. Sentences (${sents.length}): ${JSON.stringify(sents)}\n\nCandidate equations from the episode page (use ONLY these; never invent):\n${catLines}\n\nEquations already used by other clips (avoid; reuse must be reported, so prefer an unused one):\n${priorStr}\n\nNEW DESIGN RULES (absolute):\n1. ONE design call for this clip; output ONE artifact: the clip title first, plus AT MOST ONE of: (a) an equation from the catalog above, (b) one diagram, (c) one anchor (a label + arrow keyed to the hook sentence below). Never a list of per-beat scenes. Never a figurative cartoon, never an archetype.\n2. Equation ONLY if it is that clip's own (it must match the transcript topic). If none fits, choose diagram or anchor. If the clip has no suitable artifact at all, choose anchor with the title words as the label (title-only is retired; never emit it).\n3. Hook sentence (first sentence, for the anchor fallback): ${hookStr}\n4. Formula reuse across clips is allowed only when the equation genuinely belongs to both clips; it is reported, never silent.${contextBlock}\n\nReturn ONLY a JSON object, no other text:\n{"kind": "equation|diagram|anchor",\n  "equation_ref": <catalog index or null>,\n  "equation_display": "<short display form, <=140 chars, plain unicode, no TeX commands>",\n  "anchor_label": "<1-4 WORD LABEL or null>",\n  "diagram": "tunnel|numberline|groundzero|null",\n  "reason": "<one line: why this artifact is this clip's own>"}`;
         }
 
         function syncConfiguratorFromDom() {
             if (!lfConfigState) return;
             const kindSel = document.getElementById('lf-cfg-kind');
-            if (kindSel) lfConfigState.kind = kindSel.value;
+            if (kindSel && kindSel.value) lfConfigState.kind = kindSel.value;
             const diagSel = document.getElementById('lf-cfg-diagram');
-            if (diagSel) lfConfigState.diagram = diagSel.value;
+            if (diagSel && diagSel.value) lfConfigState.diagram = diagSel.value;
+            const diagTxt = document.getElementById('lf-cfg-diagram-text');
+            if (diagTxt && typeof diagTxt.value === 'string' && (diagTxt.value !== '' || elementsMapHasValue(diagTxt))) {
+                lfConfigState.diagram_text = diagTxt.value;
+            }
             const labInp = document.getElementById('lf-cfg-anchor-label');
-            if (labInp) lfConfigState.anchor_label = labInp.value;
+            if (labInp && typeof labInp.value === 'string' && (labInp.value !== '' || elementsMapHasValue(labInp))) {
+                lfConfigState.anchor_label = labInp.value;
+            }
             const hookInp = document.getElementById('lf-cfg-anchor-hook');
-            if (hookInp) lfConfigState.anchor_hook = hookInp.value;
+            if (hookInp && typeof hookInp.value === 'string' && (hookInp.value !== '' || elementsMapHasValue(hookInp))) {
+                lfConfigState.anchor_hook = hookInp.value;
+            }
             const dirBox = document.getElementById('lf-manim-directive');
-            if (dirBox) lfConfigState.directive = dirBox.value;
+            if (dirBox && typeof dirBox.value === 'string' && (dirBox.value !== '' || elementsMapHasValue(dirBox))) {
+                lfConfigState.directive = dirBox.value;
+            }
+        }
+        function elementsMapHasValue(el) {
+            return Boolean(el && (el.tagName || el.dataset || el._touched));
+        }
+
+        function toggleEffectivePromptExpand() {
+            const pBox = document.getElementById('lf-cfg-effective-prompt');
+            const btn = document.getElementById('btn-expand-effective-prompt');
+            if (!pBox) return;
+            const expanded = pBox.dataset.expanded === '1';
+            if (expanded) {
+                pBox.dataset.expanded = '0';
+                pBox.rows = 16;
+                pBox.style.minHeight = '280px';
+                if (btn) btn.textContent = '⤢ Expand';
+            } else {
+                pBox.dataset.expanded = '1';
+                pBox.rows = 32;
+                pBox.style.minHeight = '540px';
+                if (btn) btn.textContent = '⤡ Collapse';
+            }
         }
 
         function updateConfiguratorPromptIfClean() {
@@ -608,6 +658,7 @@ a { color: var(--accent-indigo); }
                     rowsHtml + '</div></div>';
             } else if (kind === 'diagram') {
                 const curD = String(lfConfigState.diagram || 'numberline').toLowerCase();
+                const curDTxt = (lfConfigState.diagram_text != null) ? String(lfConfigState.diagram_text) : String(lfConfigState.default_diagram_text || '');
                 const opts = [
                     { v: 'tunnel', l: 'Tunnel' },
                     { v: 'numberline', l: 'Numberline' },
@@ -616,9 +667,11 @@ a { color: var(--accent-indigo); }
                 slotEl.innerHTML =
                     '<div style="font-size:0.7rem;font-weight:800;color:var(--text-dark-secondary);text-transform:uppercase;margin-bottom:4px;">DIAGRAM slot</div>' +
                     '<label for="lf-cfg-diagram" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Diagram</label>' +
-                    '<select id="lf-cfg-diagram" onchange="updateConfiguratorPromptIfClean()" style="width:100%;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-family:var(--font-mono);cursor:pointer;">' +
+                    '<select id="lf-cfg-diagram" onchange="updateConfiguratorPromptIfClean()" style="width:100%;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-family:var(--font-mono);cursor:pointer;margin-bottom:8px;">' +
                     opts.map(o => '<option value="' + o.v + '"' + (o.v === curD ? ' selected' : '') + '>' + o.l + '</option>').join('') +
-                    '</select>';
+                    '</select>' +
+                    '<label for="lf-cfg-diagram-text" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Diagram text (shown on diagram — clear to use transcript)</label>' +
+                    '<textarea id="lf-cfg-diagram-text" rows="3" oninput="updateConfiguratorPromptIfClean()" placeholder="Custom diagram text (or leave empty for transcript stage text)" style="width:100%;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-family:var(--font-mono);resize:vertical;">' + escapeHtml(curDTxt) + '</textarea>';
             } else {
                 const lab = lfConfigState.anchor_label || '';
                 const hk = lfConfigState.anchor_hook || '';
@@ -655,6 +708,12 @@ a { color: var(--accent-indigo); }
             }
             if (initEqRef == null && cat.length > 0) initEqRef = 0;
             const initDiag = String((sbDesign && sbDesign.diagram) || defs.diagram || 'numberline').toLowerCase();
+            const sbStages = (storedStoryboard && (storedStoryboard.stages || storedStoryboard.scenes)) || [];
+            const firstDiagStageTxt = (sbStages.find(s => s && s.kind === 'diagram') || sbStages[1] || {}).text || '';
+            const defDiagTxt = String((pData && pData.default_diagram_text) || defs.diagram_text || firstDiagStageTxt || '');
+            const initDiagTxt = (sbDesign && sbDesign.diagram_text != null && String(sbDesign.diagram_text).trim() !== '')
+                ? String(sbDesign.diagram_text)
+                : defDiagTxt;
             const initAnc = (sbDesign && sbDesign.anchor) ? sbDesign.anchor : {};
             const initLabel = (initAnc.label != null) ? initAnc.label : (defs.anchor_label || '');
             const initHook = (initAnc.hook != null) ? initAnc.hook : (defs.anchor_hook || (pData && pData.hook) || '');
@@ -668,12 +727,14 @@ a { color: var(--accent-indigo); }
                 transcript: (pData && pData.transcript) || '',
                 body_duration: (pData && pData.body_duration) || (storedStoryboard && storedStoryboard.total_duration) || 120.0,
                 hook: (pData && pData.hook) || initHook,
+                default_diagram_text: defDiagTxt,
                 catalog: cat,
                 prior_equations: (pData && pData.prior_equations) || {},
                 has_storyboard: hasStoredDesign,
                 kind: initKind,
                 equation_ref: initEqRef,
                 diagram: ['tunnel', 'numberline', 'groundzero'].includes(initDiag) ? initDiag : 'numberline',
+                diagram_text: initDiagTxt,
                 anchor_label: initLabel,
                 anchor_hook: initHook,
                 directive: initDir,
@@ -704,25 +765,32 @@ a { color: var(--accent-indigo); }
                 '<textarea id="lf-manim-directive" rows="2" oninput="updateConfiguratorPromptIfClean()" style="width:100%;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-family:var(--font-mono);" placeholder="Instruction for this clip&#39;s Manim — e.g. make this an anchor, or use the thermal-time equation">' + escapeHtml(initDir) + '</textarea>' +
                 '</div>' +
                 '<div>' +
-                '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;">' +
                 '<label for="lf-cfg-effective-prompt" style="font-size:0.74rem;font-weight:700;color:var(--text-main);">Effective prompt</label>' +
+                '<div style="display:flex;gap:4px;">' +
+                '<button type="button" id="btn-expand-effective-prompt" onclick="toggleEffectivePromptExpand()" style="background:var(--panel-bg-darker);color:var(--text-dark-secondary);border:1px solid var(--border-color);border-radius:5px;padding:2px 8px;font-size:0.68rem;font-family:var(--font-mono);cursor:pointer;">⤢ Expand</button>' +
                 '<button type="button" id="btn-reset-effective-prompt" onclick="resetConfiguratorPrompt()" style="background:var(--panel-bg-darker);color:var(--text-dark-secondary);border:1px solid var(--border-color);border-radius:5px;padding:2px 8px;font-size:0.68rem;font-family:var(--font-mono);cursor:pointer;">Reset to default</button>' +
                 '</div>' +
-                '<textarea id="lf-cfg-effective-prompt" rows="6" oninput="onConfiguratorPromptInput()" style="width:100%;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.74rem;font-family:var(--font-mono);">' + escapeHtml(shownPrompt) + '</textarea>' +
+                '</div>' +
+                '<textarea id="lf-cfg-effective-prompt" rows="16" oninput="onConfiguratorPromptInput()" style="width:100%;min-height:280px;resize:vertical;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:8px 10px;font-size:0.74rem;line-height:1.42;font-family:var(--font-mono);">' + escapeHtml(shownPrompt) + '</textarea>' +
                 (outcomeHtml ? '<div id="lf-cfg-last-outcome" style="font-size:0.74rem;color:var(--text-dark-secondary);margin-top:4px;">' + outcomeHtml + '</div>' : '') +
                 '</div>' +
                 '<button type="button" id="btn-rerender-manim" onclick="rerenderActiveClipManim()" title="' + escapeHtml(rerenderTitle) + '" style="width:100%;background:var(--accent-indigo);color:#fff;border:none;border-radius:6px;padding:9px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' +
                 (rerenderEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
                 (rerenderEnabled ? '' : ' disabled') + '>Re-render</button>' +
+                '<div id="lf-rerender-progress-status" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
                 '</div>';
             renderConfiguratorSlot();
+            if (typeof syncActiveClipButtonProgress === 'function') {
+                syncActiveClipButtonProgress();
+            }
         }
 
         function collectConfiguratorPayload() {
             syncConfiguratorFromDom();
             const out = {};
             const kindSel = document.getElementById('lf-cfg-kind');
-            const kind = kindSel ? kindSel.value : (lfConfigState ? lfConfigState.kind : '');
+            const kind = (kindSel && kindSel.value) ? kindSel.value : (lfConfigState ? lfConfigState.kind : '');
             if (kind) out.kind = kind;
             if (kind === 'formula') {
                 const eqInp = document.getElementById('lf-cfg-equation-ref');
@@ -730,8 +798,13 @@ a { color: var(--accent-indigo); }
                 if (eqVal != null && String(eqVal) !== '') out.equation_ref = Number(eqVal);
             } else if (kind === 'diagram') {
                 const diagSel = document.getElementById('lf-cfg-diagram');
-                const diagVal = diagSel ? diagSel.value : (lfConfigState ? lfConfigState.diagram : 'numberline');
+                const diagVal = (diagSel && diagSel.value) ? diagSel.value : (lfConfigState ? lfConfigState.diagram : 'numberline');
                 if (diagVal) out.diagram = diagVal;
+                const diagTxtEl = document.getElementById('lf-cfg-diagram-text');
+                const diagTxtRaw = (diagTxtEl && typeof diagTxtEl.value === 'string') ? diagTxtEl.value : (lfConfigState && lfConfigState.diagram_text != null ? String(lfConfigState.diagram_text) : '');
+                const diagTxtTrim = String(diagTxtRaw || '').trim();
+                const defDiagTrim = String((lfConfigState && lfConfigState.default_diagram_text) || '').trim();
+                out.diagram_text = (diagTxtTrim === defDiagTrim) ? '' : diagTxtTrim;
             } else if (kind === 'anchor') {
                 const labInp = document.getElementById('lf-cfg-anchor-label');
                 const hookInp = document.getElementById('lf-cfg-anchor-hook');
@@ -762,6 +835,7 @@ a { color: var(--accent-indigo); }
                 return;
             }
             const body = Object.assign({ ep: cleanId, clip_num: cNum, rerender: true, force_regen: false }, collectConfiguratorPayload());
+            setClipProgressState(cNum, { status: 'running', progress: 15, stage: 'starting re-render' });
             try {
                 const res = await fetch('/api/beats/design_artifacts', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -771,7 +845,10 @@ a { color: var(--accent-indigo); }
                 if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
                 showToast(`Re-render started: Part ${cNum} queued in the background.`);
                 pollDesignStatus(data.group);
-            } catch (e) { showToast('Re-render failed: ' + e.message); }
+            } catch (e) {
+                setClipProgressState(cNum, null);
+                showToast('Re-render failed: ' + e.message);
+            }
         }
 
         async function renderClipManimPanel(cNum, chInfo) {
@@ -803,6 +880,7 @@ a { color: var(--accent-indigo); }
                     if (design.reuse_of != null && design.reuse_of !== '') focusHtml += ' (reused from Part ' + escapeHtml(String(design.reuse_of)) + ' - reported)';
                 } else if (kind === 'diagram' && design.diagram) {
                     focusHtml = 'Diagram: ' + escapeHtml(design.diagram);
+                    if (design.diagram_text) focusHtml += ' - ' + escapeHtml(design.diagram_text);
                 } else if (kind === 'anchor' && design.anchor) {
                     focusHtml = 'Anchor: ' + escapeHtml(design.anchor.label || '') + ' - ' + escapeHtml(design.anchor.hook || '');
                 } else if (kind === 'title-only') {
@@ -981,6 +1059,83 @@ a { color: var(--accent-indigo); }
         // Any episode (generalized from 249-only). The push endpoint and gate below are UNCHANGED.
         let lfComposite = null;
         let lfDesignPoll = null;
+        let lfActiveJobsByClip = {};
+
+        function setClipProgressState(clipNum, jobSnap) {
+            const c = normClipNum(clipNum);
+            if (!jobSnap || jobSnap.status === 'done' || jobSnap.status === 'failed') {
+                delete lfActiveJobsByClip[c];
+            } else {
+                lfActiveJobsByClip[c] = jobSnap;
+            }
+            syncActiveClipButtonProgress();
+        }
+
+        function syncActiveClipButtonProgress() {
+            const c = normClipNum(lfActiveClipNum);
+            const activeJob = lfActiveJobsByClip[c] || null;
+            const rerenderBtn = document.getElementById('btn-rerender-manim');
+            const designBtn = document.getElementById('btn-design-this-clip');
+            const statusEl = document.getElementById('lf-rerender-progress-status');
+            if (activeJob) {
+                const pct = Math.max(5, Math.min(99, Number(activeJob.progress || 15)));
+                const stg = activeJob.stage ? String(activeJob.stage) : String(activeJob.status || 'working');
+                if (rerenderBtn) {
+                    if (typeof rerenderBtn.classList !== 'undefined' && rerenderBtn.classList.add) {
+                        rerenderBtn.classList.add('btn-mosaic-progress');
+                    }
+                    if (rerenderBtn.style && rerenderBtn.style.setProperty) {
+                        rerenderBtn.style.setProperty('--progress', pct + '%');
+                    }
+                    rerenderBtn.innerHTML = `⏳ Re-rendering… ${pct}% (${escapeHtml(stg)})`;
+                    rerenderBtn.disabled = true;
+                }
+                if (designBtn) {
+                    if (typeof designBtn.classList !== 'undefined' && designBtn.classList.add) {
+                        designBtn.classList.add('btn-mosaic-progress');
+                    }
+                    if (designBtn.style && designBtn.style.setProperty) {
+                        designBtn.style.setProperty('--progress', pct + '%');
+                    }
+                    designBtn.innerHTML = `⏳ ${pct}% (${escapeHtml(stg)})`;
+                    designBtn.disabled = true;
+                }
+                if (statusEl) {
+                    statusEl.style.display = 'block';
+                    statusEl.textContent = `Part ${c}: ${stg} — ${pct}%`;
+                }
+            } else {
+                const canRerender = Boolean(lfConfigState && lfConfigState.has_storyboard);
+                if (rerenderBtn) {
+                    if (typeof rerenderBtn.classList !== 'undefined' && rerenderBtn.classList.remove) {
+                        rerenderBtn.classList.remove('btn-mosaic-progress');
+                    }
+                    if (rerenderBtn.style && rerenderBtn.style.removeProperty) {
+                        rerenderBtn.style.removeProperty('--progress');
+                    }
+                    rerenderBtn.innerHTML = 'Re-render';
+                    rerenderBtn.disabled = !canRerender;
+                    if (rerenderBtn.style) {
+                        rerenderBtn.style.opacity = canRerender ? '1' : '0.45';
+                        rerenderBtn.style.cursor = canRerender ? 'pointer' : 'not-allowed';
+                    }
+                }
+                if (designBtn) {
+                    if (typeof designBtn.classList !== 'undefined' && designBtn.classList.remove) {
+                        designBtn.classList.remove('btn-mosaic-progress');
+                    }
+                    if (designBtn.style && designBtn.style.removeProperty) {
+                        designBtn.style.removeProperty('--progress');
+                    }
+                    designBtn.innerHTML = 'Design this clip';
+                    designBtn.disabled = false;
+                }
+                if (statusEl) {
+                    statusEl.style.display = 'none';
+                    statusEl.textContent = '';
+                }
+            }
+        }
 
         async function loadCompositeTimeline() {
             // Spec H2 s4: the preview timeline comes from the composite master
@@ -1031,6 +1186,9 @@ a { color: var(--accent-indigo); }
                 if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
                 const done = data.jobs.filter(j => j.status === 'done').length;
                 const failed = data.exceptions || [];
+                for (const j of (data.jobs || [])) {
+                    setClipProgressState(j.clip, j);
+                }
                 if (panel) {
                     panel.style.display = 'block';
                     const epTag = ((String(group).match(/^h2-(\d+)-/) || [])[1]) || beatsEpisode();
@@ -1049,12 +1207,16 @@ a { color: var(--accent-indigo); }
                     panel.innerHTML = html;
                 }
                 if (data.finished) {
+                    lfActiveJobsByClip = {};
+                    syncActiveClipButtonProgress();
                     showToast(failed.length ? `Design finished with ${failed.length} exception(s) — see panel.` : 'Design finished — no exceptions.');
                     try { await selectLfChapter(lfActiveClipNum, false); } catch (e) {}
                     return true;
                 }
                 return false;
             } catch (e) {
+                lfActiveJobsByClip = {};
+                syncActiveClipButtonProgress();
                 if (panel) { panel.style.display = 'block'; panel.innerText = 'Design status: ' + e.message; }
                 return true;
             }
@@ -1065,7 +1227,7 @@ a { color: var(--accent-indigo); }
             if (await renderDesignStatus(group)) return;
             lfDesignPoll = setInterval(async () => {
                 if (await renderDesignStatus(group)) { clearInterval(lfDesignPoll); lfDesignPoll = null; }
-            }, 3000);
+            }, 1000);
         }
 
         async function compositeRetrigger(side) {

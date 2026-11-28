@@ -649,7 +649,8 @@ async function fetch(url) {{
 }}
 for (const fn of [
     'escapeHtml', 'renderKatexMathHtml', 'composeClientEffectivePrompt',
-    'syncConfiguratorFromDom', 'updateConfiguratorPromptIfClean',
+    'elementsMapHasValue', 'syncConfiguratorFromDom',
+    'updateConfiguratorPromptIfClean',
     'onConfiguratorKindChange', 'toggleEquationDropdown', 'selectCatalogEquation',
     'onConfiguratorPromptInput', 'resetConfiguratorPrompt', 'renderConfiguratorSlot',
     'async function renderManimConfigurator', 'collectConfiguratorPayload'
@@ -772,6 +773,303 @@ for (const fn of [
             finally:
                 BS.DD_HUB_ROOT = old_hub
                 BS.DDMA_DIR = old_ddma
+
+    def test_v1_v4_diagram_text_overlap_and_editable_override(self):
+        import manim_fresh_design as F
+        # V1: Diagram text & visual geometry separation across all stages (no overlap)
+        art_default, rep_default = F.design_clip_artifact(
+            self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
+            genai_mod=None, clip_num=1, kind="diagram", diagram="groundzero")
+        self.assertEqual(art_default["design"]["kind"], "diagram")
+        self.assertEqual(art_default["design"]["diagram"], "groundzero")
+        self.assertIsNone(art_default["design"].get("diagram_text"))
+        self.assertIn("diagram-text: transcript", art_default["design"]["directive_report"])
+        for idx, st in enumerate(art_default["stages"], start=1):
+            st_copy = dict(st)
+            st_copy["_render_archetype"] = "DIAGRAM"
+            st_copy["_render_title"] = "Ultimate Anchor"
+            st_copy["_render_ep"] = "250"
+            code = F.render_stage_manim_code(st_copy, f"PedagogicalScene{idx}", 20.0)
+            self.assertIn('"DIAGRAM"', code)
+            if st["kind"] == "diagram":
+                # Sentence sits in top band at y=3.20 with max height 1.1 (bottom >= 2.65)
+                # while Ground zero rings sit at y=0.0 with max radius 2.3 (top = 2.30): >= 0.35u clearance
+                self.assertIn("_sent.move_to([0, 3.20, 0])", code)
+                self.assertIn("1.1 / _ssh", code)
+                self.assertIn("gz = VGroup(*rings).move_to([0, 0.0, 0])", code)
+                self.assertIn("core = Dot(color=\"#FFFFFF\").scale(1.4).move_to([0, 0.0, 0])", code)
+
+        # V2: Short custom diagram_text override replaces stage text on every diagram stage
+        short_txt = "Zero divisors halt infinite growth."
+        art_short, rep_short = F.design_clip_artifact(
+            self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
+            genai_mod=None, clip_num=1, kind="diagram", diagram="groundzero",
+            diagram_text=short_txt)
+        self.assertEqual(art_short["design"]["diagram_text"], short_txt)
+        self.assertIn("diagram-text: override", art_short["design"]["directive_report"])
+        self.assertTrue(any("diagram-text: override" in r for r in rep_short))
+        for idx, st in enumerate(art_short["stages"], start=1):
+            if st["kind"] == "diagram":
+                self.assertEqual(st["text"], short_txt)
+                code = F.render_stage_manim_code(st, f"PedagogicalScene{idx}", 20.0)
+                self.assertIn(short_txt, code)
+                self.assertNotIn("boundless horizon", code)
+
+        # V3: Totally different diagram_text (unrelated to transcript) proves free-text override
+        custom_unrelated = "FANO PLANE OCTONION MULTIPLICATION TRIAD"
+        sb_initial = {
+            "clip_num": 1, "clip_title": "Ultimate Anchor",
+            "total_duration": 134.65,
+            "design": art_short["design"],
+            "scenes": art_short["stages"],
+            "stages": art_short["stages"],
+        }
+        sb_custom, changed_custom = F.apply_configurator_overrides_to_storyboard(
+            sb_initial, self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
+            clip_num=1, kind="diagram", diagram="groundzero",
+            diagram_text=custom_unrelated, ep_num="250")
+        self.assertTrue(changed_custom)
+        self.assertEqual(sb_custom["design"]["diagram_text"], custom_unrelated)
+        self.assertIn("diagram-text: override", sb_custom["design"]["directive_report"])
+        for idx, st in enumerate(sb_custom["stages"], start=1):
+            if st["kind"] == "diagram":
+                self.assertEqual(st["text"], custom_unrelated)
+                code = F.render_stage_manim_code(st, f"PedagogicalScene{idx}", 20.0)
+                self.assertIn(custom_unrelated, code)
+
+        # V4: Empty diagram_text falls back to transcript stage text
+        sb_fallback, changed_fb = F.apply_configurator_overrides_to_storyboard(
+            sb_custom, self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
+            clip_num=1, kind="diagram", diagram="groundzero",
+            diagram_text="", ep_num="250")
+        self.assertTrue(changed_fb)
+        self.assertIsNone(sb_fallback["design"].get("diagram_text"))
+        self.assertIn("diagram-text: transcript", sb_fallback["design"]["directive_report"])
+        diag_texts = [st["text"] for st in sb_fallback["stages"] if st["kind"] == "diagram"]
+        self.assertEqual(diag_texts, [
+            "Is infinity a boundless horizon or a terminal wall?",
+            "That is the big question.",
+        ])
+
+    def test_v5_v8_squishiness_progress_and_prompt_integrity(self):
+        import json
+        import shutil
+        import subprocess
+        import tempfile
+        import manim_fresh_design as F
+
+        # V8: Episode 250 Clip 1 full transcript (42 sentences) + equation catalog integrity
+        plan_250_path = DDMA_DIR / "projects" / "episode_250" / "plan.json"
+        if plan_250_path.exists():
+            plan_250 = json.loads(plan_250_path.read_text(encoding="utf-8"))
+            clip1 = next(c for c in plan_250 if c.get("num") == 1)
+            tr_250_1 = " ".join(ch.get("text", "") for ch in (clip1.get("caption_chunks") or [])).strip()
+        else:
+            tr_250_1 = " ".join([
+                "Clip one, the ultimate anchor.",
+                "Is infinity a boundless horizon or a terminal wall?",
+                "That is the big question, really.",
+                "Okay.",
+                "Let's unpack this.",
+                "When we look at the physical universe or, you know, when we look at quantum mechanics or even just the basic laws of thermodynamics.",
+                "The things we deal with every day.",
+                "Right.",
+                "We inherently trust that cause and effect exist.",
+                "We trust that reality doesn't just glitch out and delete things for no reason.",
+                "So to map that kind of physical universe, we need a mathematical system that is entirely foolproof.",
+                "Absolutely foolproof.",
+                "Right.",
+                "We need a system with unbreakable structural integrity.",
+                "But what does that actually mean mathematically?",
+                "Like, how do we define a system that we can trust with the weight of the universe?",
+                "Well, when mathematicians talk about a truly foolproof system, they are talking about what is formally called a division algebra.",
+                "A division algebra.",
+                "Yeah.",
+                "The absolute essence of a division algebra is that it's this pristine, continuous mathematical space.",
+                "It is an algebraic environment that is completely and utterly free of structural traps.",
+                "Free of traps.",
+                "Right.",
+                "Okay.",
+                "Think of it as a logical ecosystem that allows for continuous deterministic transformations without the sudden, inexplicable annihilation of data.",
+                "That sounds intense.",
+                "It is.",
+                "It is a system where the rules of arithmetic behave exactly as you intuitively expect them to, no matter how large or small the numbers become.",
+                "I want to make sure we are visualizing this correctly rather than relying on, like, abstract terms.",
+                "In our previous notes, we used this idea of a flawless, infinitely stretching highway.",
+                "Yes, I really like that metaphor.",
+                "Right.",
+                "It is perfectly smooth tarmac.",
+                "You can drive your vehicle forward forever, scaling up your distance continuously.",
+                "A division algebra is that flawless highway.",
+                "Every single mile you drive maps perfectly to a mile on the odometer.",
+                "Exactly.",
+                "It scales logically.",
+                "But what happens if the algebra isn't a division algebra?",
+                "Imagine if suddenly, right in the middle of that pristine road, there is a pothole.",
+                "But a very specific kind of pothole.",
+                "Right.",
+            ])
+        sents_250_1 = F.split_sentences(tr_250_1)
+        self.assertEqual(len(sents_250_1), 42)
+
+        with tempfile.TemporaryDirectory() as td:
+            cat_250 = F.fetch_episode_equations("250", cache_path=f"{td}/ep250.json", refresh=True)
+            self.assertGreaterEqual(len(cat_250), 7)
+            # [0] and [5] have complete right-hand sides ("= 0"), never truncated at "="
+            self.assertEqual(cat_250[0]["norm"], "a ( x − y ) = 0")
+            self.assertEqual(cat_250[5]["norm"], "a ⋅ b = 0")
+            # [3] and [4] have complete subscripts and denominator ("e_1 + e_10", "e_4 − e_15", "/ √2")
+            self.assertIn("e_1 + e_10", cat_250[3]["norm"])
+            self.assertIn("√2", cat_250[3]["norm"])
+            self.assertIn("e_4 − e_15", cat_250[4]["norm"])
+            self.assertIn("√2", cat_250[4]["norm"])
+            for entry in cat_250:
+                self.assertFalse(F._is_broken_equation_norm(entry["norm"]), entry["norm"])
+
+            # Verify effective prompt integrity across DIAGRAM, FORMULA, and ANCHOR
+            for kind_name, extra in (
+                ("diagram", {"diagram": "groundzero", "diagram_text": "Custom groundzero caption"}),
+                ("formula", {"equation_ref": 0}),
+                ("anchor", {"anchor_label": "ULTIMATE ANCHOR", "anchor_hook": sents_250_1[0]}),
+            ):
+                p = F.compose_design_prompt(
+                    tr_250_1, "Ultimate Anchor", 134.65, cat_250,
+                    kind=kind_name, **extra)
+                # All 42 sentences listed (including the last sentence)
+                self.assertIn("Sentences (42):", p)
+                self.assertIn("pothole", p)
+                # No broken catalog entries
+                self.assertIn("[0] (2.1 The Cancellation Law and Integral Domains) a ( x − y ) = 0", p)
+                self.assertIn("[5] (6.1 Explicit Anatomy of a Zero Divisor in 16D) a ⋅ b = 0", p)
+                # Structured design parameters and Design mode appear BEFORE "Return ONLY a JSON object"
+                idx_struct = p.index("Structured design parameters:")
+                idx_mode = p.index("Design mode:")
+                idx_json = p.index("Return ONLY a JSON object, no other text:")
+                self.assertLess(idx_struct, idx_json)
+                self.assertLess(idx_mode, idx_json)
+                # Prompt ends cleanly with the JSON template closing brace
+                self.assertTrue(p.strip().endswith('"}'))
+
+        # V5: Verify Beats Studio layout widths, non-truncated clip titles, tall/resizable prompt box,
+        # Diagram text field in configurator, and live Re-render progress indicator in Node harness
+        beats_html = (DDMA_DIR / "beats.html").read_text(encoding="utf-8")
+        self.assertIn("grid-template-columns: 320px minmax(0, 1fr) 440px", beats_html)
+        self.assertNotIn("ch.title.slice(0, 18)", beats_html)
+        self.assertIn('rows="16"', beats_html)
+        self.assertIn("min-height:280px;resize:vertical", beats_html)
+        self.assertIn("btn-expand-effective-prompt", beats_html)
+        self.assertIn("lf-cfg-diagram-text", beats_html)
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        js_harness = f"""
+const htmlSrc = {json.dumps(beats_html)};
+function extractFn(src, name) {{
+    const marker = name.includes('function ') ? name : ('function ' + name);
+    const start = src.indexOf(marker);
+    if (start < 0) throw new Error('missing ' + name);
+    let depth = 0, i = src.indexOf('{{', start);
+    for (; i < src.length; i++) {{
+        if (src[i] === '{{') depth++;
+        else if (src[i] === '}}') {{
+            depth--;
+            if (depth === 0) return src.slice(start, i + 1);
+        }}
+    }}
+    throw new Error('unclosed ' + name);
+}}
+let lfConfigState = null;
+let lfActiveClipNum = 1;
+let lfActiveJobsByClip = {{}};
+const elements = {{}};
+function getEl(id) {{
+    if (!elements[id]) {{
+        elements[id] = {{
+            id, innerHTML: '', innerText: '', textContent: '', value: '',
+            disabled: false, rows: 16, dataset: {{}},
+            style: {{ setProperty(k, v) {{ this[k] = v; }}, removeProperty(k) {{ delete this[k]; }} }},
+            classList: {{
+                _s: new Set(),
+                add(...c) {{ c.forEach(x => this._s.add(x)); }},
+                remove(...c) {{ c.forEach(x => this._s.delete(x)); }},
+                contains(x) {{ return this._s.has(x); }}
+            }}
+        }};
+    }}
+    return elements[id];
+}}
+const document = {{ getElementById: getEl }};
+const katex = {{ renderToString: (t) => '<span class="katex">' + t + '</span>' }};
+function beatsEpisode() {{ return '250'; }}
+function normClipNum(v) {{ return Number(v); }}
+async function fetch(url) {{
+    return {{
+        ok: true, status: 200,
+        json: async () => ({{
+            success: true, ep: '250', clip_num: 1,
+            title: 'Ultimate Anchor',
+            transcript: 'Clip one, the ultimate anchor. Is infinity a boundless horizon or a terminal wall?',
+            body_duration: 134.65,
+            hook: 'Is infinity a boundless horizon or a terminal wall?',
+            default_diagram_text: 'Is infinity a boundless horizon or a terminal wall?',
+            catalog: [{{ section: '2.1 Cancellation Law', norm: 'a ( x − y ) = 0', tex: 'a(x - y) = 0' }}],
+            prior_equations: {{}},
+            has_storyboard: true,
+            stored_design: {{ kind: 'diagram', diagram: 'groundzero', diagram_text: 'Short custom diagram text' }},
+            defaults: {{
+                kind: 'diagram', equation_ref: 0, diagram: 'groundzero',
+                diagram_text: 'Short custom diagram text',
+                anchor_label: 'ULTIMATE ANCHOR', anchor_hook: 'Is infinity a boundless horizon or a terminal wall?',
+                directive: '', prompt_override: ''
+            }}
+        }})
+    }};
+}}
+for (const fn of [
+    'escapeHtml', 'renderKatexMathHtml', 'composeClientEffectivePrompt',
+    'elementsMapHasValue', 'syncConfiguratorFromDom', 'toggleEffectivePromptExpand',
+    'updateConfiguratorPromptIfClean', 'onConfiguratorKindChange',
+    'toggleEquationDropdown', 'selectCatalogEquation',
+    'onConfiguratorPromptInput', 'resetConfiguratorPrompt',
+    'renderConfiguratorSlot', 'setClipProgressState',
+    'syncActiveClipButtonProgress', 'async function renderManimConfigurator',
+    'collectConfiguratorPayload'
+]) {{
+    eval(extractFn(htmlSrc, fn));
+}}
+(async () => {{
+    await renderManimConfigurator(1, {{ design: {{ kind: 'diagram', diagram: 'groundzero', diagram_text: 'Short custom diagram text' }} }}, '');
+    const slotHtml = getEl('lf-cfg-slot-container').innerHTML;
+    getEl('lf-cfg-diagram-text').value = 'Totally different user text';
+    updateConfiguratorPromptIfClean();
+    const payload = collectConfiguratorPayload();
+    // Simulate Re-render in progress (45%, render scene 3/6)
+    setClipProgressState(1, {{ status: 'running', progress: 45, stage: 'render scene 3/6' }});
+    const btnDuring = getEl('btn-rerender-manim').innerHTML;
+    const statusDuring = getEl('lf-rerender-progress-status').textContent;
+    const hasProgressClass = getEl('btn-rerender-manim').classList.contains('btn-mosaic-progress');
+    // Finish job
+    setClipProgressState(1, {{ status: 'done', progress: 100, stage: 'done' }});
+    const btnAfter = getEl('btn-rerender-manim').innerHTML;
+    console.log(JSON.stringify({{
+        slotHtml, payload, btnDuring, statusDuring, hasProgressClass, btnAfter
+    }}));
+}})();
+"""
+        proc = subprocess.run([node, "-e", js_harness],
+                              capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout.strip())
+        self.assertIn("lf-cfg-diagram-text", out["slotHtml"])
+        self.assertIn("Short custom diagram text", out["slotHtml"])
+        self.assertEqual(out["payload"]["kind"], "diagram")
+        self.assertEqual(out["payload"]["diagram_text"], "Totally different user text")
+        self.assertTrue(out["hasProgressClass"])
+        self.assertIn("45%", out["btnDuring"])
+        self.assertIn("render scene 3/6", out["btnDuring"])
+        self.assertIn("Part 1: render scene 3/6 — 45%", out["statusDuring"])
+        self.assertEqual(out["btnAfter"], "Re-render")
 
 
 if __name__ == "__main__":
