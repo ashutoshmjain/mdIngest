@@ -5444,8 +5444,6 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         prompt_override=req_prompt_override,
                         ep_num=_h2_ep_num)
                     if _changed:
-                        fresh_design = storyboard.get("design")
-                        fresh_reports = (fresh_design or {}).get("reports") or []
                         _plan0 = load_plan(project_id) or []
                         _tc0 = next((c for c in _plan0 if str(c.get("num")) == str(clip_num)), None)
                         if _tc0 is not None:
@@ -5453,6 +5451,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             rev1 = save_plan(project_id, _plan0)
                         with open(_sb_file, "w", encoding="utf-8") as _fh0:
                             json.dump(storyboard, _fh0, indent=2)
+                    fresh_design = storyboard.get("design")
+                    fresh_reports = (fresh_design or {}).get("reports") or []
                 else:
                     storyboard = generate_or_load_storyboard_data(
                         project_id, clip_num,
@@ -5475,9 +5475,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     _h2_prog(project_id, clip_num, 15, "designed")
                     host = self.headers.get("Host", "127.0.0.1:8000")
                     sync_url = f"http://{host}/generate-manim-infographic?id={project_id}&num={clip_num}"
-                    sync_body_dict = {k: v for k, v in req_body.items() if k != "async"}
-                    if is_rerender:
-                        sync_body_dict = {"ep": _h2_ep_num, "clip_num": clip_num, "force_regen": False}
+                    sync_body_dict = {"ep": _h2_ep_num, "clip_num": clip_num, "force_regen": False}
                     sync_body = json.dumps(sync_body_dict).encode("utf-8")
                     th = threading.Thread(target=_h2_manim_async_run, args=(job_id, sync_url, sync_body), daemon=True)
                     th.start()
@@ -5533,8 +5531,11 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     pass
                 if body_dur <= 0:
                     body_dur = float(t_clip.get("audio_duration") or t_clip.get("duration") or 120.0)
-                if fresh_design is not None and body_dur > 0:
-                    _old_total = float(storyboard.get("total_duration") or _design_dur or body_dur)
+                if (fresh_design is not None or storyboard.get("design") is not None) and body_dur > 0:
+                    if fresh_design is None:
+                        fresh_design = storyboard.get("design")
+                        fresh_reports = (fresh_design or {}).get("reports") or []
+                    _old_total = float(storyboard.get("total_duration") or body_dur)
                     if abs(_old_total - body_dur) > 0.01:
                         _f = body_dur / _old_total if _old_total > 0 else 1.0
                         for _st in scenes:
@@ -5559,7 +5560,14 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 tex_tmp = _tf.mkdtemp(prefix="texrows_%s_%s_" % (ep_num, clip_num))
                 try:
                     _tex_design = storyboard.get("design") or {}
+                    _board_arch = str(_tex_design.get("kind") or "anchor").upper()
+                    if _board_arch not in ("ANCHOR", "FORMULA", "DIAGRAM"):
+                        _board_arch = "ANCHOR"
+                    _board_title = str(storyboard.get("clip_title") or t_clip.get("title") or "Deep Dive")
                     for _st in scenes:
+                        _st["_render_archetype"] = _board_arch
+                        _st["_render_title"] = _board_title
+                        _st["_render_ep"] = str(ep_num)
                         if str(_st.get("kind")).lower() != "formula":
                             continue
                         _tex = _tex_design.get("equation_tex")
@@ -5575,6 +5583,11 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 _h2_prog(project_id, clip_num, 25, "render scene 1/%d" % _n_sc)
                 _t_render = time.time()
                 _manim_engine.render_manim_infographic_mp4(scenes, clip_mp3, infographic_mp4, duration=body_dur, on_scene=_on_scene)
+                for _st in scenes:
+                    _st.pop("_render_archetype", None)
+                    _st.pop("_render_title", None)
+                    _st.pop("_render_ep", None)
+                    _st.pop("_render_svg_rows", None)
                 print("[manim-job] %s clip %s: render phase %.1fs" % (project_id, clip_num, time.time() - _t_render), flush=True)
 
                 if not os.path.exists(infographic_mp4) or os.path.getsize(infographic_mp4) <= 0:

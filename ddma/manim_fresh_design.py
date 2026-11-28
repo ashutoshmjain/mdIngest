@@ -1218,7 +1218,7 @@ def _render_stage_body(stage, cls_name, duration):
                     f'    tunnel = VGroup(*sqs).move_to([0, 0.3, 0])\n'
                     f'    dot = Dot(color="#FFFFFF").move_to([-3, 0.3, 0])\n'
                     f'    self.play(FadeIn(tunnel), FadeIn(_sent), run_time={t_enter})\n'
-                    f'    self.play(*[FadeIn(sqs[{{i}}]) for i in range({n})], '
+                    f'    self.play(*[FadeIn(sqs[i]) for i in range({n})], '
                     f'run_time={t_build})\n'
                     f'    self.play(dot.animate.move_to([3, 0.3, 0]), '
                     f'run_time={t_hold})\n')
@@ -1244,7 +1244,7 @@ def _render_stage_body(stage, cls_name, duration):
                 f'    gz = VGroup(*rings).move_to([0, 0.3, 0])\n'
                 f'    core = Dot(color="#FFFFFF").scale(1.4).move_to([0, 0.3, 0])\n'
                 f'    self.play(FadeIn(gz), FadeIn(_sent), run_time={t_enter})\n'
-                f'    self.play(*[FadeIn(rings[{{i}}]) for i in range({n})], '
+                f'    self.play(*[FadeIn(rings[i]) for i in range({n})], '
                 f'FadeIn(core), run_time={t_build})\n'
                 f'    self.play(core.animate.scale(1.6), run_time={t_hold / 2:.2f})\n'
                 f'    self.play(core.animate.scale(1 / 1.6), '

@@ -124,6 +124,8 @@ class TestFreshDesign(unittest.TestCase):
                  "visual": dict(v, progress=0.5)}
             code = F.render_stage_manim_code(s, "ProbeX", 10.0)
             self.assertNotIn("Tex(", code)
+            self.assertNotIn("sqs[{i}]", code)
+            self.assertNotIn("rings[{i}]", code)
             compile(code, "<probe>", "exec")
 
     def test_display_parser(self):

@@ -437,22 +437,33 @@ def find_clip_media(clean_id, clip_num):
 def find_manim_clip_media(clean_id, clip_num):
     """Manim-only lookup for the Manim panel video player.
 
-    Resolves ONLY *-manim.mp4 and *-infographic.mp4 (hub first, then local)
-    and NEVER falls back to Mosaic or plain compiled shorts.
+    Resolves ONLY *-manim.mp4 and *-infographic.mp4 and NEVER falls back
+    to Mosaic or plain compiled shorts. Prefers the freshest local render
+    in DDMA_DIR/clips (picking the newest mtime when both -manim.mp4 and
+    -infographic.mp4 exist, with -manim.mp4 breaking ties), then falls
+    back to DD_HUB_ROOT/episodes/{ep}/.
     """
     c = int(clip_num)
-    candidates = [
-        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-manim.mp4",
-        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-infographic.mp4",
-        DDMA_DIR / "clips" / f"{clean_id}-{c}-manim.mp4",
-        DDMA_DIR / "clips" / f"{clean_id}-{c}-infographic.mp4",
-    ]
-    for p in candidates:
-        try:
-            if p.exists() and p.stat().st_size > 0:
-                return p
-        except Exception:
-            pass
+    for group in (
+        (
+            DDMA_DIR / "clips" / f"{clean_id}-{c}-manim.mp4",
+            DDMA_DIR / "clips" / f"{clean_id}-{c}-infographic.mp4",
+        ),
+        (
+            DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-manim.mp4",
+            DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-infographic.mp4",
+        ),
+    ):
+        existing = []
+        for idx, p in enumerate(group):
+            try:
+                if p.exists() and p.stat().st_size > 0:
+                    existing.append((round(p.stat().st_mtime, 3), -idx, p))
+            except Exception:
+                pass
+        if existing:
+            existing.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            return existing[0][2]
     return None
 
 
@@ -796,6 +807,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             art_mtime = None
             master_mtime = None
             try:
+                _mtimes = []
                 for _art in (
                     DDMA_DIR / "clips" / f"{ep}-{clip_num}-infographic.mp4",
                     DDMA_DIR / "clips" / f"{ep}-{clip_num}-manim.mp4",
@@ -803,8 +815,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     DD_HUB_ROOT / "episodes" / str(ep) / f"{ep}-{clip_num}-manim.mp4",
                 ):
                     if _art.exists() and _art.stat().st_size > 0:
-                        art_mtime = _art.stat().st_mtime
-                        break
+                        _mtimes.append(_art.stat().st_mtime)
+                if _mtimes:
+                    art_mtime = max(_mtimes)
                 _master = _h2_composite_master(ep)
                 if _master is not None and _master.exists():
                     master_mtime = _master.stat().st_mtime

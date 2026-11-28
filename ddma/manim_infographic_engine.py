@@ -787,8 +787,10 @@ def render_manim_infographic_mp4(
                 f"Manim render stalled (>600s) on {cls_name}: "
                 f"fail-fast, never an invisible hang")
         if res.returncode != 0:
-            print(f"[Manim Engine] Warning rendering {cls_name}: {res.stderr}")
-        
+            raise Exception(
+                f"Manim failed to render {cls_name} (exit {res.returncode}): "
+                f"{(res.stderr or res.stdout or '').strip()}")
+
         # Locate generated MP4 in manim media_dir
         import glob
         matches = glob.glob(os.path.join(temp_dir, "videos", "**", f"scene_{idx + 1:02d}.mp4"), recursive=True)
@@ -800,7 +802,9 @@ def render_manim_infographic_mp4(
                 except Exception:
                     pass
         else:
-            print(f"[Manim Engine] Could not locate rendered output for {cls_name}")
+            raise Exception(
+                f"Manim did not produce rendered output for {cls_name} "
+                f"(expected scene_{idx + 1:02d}.mp4)")
 
     if not rendered_clips:
         raise Exception("Manim failed to render any scenes.")

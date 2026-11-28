@@ -700,6 +700,79 @@ for (const fn of [
         self.assertIn("ULTIMATE ANCHOR", res["slot1"])
         self.assertIn("disabled>Re-render", res["html1"])
 
+    def test_manim_panel_video_refresh_diagram_codegen_and_lookup_freshness(self):
+        import os
+        import tempfile
+        import time
+        import beats_server as BS
+        import manim_fresh_design as F
+        # 1. Verify groundzero and tunnel diagram stages emit valid integer-indexed
+        # list comprehensions (rings[i], sqs[i]) — never set-indexed rings[{i}] / sqs[{i}] —
+        # and honour _render_archetype="DIAGRAM" + _render_ep="250" on Stage 1 (title) and Stages 2..6 (diagram).
+        art_gz, _ = F.design_clip_artifact(
+            self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
+            genai_mod=None, clip_num=1, kind="diagram", diagram="groundzero")
+        self.assertEqual(art_gz["design"]["kind"], "diagram")
+        self.assertEqual(art_gz["design"]["diagram"], "groundzero")
+        for idx, st in enumerate(art_gz["stages"], start=1):
+            st_copy = dict(st)
+            st_copy["_render_archetype"] = "DIAGRAM"
+            st_copy["_render_title"] = "Ultimate Anchor"
+            st_copy["_render_ep"] = "250"
+            code = F.render_stage_manim_code(st_copy, f"PedagogicalScene{idx}", 20.0)
+            self.assertNotIn("rings[{i}]", code)
+            self.assertNotIn("sqs[{i}]", code)
+            self.assertIn('"DIAGRAM"', code)
+            self.assertIn('"deepDive podcast \\u00b7 Ep 250"' if "\\u00b7" in code else "deepDive podcast · Ep 250", code)
+            if st["kind"] == "diagram":
+                self.assertIn("rings[i]", code)
+
+        # 2. Reversibility: re-designing with directive="anchor" switches design and footer archetype back to ANCHOR.
+        art_an, _ = F.design_clip_artifact(
+            self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
+            genai_mod=None, clip_num=1, directive="anchor", kind="diagram", diagram="groundzero")
+        self.assertEqual(art_an["design"]["kind"], "anchor")
+        for idx, st in enumerate(art_an["stages"], start=1):
+            st_copy = dict(st)
+            st_copy["_render_archetype"] = "ANCHOR"
+            st_copy["_render_title"] = "Ultimate Anchor"
+            st_copy["_render_ep"] = "250"
+            code = F.render_stage_manim_code(st_copy, f"PedagogicalScene{idx}", 20.0)
+            self.assertIn('"ANCHOR"', code)
+
+        # 3. Verify find_manim_clip_media prefers fresher local clips over stale hub files
+        # and prefers the newest mtime between -manim.mp4 and -infographic.mp4.
+        with tempfile.TemporaryDirectory() as td:
+            old_hub = BS.DD_HUB_ROOT
+            old_ddma = BS.DDMA_DIR
+            try:
+                hub_dir = Path(td) / "hub"
+                ddma_dir = Path(td) / "ddma"
+                hub_ep = hub_dir / "episodes" / "250"
+                local_clips = ddma_dir / "clips"
+                hub_ep.mkdir(parents=True, exist_ok=True)
+                local_clips.mkdir(parents=True, exist_ok=True)
+                BS.DD_HUB_ROOT = hub_dir
+                BS.DDMA_DIR = ddma_dir
+                stale_hub_manim = hub_ep / "250-1-manim.mp4"
+                stale_hub_manim.write_bytes(b"stale-hub-anchor")
+                local_infographic = local_clips / "250-1-infographic.mp4"
+                local_manim = local_clips / "250-1-manim.mp4"
+                local_manim.write_bytes(b"older-local-manim")
+                now = time.time()
+                os.utime(local_manim, (now - 30, now - 30))
+                local_infographic.write_bytes(b"newer-local-infographic")
+                os.utime(local_infographic, (now - 5, now - 5))
+                # While compile-clip has not yet updated -manim.mp4, newer -infographic.mp4 wins
+                self.assertEqual(BS.find_manim_clip_media("250", 1), local_infographic)
+                # Once compile-clip finishes writing -manim.mp4 with latest mtime, -manim.mp4 wins
+                local_manim.write_bytes(b"freshest-local-manim-diagram")
+                os.utime(local_manim, (now, now))
+                self.assertEqual(BS.find_manim_clip_media("250", 1), local_manim)
+            finally:
+                BS.DD_HUB_ROOT = old_hub
+                BS.DDMA_DIR = old_ddma
+
 
 if __name__ == "__main__":
     unittest.main()
