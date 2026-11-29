@@ -5318,6 +5318,12 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 fresh_reports = []
                 rev1 = None
                 _h2_ep_num = str(project_id).replace('episode_', '')
+                _req_directive_raw = req_body.get("directive")
+                _eff_rerender_directive = (
+                    _req_directive_raw
+                    if (_req_directive_raw is not None and (str(_req_directive_raw).strip() != "" or bool(req_body.get("clear_directive"))))
+                    else None
+                )
                 if force_regen:
                     import manim_fresh_design as _fresh
                     _plan_pre = load_plan(project_id) or []
@@ -5443,7 +5449,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         diagram=req_diagram, diagram_text=req_diagram_text,
                         anchor_label=req_anchor_label,
                         anchor_hook=req_anchor_hook,
-                        directive=req_body.get("directive"),
+                        directive=_eff_rerender_directive,
                         prompt_override=req_prompt_override,
                         ep_num=_h2_ep_num)
                     if _changed:

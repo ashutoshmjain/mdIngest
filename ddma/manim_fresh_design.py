@@ -1296,9 +1296,9 @@ def _chrome_bottom(title, archetype="", ep=None):
     right = ("deepDive podcast \u00b7 Ep " + str(ep) if ep
              else "deepDive podcast")
     parts = [
-        f'    _cover = Rectangle(width=8.0, height=0.8, '
+        f'    _cover = Rectangle(width=8.0, height=0.85, '
         f'fill_color="#000000", fill_opacity=1, '
-        f'stroke_width=0).move_to([0, -3.66, 0])\n',
+        f'stroke_width=0).move_to([0, -3.65, 0])\n',
         f'    bottom = Text({_lit(title.upper())}, font="DejaVu Sans", '
         f'font_size=22, color="#FFFFFF")\n',
         f'    _btw = bottom.width\n',

@@ -2216,14 +2216,18 @@ def write_ass_file(
 
     lines.extend(header_events)
 
-    # Bottom footer bar strip (subtle horizontal delimiter line at y=1336 directly below central 740x740 deck, left source label, right deepDive podcast)
-    left_label = "Archetype: KineticVector" if visual_source == "manim" else "Mosaic"
-    footer_events = [
-        f"Dialogue: 1,{s_start_ribbon},{s_end_ribbon},FooterLine,,0,0,0,,{{\\pos(170,1336)\\an7\\c&H554133&\\p1}}m 0 0 l 740 0 l 740 2 l 0 2{{\\p0}}",
-        f"Dialogue: 1,{s_start_ribbon},{s_end_ribbon},FooterBar,,0,0,0,,{{\\pos(170,1355)\\an4\\c&H8B7464&}}{left_label}",
-        f"Dialogue: 1,{s_start_ribbon},{s_end_ribbon},FooterBar,,0,0,0,,{{\\pos(910,1355)\\an6\\c&H8B7464&}}deepDive podcast",
-    ]
-    lines.extend(footer_events)
+    # Bottom footer bar strip (subtle horizontal delimiter line at y=1336 directly below central 740x740 deck, left source label, right deepDive podcast).
+    # For Manim clips, the 740x740 Manim canvas already renders its own single canonical design footer bar
+    # (below-left = FORMULA / ANCHOR / DIAGRAM; below-right = deepDive podcast · Ep {ep}), so we must NOT
+    # emit a duplicate "Archetype: KineticVector / deepDive podcast" ASS footer below it.
+    if visual_source != "manim":
+        left_label = "Mosaic"
+        footer_events = [
+            f"Dialogue: 1,{s_start_ribbon},{s_end_ribbon},FooterLine,,0,0,0,,{{\\pos(170,1336)\\an7\\c&H554133&\\p1}}m 0 0 l 740 0 l 740 2 l 0 2{{\\p0}}",
+            f"Dialogue: 1,{s_start_ribbon},{s_end_ribbon},FooterBar,,0,0,0,,{{\\pos(170,1355)\\an4\\c&H8B7464&}}{left_label}",
+            f"Dialogue: 1,{s_start_ribbon},{s_end_ribbon},FooterBar,,0,0,0,,{{\\pos(910,1355)\\an6\\c&H8B7464&}}deepDive podcast",
+        ]
+        lines.extend(footer_events)
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")

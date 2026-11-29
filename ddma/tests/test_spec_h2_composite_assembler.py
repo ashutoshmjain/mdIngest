@@ -1071,6 +1071,138 @@ for (const fn of [
         self.assertIn("Part 1: render scene 3/6 — 45%", out["statusDuring"])
         self.assertEqual(out["btnAfter"], "Re-render")
 
+    def test_v1_v2_v3_single_footer_all_kinds_and_design_artifacts_preserves_stored_design(self):
+        import io
+        import json
+        import tempfile
+        import threading
+        import beats_server as BS
+        import ddma as D
+        import manim_fresh_design as F
+
+        # V1 & V2: Single footer for DIAGRAM, FORMULA, and ANCHOR in both the 740x740 Manim chrome
+        # and the 1080x1920 compiled vertical ASS file (ddma.write_ass_file).
+        with tempfile.TemporaryDirectory() as td:
+            ass_manim = Path(td) / "manim.ass"
+            ass_mosaic = Path(td) / "mosaic.ass"
+            chunks = [{"start": 1.75, "end": 5.0, "text": "Clip one.", "words": [{"start": 1.75, "end": 3.0, "word": "Clip"}, {"start": 3.0, "end": 5.0, "word": "one."}]}]
+            D.write_ass_file(chunks, str(ass_manim), body_duration=5.0, intro_offset=1.75, visual_source="manim")
+            D.write_ass_file(chunks, str(ass_mosaic), body_duration=5.0, intro_offset=1.75, visual_source="mosaic")
+            manim_ass_txt = ass_manim.read_text(encoding="utf-8")
+            mosaic_ass_txt = ass_mosaic.read_text(encoding="utf-8")
+            # Manim ASS must NOT emit the duplicate y=1355 "Archetype: KineticVector" / "deepDive podcast" footer
+            self.assertNotIn("Archetype: KineticVector", manim_ass_txt)
+            self.assertNotIn("1355", manim_ass_txt)
+            # Mosaic ASS keeps its "Mosaic / deepDive podcast" footer
+            self.assertIn("Mosaic", mosaic_ass_txt)
+            self.assertIn("deepDive podcast", mosaic_ass_txt)
+
+            # Check generated Manim code for DIAGRAM, FORMULA, and ANCHOR:
+            # cover rectangle covers the base scene's y=-3.35..-3.65 sub-row, and only one canonical footer is drawn
+            for kind_name, arch_label, extra in (
+                ("diagram", "DIAGRAM", {"diagram": "groundzero", "diagram_text": "Is infinity a boundless horizon or a terminal wall?"}),
+                ("formula", "FORMULA", {"equation_ref": 0}),
+                ("anchor", "ANCHOR", {"anchor_label": "ULTIMATE ANCHOR", "anchor_hook": "Clip one, the ultimate anchor."}),
+            ):
+                art, _ = F.design_clip_artifact(
+                    self.TR, "Ultimate Anchor", 60.0, self.CATALOG,
+                    genai_mod=None, clip_num=1, kind=kind_name, **extra)
+                for idx, st in enumerate(art["stages"], start=1):
+                    st_c = dict(st)
+                    st_c["_render_archetype"] = arch_label
+                    st_c["_render_title"] = "Ultimate Anchor"
+                    st_c["_render_ep"] = "250"
+                    code = F.render_stage_manim_code(st_c, f"PedagogicalScene{idx}", 10.0)
+                    self.assertIn("_cover = Rectangle(width=8.0, height=0.85", code)
+                    self.assertIn(f'"{arch_label}"', code)
+                    self.assertIn("Ep 250", code)
+                    self.assertNotIn("KineticVector", code)
+
+        # V3: Episode-wide Design artifacts run preserves clips that already have a stored design
+        # (re-rendering them via force_regen=False, rerender=True without clobbering kind/diagram/diagram_text),
+        # while clips with NO stored design get a fresh design choice (force_regen=True, rerender=False).
+        with tempfile.TemporaryDirectory() as td:
+            old_ddma = BS.DDMA_DIR
+            old_Load = BS._h2_load_episode_plan_clips
+            old_Thread = threading.Thread
+            try:
+                fake_ddma = Path(td)
+                sb_dir = fake_ddma / "projects" / "episode_250" / "storyboards"
+                sb_dir.mkdir(parents=True, exist_ok=True)
+                # Clip 1 has a stored customized Ground zero diagram design with custom diagram_text
+                stored_sb_1 = {
+                    "clip_num": 1,
+                    "clip_title": "Ultimate Anchor",
+                    "total_duration": 134.65,
+                    "design": {
+                        "kind": "diagram",
+                        "title": "Ultimate Anchor",
+                        "diagram": "groundzero",
+                        "diagram_text": "Is infinity a boundless horizon or a terminal wall?",
+                        "directive_report": "kind-forced: diagram; diagram-picked: groundzero; diagram-text: override",
+                        "reports": ["kind-forced: diagram", "diagram-picked: groundzero", "diagram-text: override"],
+                    },
+                    "stages": [
+                        {"start": 0.0, "end": 10.0, "kind": "title", "title": "Ultimate Anchor", "text": "Ultimate Anchor", "visual": {"type": "diagram", "diagram": "groundzero"}},
+                        {"start": 10.0, "end": 134.65, "kind": "diagram", "title": "Ultimate Anchor", "text": "Is infinity a boundless horizon or a terminal wall?", "visual": {"type": "diagram", "diagram": "groundzero", "diagram_text": "Is infinity a boundless horizon or a terminal wall?"}},
+                    ],
+                    "scenes": [
+                        {"start": 0.0, "end": 10.0, "kind": "title", "title": "Ultimate Anchor", "text": "Ultimate Anchor", "visual": {"type": "diagram", "diagram": "groundzero"}},
+                        {"start": 10.0, "end": 134.65, "kind": "diagram", "title": "Ultimate Anchor", "text": "Is infinity a boundless horizon or a terminal wall?", "visual": {"type": "diagram", "diagram": "groundzero", "diagram_text": "Is infinity a boundless horizon or a terminal wall?"}},
+                    ],
+                }
+                (sb_dir / "clip_1_storyboard.json").write_text(json.dumps(stored_sb_1), encoding="utf-8")
+                # Clip 2 has NO stored storyboard
+                BS.DDMA_DIR = fake_ddma
+                BS._h2_load_episode_plan_clips = lambda ep: [
+                    {"num": 1, "title": "Ultimate Anchor", "_caption_words": [{"start": 0.0, "end": 1.0, "word": "Clip"}]},
+                    {"num": 2, "title": "Logic Bomb", "_caption_words": [{"start": 0.0, "end": 1.0, "word": "Logic"}]},
+                ]
+                # Stub threading.Thread so _h2_run_design_group doesn't hit network during planning assertion
+                class _NoopThread:
+                    def __init__(self, *a, **kw):
+                        pass
+                    def start(self):
+                        pass
+                threading.Thread = _NoopThread
+
+                raw_body = json.dumps({"ep": "250"}).encode("utf-8")
+                sent = {}
+                handler = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                handler.path = "/api/beats/design_artifacts"
+                handler.headers = {"Content-Length": str(len(raw_body))}
+                handler.rfile = io.BytesIO(raw_body)
+                handler.send_json = lambda data, status=200, _s=sent: _s.update({"status": status, "data": data})
+                handler.do_POST()
+
+                self.assertEqual(sent.get("status"), 200)
+                self.assertTrue(sent["data"].get("success"))
+                grp_id = sent["data"]["group"]
+                grp = BS.H2_DESIGN_GROUPS[grp_id]
+                job1 = next(j for j in grp["jobs"] if j["clip"] == 1)
+                job2 = next(j for j in grp["jobs"] if j["clip"] == 2)
+                # Clip 1 (has stored design): re-renders from stored design (force_regen=False, rerender=True)
+                self.assertFalse(job1["force_regen"])
+                self.assertTrue(job1["rerender"])
+                # Clip 2 (no stored design): fresh design (force_regen=True, rerender=False)
+                self.assertTrue(job2["force_regen"])
+                self.assertFalse(job2["rerender"])
+
+                # Verify that when the curator runs apply_configurator_overrides_to_storyboard on Clip 1
+                # with no overriding params (as episode-wide Design artifacts sends), the stored
+                # diagram design + diagram_text come out 100% preserved and byte-identical.
+                sb_after, changed = F.apply_configurator_overrides_to_storyboard(
+                    stored_sb_1, self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
+                    clip_num=1, ep_num="250")
+                self.assertFalse(changed)
+                self.assertEqual(sb_after["design"]["kind"], "diagram")
+                self.assertEqual(sb_after["design"]["diagram"], "groundzero")
+                self.assertEqual(sb_after["design"]["diagram_text"], "Is infinity a boundless horizon or a terminal wall?")
+            finally:
+                BS.DDMA_DIR = old_ddma
+                BS._h2_load_episode_plan_clips = old_Load
+                threading.Thread = old_Thread
+
 
 if __name__ == "__main__":
     unittest.main()

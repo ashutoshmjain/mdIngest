@@ -180,8 +180,11 @@ def _h2_run_design_group(group_id):
                 "force_regen": bool(job.get("force_regen", True)),
                 "transcript": _h2_clip_transcript(_pc) or "",
                 "title": str(_pc.get("title") or ""),
-                "directive": str(job.get("directive") or ""),
             }
+            if job.get("directive") is not None and (str(job.get("directive")).strip() != "" or not job.get("episode_scope")):
+                _req_payload["directive"] = str(job.get("directive") or "")
+                if not job.get("episode_scope") and str(job.get("directive") or "").strip() == "":
+                    _req_payload["clear_directive"] = True
             for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
                         "anchor_label", "anchor_hook", "prompt_override", "rerender"):
                 if _sk in job and job.get(_sk) is not None and (_sk == "diagram_text" or str(job.get(_sk)) != ""):
@@ -1182,15 +1185,36 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 group_id = f"h2-{ep}-{H2_DESIGN_SEQ[0]}"
                 jobs = []
                 for c, desc in zip(targets, plan["jobs"]):
+                    c_num = c.get("num")
                     words = [(float(w.get("start", 0)), float(w.get("end", 0)),
                               str(w.get("word", "")))
                              for w in (c.get("_caption_words") or [])]
-                    j_entry = {"clip": c.get("num"), "status": "queued",
+                    j_force_regen = _force_regen
+                    j_rerender = _is_rerender
+                    if not _is_clip_scope and "force_regen" not in data:
+                        _c_sb = (DDMA_DIR / "projects" / ("episode_" + str(ep)) / "storyboards"
+                                 / f"clip_{c_num}_storyboard.json")
+                        _has_stored = False
+                        if _c_sb.exists():
+                            try:
+                                _sb_obj = json.loads(_c_sb.read_text(encoding="utf-8"))
+                                _has_stored = bool(
+                                    isinstance(_sb_obj, dict)
+                                    and isinstance(_sb_obj.get("design"), dict)
+                                    and (_sb_obj.get("stages") or _sb_obj.get("scenes"))
+                                )
+                            except Exception:
+                                _has_stored = False
+                        if _has_stored:
+                            j_force_regen = False
+                            j_rerender = True
+                    j_entry = {"clip": c_num, "status": "queued",
                                "transcript_chars": len(_h2_clip_transcript(c)),
                                "body_words": words, "shape": desc["shape"],
-                               "directive": _clip_directive,
-                               "force_regen": _force_regen,
-                               "rerender": _is_rerender,
+                               "directive": _clip_directive if _is_clip_scope else None,
+                               "episode_scope": (not _is_clip_scope),
+                               "force_regen": j_force_regen,
+                               "rerender": j_rerender,
                                "progress": 0, "stage": "queued"}
                     if _is_clip_scope:
                         for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
