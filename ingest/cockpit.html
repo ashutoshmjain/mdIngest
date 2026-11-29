@@ -2725,6 +2725,16 @@ if __name__ == '__main__':
             }
         }
 
+        let _mdbookPollTimer = null;
+
+        function scheduleMdbookStartingPoll() {
+            if (_mdbookPollTimer) return;
+            _mdbookPollTimer = setTimeout(async () => {
+                _mdbookPollTimer = null;
+                await fetchStatus();
+            }, 1500);
+        }
+
         function getMdbookEpisodeUrl(filename) {
             const fn = String(filename || '').trim();
             if (!fn) return 'http://localhost:3000/';
@@ -2739,10 +2749,27 @@ if __name__ == '__main__':
             const isServing = !(currentStatus && currentStatus.is_serving === false);
             if (!isServing) {
                 const errReason = String((currentStatus && currentStatus.mdserve_error) || '').trim();
+                const rawState = String((currentStatus && (currentStatus.mdserve_state || currentStatus.docs_state)) || '').trim().toLowerCase();
+                const isFailed = rawState === 'failed' || errReason.length > 0;
                 sheet.style.maxWidth = '820px';
                 sheet.style.width = '';
                 sheet.style.height = '';
                 sheet.style.padding = '2.75rem 3.25rem';
+                if (!isFailed) {
+                    sheet.innerHTML = `
+                        <div id="mdbook-starting-state" style="text-align: center; padding: 2.5rem 1rem;">
+                            <div id="mdbook-starting-spinner" style="font-size: 2.2rem; margin-bottom: 0.75rem;">⏳</div>
+                            <h2 style="font-size: 1.25rem; font-weight: 700; color: var(--text-dark-primary); margin-bottom: 0.5rem;">
+                                The book is starting…
+                            </h2>
+                            <p style="font-size: 0.88rem; color: var(--text-dark-secondary); margin-bottom: 0;">
+                                Building the mdBook and binding localhost:3000. The page will load automatically once ready.
+                            </p>
+                        </div>
+                    `;
+                    scheduleMdbookStartingPoll();
+                    return;
+                }
                 sheet.innerHTML = `
                     <div id="mdbook-down-state" style="text-align: center; padding: 2.5rem 1rem;">
                         <div style="font-size: 2.2rem; margin-bottom: 0.75rem;">📖</div>
@@ -2778,11 +2805,12 @@ if __name__ == '__main__':
         }
 
         async function ensureMdbookServe() {
-            const btn = document.getElementById('btn-start-mdbook');
-            if (btn) {
-                btn.disabled = true;
-                btn.innerHTML = '<span>⏳</span> Starting the book...';
-            }
+            if (!currentStatus) currentStatus = {};
+            currentStatus.is_serving = false;
+            currentStatus.mdserve_state = 'starting';
+            currentStatus.docs_state = 'starting';
+            currentStatus.mdserve_error = '';
+            renderResearchMdbookView(selectedEpisode);
             try {
                 const res = await fetch('/api/mdserve', {
                     method: 'POST',
@@ -2802,20 +2830,37 @@ if __name__ == '__main__':
                 if (nowServing) {
                     if (!currentStatus) currentStatus = {};
                     currentStatus.is_serving = true;
+                    currentStatus.mdserve_state = 'running';
+                    currentStatus.docs_state = 'running';
                     currentStatus.mdserve_error = '';
                     showToast('🟢 mdBook serving on http://localhost:3000');
                     renderResearchMdbookView(selectedEpisode);
                 } else {
-                    const errMsg = (data && data.error) || (stData && stData.mdserve_error) || 'mdBook did not bind localhost:3000';
-                    if (!currentStatus) currentStatus = {};
-                    currentStatus.is_serving = false;
-                    currentStatus.mdserve_error = errMsg;
-                    showToast('Failed to start the book: ' + errMsg, true);
-                    renderResearchMdbookView(selectedEpisode);
+                    const effState = String((stData && (stData.mdserve_state || stData.docs_state)) || (data && (data.mdserve_state || data.state)) || '').toLowerCase();
+                    const errMsg = String((data && data.error) || (stData && stData.mdserve_error) || '').trim();
+                    if (effState === 'starting' && !errMsg) {
+                        if (!currentStatus) currentStatus = {};
+                        currentStatus.is_serving = false;
+                        currentStatus.mdserve_state = 'starting';
+                        currentStatus.docs_state = 'starting';
+                        currentStatus.mdserve_error = '';
+                        renderResearchMdbookView(selectedEpisode);
+                    } else {
+                        const finalErr = errMsg || 'mdBook exited before binding localhost:3000';
+                        if (!currentStatus) currentStatus = {};
+                        currentStatus.is_serving = false;
+                        currentStatus.mdserve_state = 'failed';
+                        currentStatus.docs_state = 'failed';
+                        currentStatus.mdserve_error = finalErr;
+                        showToast('Failed to start the book: ' + finalErr, true);
+                        renderResearchMdbookView(selectedEpisode);
+                    }
                 }
             } catch (err) {
                 if (!currentStatus) currentStatus = {};
                 currentStatus.is_serving = false;
+                currentStatus.mdserve_state = 'failed';
+                currentStatus.docs_state = 'failed';
                 currentStatus.mdserve_error = err.message;
                 showToast('Failed to start the book: ' + err.message, true);
                 renderResearchMdbookView(selectedEpisode);

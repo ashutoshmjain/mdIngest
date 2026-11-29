@@ -46,6 +46,7 @@ SETTINGS_FILE = INGEST_DIR / "settings.json"
 
 # Global tracker for mdbook serve background process
 mdserve_process = None
+_mdserve_log_path = None
 ddma_curator_process = None
 beats_studio_process = None
 _suite_state = {
@@ -103,103 +104,103 @@ def _summary_needs_heal() -> bool:
     return False
 
 
-def _ensure_mdserve_running(port: int = 3000, wait_timeout: float = 4.0):
-    """Starts mdbook serve (:3000) if not already serving and verifies the port binds."""
-    global mdserve_process
+def _read_mdserve_log() -> str:
+    global _mdserve_log_path
+    if not _mdserve_log_path:
+        return ""
+    try:
+        if os.path.exists(_mdserve_log_path):
+            with open(_mdserve_log_path, "r", encoding="utf-8", errors="replace") as f:
+                return f.read().strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _cleanup_mdserve_log():
+    global _mdserve_log_path
+    if _mdserve_log_path:
+        try:
+            if os.path.exists(_mdserve_log_path):
+                os.unlink(_mdserve_log_path)
+        except Exception:
+            pass
+        _mdserve_log_path = None
+
+
+def _ensure_mdserve_running(port: int = 3000, wait_timeout: float = 60.0):
+    """Starts mdbook serve (:3000) if not already serving and waits up to wait_timeout for the port to bind.
+
+    Never kills a still-building mdbook process: if a process is already alive and building,
+    or is still alive when wait_timeout expires, it is left running in state 'starting'
+    with (False, '') rather than terminated or marked 'failed'. Only an actual process exit
+    (rc is not None) or spawn error is reported as 'failed'.
+    """
+    global mdserve_process, _mdserve_log_path
     if is_mdserve_running(port=port):
         _suite_state["docs"] = {"state": "running", "started_at": time.time(), "error": ""}
         return True, ""
-    if mdserve_process is not None and mdserve_process.poll() is None:
-        # Process alive from an earlier attempt that is not listening on port; terminate before starting fresh
-        try:
-            mdserve_process.terminate()
-            mdserve_process.wait(timeout=1)
-        except Exception:
+    try:
+        if not (mdserve_process is not None and mdserve_process.poll() is None):
+            # No live process: heal SUMMARY.md if needed and spawn a fresh mdbook serve
             try:
-                mdserve_process.kill()
-            except Exception:
-                pass
-        mdserve_process = None
-    try:
-        if _summary_needs_heal():
-            mempool_h, template_h, _, _ = parse_summary_structure()
-            sync_summary_file(mempool_h, template_h)
-    except Exception as he:
-        print(f"[suite] Warning healing SUMMARY.md before mdbook serve: {he}", flush=True)
-    log_path = None
-    log_fh = None
-    try:
-        import tempfile as _tf
-        log_fh = _tf.NamedTemporaryFile(mode="w+", prefix="mdserve_", suffix=".log", delete=False, encoding="utf-8")
-        log_path = log_fh.name
-        mdserve_process = subprocess.Popen(
-            ["mdbook", "serve", "--hostname", "0.0.0.0", "-p", str(port)],
-            cwd=str(PROD_ROOT),
-            stdout=log_fh,
-            stderr=subprocess.STDOUT,
-        )
-        started = time.time()
-        _suite_state["docs"] = {"state": "starting", "started_at": started, "error": ""}
-        deadline = started + max(0.2, float(wait_timeout))
-        while time.time() < deadline:
-            if _port_open(port):
+                if _summary_needs_heal():
+                    mempool_h, template_h, _, _ = parse_summary_structure()
+                    sync_summary_file(mempool_h, template_h)
+            except Exception as he:
+                print(f"[suite] Warning healing SUMMARY.md before mdbook serve: {he}", flush=True)
+            _cleanup_mdserve_log()
+            import tempfile as _tf
+            log_fh = _tf.NamedTemporaryFile(mode="w+", prefix="mdserve_", suffix=".log", delete=False, encoding="utf-8")
+            _mdserve_log_path = log_fh.name
+            try:
+                mdserve_process = subprocess.Popen(
+                    ["mdbook", "serve", "--hostname", "0.0.0.0", "-p", str(port)],
+                    cwd=str(PROD_ROOT),
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                )
+            finally:
                 try:
                     log_fh.close()
                 except Exception:
                     pass
+            started = time.time()
+            _suite_state["docs"] = {"state": "starting", "started_at": started, "error": ""}
+        else:
+            # A previous process is still alive and building: do NOT terminate it; wait in the polling loop
+            started = float((_suite_state.get("docs") or {}).get("started_at") or time.time())
+            _suite_state["docs"] = {"state": "starting", "started_at": started, "error": ""}
+
+        poll_start = time.time()
+        deadline = poll_start + max(0.05, float(wait_timeout))
+        while time.time() < deadline:
+            if _port_open(port):
                 _suite_state["docs"] = {"state": "running", "started_at": started, "error": ""}
                 return True, ""
             if mdserve_process.poll() is not None:
                 break
             time.sleep(0.05)
+
         if _port_open(port):
-            try:
-                log_fh.close()
-            except Exception:
-                pass
             _suite_state["docs"] = {"state": "running", "started_at": started, "error": ""}
             return True, ""
+
         rc = mdserve_process.poll()
         if rc is None:
-            try:
-                mdserve_process.terminate()
-                mdserve_process.wait(timeout=1)
-            except Exception:
-                try:
-                    mdserve_process.kill()
-                except Exception:
-                    pass
-            mdserve_process = None
-        try:
-            log_fh.flush()
-            log_fh.seek(0)
-            captured = log_fh.read().strip()
-            log_fh.close()
-        except Exception:
-            captured = ""
-        if log_path:
-            try:
-                os.unlink(log_path)
-            except Exception:
-                pass
-        if rc is not None:
-            err_msg = f"mdbook serve exited with code {rc}" + (f": {captured}" if captured else "")
-        else:
-            err_msg = f"mdbook serve did not bind 127.0.0.1:{port} within {wait_timeout:.1f}s" + (f": {captured}" if captured else "")
+            # Still alive and building — leave it running, state stays "starting" with empty error
+            _suite_state["docs"] = {"state": "starting", "started_at": started, "error": ""}
+            return False, ""
+
+        # Process actually exited — real failure
+        captured = _read_mdserve_log()
+        _cleanup_mdserve_log()
+        err_msg = f"mdbook serve exited with code {rc}" + (f": {captured}" if captured else "")
         _suite_state["docs"] = {"state": "failed", "started_at": time.time(), "error": err_msg}
         print(f"[suite] Failed to start Docs (mdbook :{port}): {err_msg}", flush=True)
         return False, err_msg
     except Exception as e:
-        if log_fh is not None:
-            try:
-                log_fh.close()
-            except Exception:
-                pass
-        if log_path:
-            try:
-                os.unlink(log_path)
-            except Exception:
-                pass
+        _cleanup_mdserve_log()
         _suite_state["docs"] = {"state": "failed", "started_at": time.time(), "error": str(e)}
         print(f"[suite] Failed to start Docs (mdbook :{port}): {e}", flush=True)
         return False, str(e)
@@ -270,16 +271,48 @@ def _port_open(port: int) -> bool:
         return False
 
 
+def _get_docs_state(port: int = 3000) -> dict:
+    """Returns live {'state': 'starting'|'running'|'failed', 'started_at': float, 'error': str} for Docs (:3000).
+
+    Ground truth for 'running' is the port probe (`is_mdserve_running(port)`).
+    A still-alive `mdserve_process` stays in `'starting'` with an empty error and is NEVER marked
+    `'failed'`; only an actual process exit (`poll() is not None`) or explicit failure marks `'failed'`.
+    """
+    global mdserve_process
+    now = time.time()
+    entry = dict(_suite_state.get("docs") or {"state": "starting", "started_at": now, "error": ""})
+    if is_mdserve_running(port=port):
+        entry["state"] = "running"
+        entry["error"] = ""
+    elif mdserve_process is not None and mdserve_process.poll() is None:
+        entry["state"] = "starting"
+        entry["error"] = ""
+    elif mdserve_process is not None and mdserve_process.poll() is not None:
+        rc = mdserve_process.returncode
+        captured = _read_mdserve_log()
+        _cleanup_mdserve_log()
+        err_msg = entry.get("error") or (f"mdbook serve exited with code {rc}" + (f": {captured}" if captured else ""))
+        entry["state"] = "failed"
+        entry["error"] = err_msg
+    elif entry.get("state") == "failed" or entry.get("error"):
+        entry["state"] = "failed"
+    else:
+        entry["state"] = entry.get("state") or "starting"
+    _suite_state["docs"] = entry
+    return entry
+
+
 def get_suite_status() -> dict:
     """Returns live Running / Starting / Failed state for all four suite servers."""
     specs = [
-        ("docs", 3000, mdserve_process),
         ("cutroom", 8000, ddma_curator_process),
         ("beats", 8001, beats_studio_process),
     ]
     now = time.time()
     out = {"cockpit": {"state": "running", "url": "/cockpit.html", "error": ""}}
     urls = {"docs": "http://localhost:8000/docs/documentation.html", "cutroom": "http://localhost:8000/curator.html", "beats": "http://127.0.0.1:8001/beats.html"}
+    docs_entry = _get_docs_state(port=3000)
+    out["docs"] = {"state": docs_entry["state"], "url": urls["docs"], "error": docs_entry.get("error", "")}
     for key, port, proc in specs:
         entry = dict(_suite_state.get(key, {"state": "starting", "started_at": now, "error": ""}))
         if _port_open(port):
@@ -300,10 +333,14 @@ def get_suite_status() -> dict:
 
 
 def _start_suite_background():
-    """Auto-starts :8000, :8001, and :3000 if not already running (Spec D Phase 1)."""
+    """Auto-starts :8000, :8001, and :3000 if not already running (Spec D Phase 1).
+
+    Runs `_ensure_mdserve_running()` on a daemon thread so the 60s cold-build wait never
+    blocks the HTTP server startup or `/api/status` polling.
+    """
     _ensure_curator_running()
     _ensure_beats_running()
-    _ensure_mdserve_running()
+    threading.Thread(target=_ensure_mdserve_running, daemon=True).start()
 
 def is_ddma_curator_running() -> bool:
     """Checks if DDMA Curator server is running on port 8000."""
@@ -374,6 +411,8 @@ def kill_mdserve():
             subprocess.run(["pkill", "-f", "mdbook serve.*-p 3000"], capture_output=True)
         except Exception:
             pass
+    _cleanup_mdserve_log()
+    _suite_state["docs"] = {"state": "failed", "started_at": time.time(), "error": "mdbook serve was stopped"}
 
 def _migrate_workspace_path_if_needed():
     """On first run without a saved dd_hub_root, adopt the current effective hub path into SETTINGS_FILE."""
@@ -4324,7 +4363,9 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             mempool, template, chain, next_num = parse_summary_structure()
             settings = load_settings()
             serving = is_mdserve_running()
-            mdserve_err = "" if serving else str((_suite_state.get("docs") or {}).get("error") or "")
+            docs_entry = _get_docs_state(port=3000)
+            docs_state = "running" if serving else str(docs_entry.get("state") or "starting")
+            mdserve_err = "" if serving else str(docs_entry.get("error") or "")
             resp = {
                 "mempool": mempool,
                 "template": template,
@@ -4333,6 +4374,8 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "active_block_count": len(template),
                 "settings": settings,
                 "is_serving": serving,
+                "mdserve_state": docs_state,
+                "docs_state": docs_state,
                 "mdserve_error": mdserve_err,
             }
             self.send_json(resp)
@@ -5396,16 +5439,27 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
 
             if action == "stop":
                 kill_mdserve()
-                self.send_json({"success": True, "is_serving": False})
+                self.send_json({"success": True, "is_serving": False, "state": "failed", "mdserve_state": "failed", "error": "mdbook serve was stopped"})
             elif action == "ensure":
                 if is_mdserve_running():
-                    self.send_json({"success": True, "is_serving": True, "url": "http://localhost:3000"})
+                    _suite_state["docs"] = {"state": "running", "started_at": time.time(), "error": ""}
+                    self.send_json({"success": True, "is_serving": True, "state": "running", "mdserve_state": "running", "error": "", "url": "http://localhost:3000"})
                 else:
-                    ok, err = _ensure_mdserve_running()
+                    raw_wt = data.get("wait_timeout")
+                    try:
+                        wt = float(raw_wt) if raw_wt is not None else 60.0
+                    except Exception:
+                        wt = 60.0
+                    ok, err = _ensure_mdserve_running(wait_timeout=wt)
+                    docs_entry = _get_docs_state(port=3000)
+                    docs_state = str(docs_entry.get("state") or ("running" if ok else "starting"))
                     if ok and is_mdserve_running():
-                        self.send_json({"success": True, "is_serving": True, "url": "http://localhost:3000"})
+                        self.send_json({"success": True, "is_serving": True, "state": "running", "mdserve_state": "running", "error": "", "url": "http://localhost:3000"})
+                    elif docs_state == "starting" and not err:
+                        self.send_json({"success": True, "is_serving": False, "state": "starting", "mdserve_state": "starting", "error": ""})
                     else:
-                        self.send_json({"success": False, "is_serving": False, "error": err or "mdbook failed to bind port 3000"})
+                        fail_err = err or str(docs_entry.get("error") or "mdbook serve exited before binding port 3000")
+                        self.send_json({"success": False, "is_serving": False, "state": "failed", "mdserve_state": "failed", "error": fail_err})
             else:
                 self.send_json({"success": False, "error": f"Unsupported action: {action}"}, status=400)
             return

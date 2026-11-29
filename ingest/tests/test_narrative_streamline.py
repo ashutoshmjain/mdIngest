@@ -403,7 +403,9 @@ class TestSpecFMdbookAndMempoolDedup(unittest.TestCase):
                     "is_mdserve_running must return True when port is listening",
                 )
 
-            # 3. _ensure_mdserve_running logs failure (not DEVNULL silence) and reports state='failed' when mdbook fails to bind
+            # 3. _ensure_mdserve_running logs failure (not DEVNULL silence) and reports state='failed' when mdbook exits with an error
+            server.mdserve_process = None
+
             def _failing_popen(cmd, cwd=None, stdout=None, stderr=None):
                 if stdout is not None:
                     stdout.write('ERROR Summary parsing failed: Duplicate file in SUMMARY.md: "_mathematics-of-cognition.md"\n')
@@ -589,6 +591,7 @@ class TestSpecFResearchTabMdbookAndDissemination(unittest.TestCase):
                         return self.html[idx : i + 1]
             self.fail(f"Unbalanced braces in {signature}")
 
+        fn_sched_poll = extract_fn("function scheduleMdbookStartingPoll(")
         fn_get_url = extract_fn("function getMdbookEpisodeUrl(")
         fn_render_mdbook = extract_fn("function renderResearchMdbookView(")
         fn_ensure_mdbook = extract_fn("async function ensureMdbookServe(")
@@ -668,8 +671,9 @@ function escapeHtml(s) {{
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }}
 let selectedEpisode = null;
-let currentStatus = {{ is_serving: true, mdserve_error: '' }};
+let currentStatus = {{ is_serving: true, mdserve_state: 'running', mdserve_error: '' }};
 let currentAudioData = null;
+let _mdbookPollTimer = null;
 let toasts = [];
 let mdservePosts = [];
 let statusQueue = [];
@@ -741,6 +745,7 @@ async function fetch(url, opts = {{}}) {{
   throw new Error('Unexpected URL: ' + url);
 }}
 
+{fn_sched_poll}
 {fn_get_url}
 {fn_render_mdbook}
 {fn_ensure_mdbook}
@@ -834,6 +839,222 @@ async function fetch(url, opts = {{}}) {{
         self.assertIn("YouTube Music", res["v7Listen251"])
         self.assertIn("text-overflow: ellipsis", res["v7Listen251"])
         self.assertEqual(res["v7WebDraft"], "https://deepdive.shutri.com/_mathematics-of-cognition.html")
+
+
+class TestSpecFIvMdbookServeTimeoutAndStartingState(unittest.TestCase):
+    """Spec F IV (Issue 158): 60s wait_timeout, never kill a still-building mdbook process, starting-vs-failed state in Research tab."""
+
+    def test_f1_f2_f3_timeout_leaves_live_process_building_and_ui_distinguishes_starting_from_failed(self):
+        import inspect
+        import json
+        import re
+        import socket
+        import subprocess
+        from unittest import mock
+        import server
+
+        # F1: Verify default wait_timeout is 60.0s (>= 2x measured cold serve bind time of 12.23s)
+        sig = inspect.signature(server._ensure_mdserve_running)
+        self.assertEqual(sig.parameters["wait_timeout"].default, 60.0)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            free_port = s.getsockname()[1]
+
+        class FakeBuildingPopen:
+            """Simulates an mdbook serve process that is still building (poll() is None)."""
+            def __init__(self, *args, **kwargs):
+                self.returncode = None
+                self.terminated = False
+                self.killed = False
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = -15
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        old_proc = server.mdserve_process
+        try:
+            server.mdserve_process = None
+            spawned = []
+
+            def fake_popen(*args, **kwargs):
+                p = FakeBuildingPopen(*args, **kwargs)
+                spawned.append(p)
+                return p
+
+            # F2a: When wait_timeout expires and process is still alive (poll() is None),
+            # _ensure_mdserve_running must NOT terminate it, must set state="starting" with error="", and return (False, "").
+            with mock.patch("subprocess.Popen", side_effect=fake_popen):
+                ok, err = server._ensure_mdserve_running(port=free_port, wait_timeout=0.1)
+
+            self.assertFalse(ok)
+            self.assertEqual(err, "")
+            self.assertEqual(len(spawned), 1)
+            self.assertFalse(spawned[0].terminated, "Still-building mdbook process must NOT be terminated on timeout")
+            self.assertFalse(spawned[0].killed, "Still-building mdbook process must NOT be killed on timeout")
+            self.assertIs(server.mdserve_process, spawned[0])
+            self.assertEqual(server._suite_state["docs"]["state"], "starting")
+            self.assertEqual(server._suite_state["docs"]["error"], "")
+
+            # F2b: Calling _ensure_mdserve_running again while the previous process is still alive and building
+            # must NOT terminate it or spawn a second process; it waits on the existing process.
+            with mock.patch("subprocess.Popen", side_effect=fake_popen):
+                ok2, err2 = server._ensure_mdserve_running(port=free_port, wait_timeout=0.1)
+
+            self.assertFalse(ok2)
+            self.assertEqual(err2, "")
+            self.assertEqual(len(spawned), 1, "Must reuse the live building process instead of spawning a duplicate")
+            self.assertFalse(spawned[0].terminated)
+            self.assertEqual(server._suite_state["docs"]["state"], "starting")
+
+            # F2c: _get_docs_state and get_suite_status keep state="starting" (never "failed") while process is alive
+            docs_entry = server._get_docs_state(port=free_port)
+            self.assertEqual(docs_entry["state"], "starting")
+            self.assertEqual(docs_entry["error"], "")
+
+            # F2d: Once the port binds, is_mdserve_running and _get_docs_state transition to "running"
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("127.0.0.1", free_port))
+                listener.listen(1)
+                self.assertTrue(server.is_mdserve_running(port=free_port))
+                docs_running = server._get_docs_state(port=free_port)
+                self.assertEqual(docs_running["state"], "running")
+                self.assertEqual(docs_running["error"], "")
+
+            # F2e: If the process actually exits (poll() is not None) and port is closed, state becomes "failed"
+            spawned[0].returncode = 101
+            docs_failed = server._get_docs_state(port=free_port)
+            self.assertEqual(docs_failed["state"], "failed")
+            self.assertIn("101", docs_failed["error"])
+        finally:
+            server._cleanup_mdserve_log()
+            server.mdserve_process = old_proc
+
+        # F3: Node DOM harness verifying Research tab shows "The book is starting…" (no Start button, no failure down-state)
+        # while mdserve_state === 'starting', transitions to <iframe> when is_serving becomes true,
+        # and shows the failure down-state ("The book is not serving on localhost:3000" + "Start the book") ONLY when failed.
+        html_src = (INGEST_DIR / "cockpit.html").read_text(encoding="utf-8")
+
+        def extract_fn(signature: str) -> str:
+            idx = html_src.find(signature)
+            self.assertNotEqual(idx, -1, f"Missing JS function: {signature}")
+            brace_start = html_src.find("{", idx)
+            depth = 0
+            for i in range(brace_start, len(html_src)):
+                ch = html_src[i]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return html_src[idx : i + 1]
+            self.fail(f"Unbalanced braces in {signature}")
+
+        fn_sched_poll = extract_fn("function scheduleMdbookStartingPoll(")
+        fn_get_url = extract_fn("function getMdbookEpisodeUrl(")
+        fn_render_mdbook = extract_fn("function renderResearchMdbookView(")
+        fn_ensure_mdbook = extract_fn("async function ensureMdbookServe(")
+
+        node_script = f"""
+const elements = {{
+  'paper-sheet': {{ innerHTML: '', style: {{}} }}
+}};
+const document = {{
+  getElementById(id) {{ return elements[id] || null; }}
+}};
+function escapeHtml(s) {{
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}}
+let selectedEpisode = {{ filename: '250.md', title: '250 : What Exactly is Infinity?' }};
+let currentStatus = {{ is_serving: false, mdserve_state: 'starting', mdserve_error: '' }};
+let _mdbookPollTimer = null;
+let pollScheduled = 0;
+let toasts = [];
+let statusQueue = [];
+function showToast(msg, isErr) {{ toasts.push({{ msg, isErr: !!isErr }}); }}
+function setTimeout(fn, ms) {{ pollScheduled += 1; return 1; }}
+async function fetchStatus() {{}}
+async function fetch(url, opts = {{}}) {{
+  if (url === '/api/mdserve') {{
+    const st = statusQueue[0] || {{ is_serving: false, mdserve_state: 'starting', mdserve_error: '' }};
+    return {{ ok: true, async json() {{ return {{ success: st.mdserve_state !== 'failed', is_serving: st.is_serving, state: st.mdserve_state, mdserve_state: st.mdserve_state, error: st.mdserve_error }}; }} }};
+  }}
+  if (url === '/api/status') {{
+    const st = statusQueue.shift() || {{ is_serving: false, mdserve_state: 'starting', mdserve_error: '' }};
+    return {{ ok: true, async json() {{ return st; }} }};
+  }}
+  throw new Error('Unexpected URL: ' + url);
+}}
+{fn_sched_poll}
+{fn_get_url}
+{fn_render_mdbook}
+{fn_ensure_mdbook}
+
+(async () => {{
+  // 1. While starting (is_serving: false, mdserve_state: 'starting', mdserve_error: ''):
+  renderResearchMdbookView(selectedEpisode);
+  const startingHtml = elements['paper-sheet'].innerHTML;
+
+  // 2. When status poll reports is_serving: true:
+  currentStatus = {{ is_serving: true, mdserve_state: 'running', mdserve_error: '' }};
+  renderResearchMdbookView(selectedEpisode);
+  const servingHtml = elements['paper-sheet'].innerHTML;
+
+  // 3. When mdbook actually fails (mdserve_state: 'failed', mdserve_error: 'mdbook serve exited with code 101'):
+  currentStatus = {{ is_serving: false, mdserve_state: 'failed', mdserve_error: 'mdbook serve exited with code 101' }};
+  renderResearchMdbookView(selectedEpisode);
+  const failedHtml = elements['paper-sheet'].innerHTML;
+
+  // 4. Pressing "Start the book" whenensure returns state='starting' (still building) keeps starting view, no failure toast:
+  toasts = [];
+  statusQueue.push({{ is_serving: false, mdserve_state: 'starting', mdserve_error: '' }});
+  await ensureMdbookServe();
+  const afterEnsureStartingHtml = elements['paper-sheet'].innerHTML;
+  const startingToasts = [...toasts];
+
+  console.log(JSON.stringify({{
+    startingHtml,
+    servingHtml,
+    failedHtml,
+    afterEnsureStartingHtml,
+    startingToasts,
+    pollScheduled
+  }}));
+}})();
+"""
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Node harness failed:\n{proc.stderr}")
+        res = json.loads(proc.stdout.strip())
+
+        # Starting state shows "The book is starting…", no Start button, no failure heading
+        self.assertIn("The book is starting", res["startingHtml"])
+        self.assertNotIn("The book is not serving on localhost:3000", res["startingHtml"])
+        self.assertNotIn("btn-start-mdbook", res["startingHtml"])
+        self.assertGreaterEqual(res["pollScheduled"], 1)
+
+        # Serving state loads iframe
+        self.assertIn('<iframe id="mdbook-research-iframe" src="http://localhost:3000/250.html"', res["servingHtml"])
+
+        # Failed state shows down-state with exit reason + Start button
+        self.assertIn("The book is not serving on localhost:3000", res["failedHtml"])
+        self.assertIn("mdbook serve exited with code 101", res["failedHtml"])
+        self.assertIn("btn-start-mdbook", res["failedHtml"])
+
+        # Pressing Start while build takes longer than initial poll keeps starting state without failure toast
+        self.assertIn("The book is starting", res["afterEnsureStartingHtml"])
+        self.assertNotIn("The book is not serving on localhost:3000", res["afterEnsureStartingHtml"])
+        self.assertEqual(res["startingToasts"], [])
 
 
 if __name__ == '__main__':
