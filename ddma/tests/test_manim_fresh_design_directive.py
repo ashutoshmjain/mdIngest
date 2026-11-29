@@ -218,5 +218,136 @@ class TestClip3FormulaLandingAndHonestCompletion(unittest.TestCase):
                     beats_server.H2_DESIGN_GROUPS.pop(group_id, None)
 
 
+class TestManimLinksKindAndQrCode(unittest.TestCase):
+    """Spec F (Part F / V8): Manim LINKS kind configurator dropdown, single scannable QR code render, and fallback."""
+
+    def test_v8_links_kind_design_fallback_and_qr_decode(self):
+        import json
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        import cv2
+        import numpy as np
+        import manim_infographic_engine as engine
+
+        ddma_dir = Path(__file__).resolve().parent.parent
+        beats_html = (ddma_dir / "beats.html").read_text(encoding="utf-8")
+
+        # 1. Verify configurator offers LINKS as fourth Kind and has #lf-cfg-link dropdown with all 5 platforms
+        self.assertIn('<option value="links"', beats_html)
+        self.assertIn('id="lf-cfg-link"', beats_html)
+        for opt in ("web", "spotify", "apple_podcasts", "fountain", "youtube_music"):
+            self.assertIn(f"v: '{opt}'", beats_html)
+
+        # 2. Design a LINKS clip choosing Spotify with real dissemination URLs
+        links_map = {
+            "web": "https://deepdive.shutri.com/251.html",
+            "spotify": "https://open.spotify.com/episode/2tBjjAeAcEkM5b7AkXfWeW",
+            "apple_podcasts": "https://podcasts.apple.com/us/podcast/deep-dive-with-gemini/id1844532251",
+            "fountain": "https://fountain.fm/show/7LBvZT6ffpGyubvk8aSF",
+            "youtube_music": "https://music.youtube.com",
+            "has_podcast_urls": True,
+        }
+        art, reports = F.design_clip_artifact(
+            TR,
+            "Intension and the Active Attention",
+            12.0,
+            CATALOG,
+            clip_num=1,
+            kind="links",
+            link_platform="spotify",
+            links_map=links_map,
+            ep_num="251",
+        )
+        design = art["design"]
+        self.assertEqual(design["kind"], "links")
+        self.assertEqual(design["link_platform"], "spotify")
+        self.assertEqual(design["link_label"], "Spotify")
+        self.assertEqual(design["link_url"], links_map["spotify"])
+        self.assertIn("kind-forced: links; link-picked: spotify", design.get("directive_report", ""))
+
+        # 3. Verify fallback when podcast_urls.json is missing / platform link unavailable: falls back to web QR code, reported
+        missing_links_map = {
+            "web": "https://deepdive.shutri.com/251.html",
+            "spotify": "",
+            "apple_podcasts": "",
+            "fountain": "",
+            "youtube_music": "",
+            "has_podcast_urls": False,
+        }
+        fb_art, fb_reports = F.design_clip_artifact(
+            TR,
+            "Intension and the Active Attention",
+            12.0,
+            CATALOG,
+            clip_num=1,
+            kind="links",
+            link_platform="spotify",
+            links_map=missing_links_map,
+            ep_num="251",
+        )
+        fb_design = fb_art["design"]
+        self.assertEqual(fb_design["kind"], "links")
+        self.assertEqual(fb_design["link_platform"], "web")
+        self.assertEqual(fb_design["link_label"], "Web")
+        self.assertEqual(fb_design["link_url"], "https://deepdive.shutri.com/251.html")
+        self.assertIn("link-fallback-web:", fb_design.get("directive_report", ""))
+
+        # 4. Render the LINKS frame (740x740) in a temp dir outside the repo and decode the QR code from the rendered MP4 frame
+        tmp_dir = Path(tempfile.mkdtemp(prefix="v8_links_qr_"))
+        try:
+            audio_mp3 = tmp_dir / "251-1.mp3"
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "4", "-q:a", "9", str(audio_mp3)],
+                capture_output=True,
+                check=True,
+            )
+            out_mp4 = tmp_dir / "251-1-infographic.mp4"
+            stage = dict(art["stages"][0])
+            stage["start"], stage["end"] = 0.0, 4.0
+            stage["_render_archetype"] = "LINKS"
+            stage["_render_title"] = "Intension and the Active Attention"
+            stage["_render_ep"] = "251"
+
+            # Confirm generated Manim code contains footer LINKS + Ep 251 and NO raw URL text object
+            code = F.render_stage_manim_code(stage, "LinksStage1", 4.0)
+            self.assertIn('"LINKS"', code)
+            self.assertIn('"deepDive podcast \\u00b7 Ep 251"' if "\\u00b7" in code else "deepDive podcast · Ep 251", code)
+            self.assertIn('"Spotify"', code)
+            self.assertNotIn(links_map["spotify"], code, "Frame must show the QR code, not a text URL")
+
+            engine.render_manim_infographic_mp4([stage], str(audio_mp3), str(out_mp4), duration=4.0)
+            self.assertTrue(out_mp4.exists() and out_mp4.stat().st_size > 0)
+
+            frame_png = tmp_dir / "frame.png"
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", "1.0", "-i", str(out_mp4), "-frames:v", "1", str(frame_png)],
+                capture_output=True,
+                check=True,
+            )
+            img = cv2.imread(str(frame_png))
+            self.assertIsNotNone(img)
+            self.assertEqual(img.shape, (740, 740, 3))
+
+            detector = cv2.QRCodeDetector()
+            decoded_url, points, _ = detector.detectAndDecode(img)
+            self.assertEqual(
+                decoded_url,
+                links_map["spotify"],
+                f"Rendered 740x740 Manim LINKS frame QR code must decode to {links_map['spotify']!r}, got {decoded_url!r}",
+            )
+            # Confirm QR bounding box sits fully inside the 740x740 pane clear of top title and bottom footer
+            pts = points[0]
+            min_x, min_y = float(np.min(pts[:, 0])), float(np.min(pts[:, 1]))
+            max_x, max_y = float(np.max(pts[:, 0])), float(np.max(pts[:, 1]))
+            self.assertGreater(min_x, 150.0)
+            self.assertLess(max_x, 590.0)
+            self.assertGreater(min_y, 120.0)
+            self.assertLess(max_y, 520.0)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

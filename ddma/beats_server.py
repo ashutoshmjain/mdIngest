@@ -215,7 +215,7 @@ def _h2_run_design_group(group_id):
                 if not job.get("episode_scope") and str(job.get("directive") or "").strip() == "":
                     _req_payload["clear_directive"] = True
             for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
-                        "anchor_label", "anchor_hook", "prompt_override", "rerender"):
+                        "anchor_label", "anchor_hook", "link_platform", "prompt_override", "rerender"):
                 if _sk in job and job.get(_sk) is not None and (_sk == "diagram_text" or str(job.get(_sk)) != ""):
                     _req_payload[_sk] = job[_sk]
             body = json.dumps(_req_payload).encode("utf-8")
@@ -741,11 +741,16 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 det_eq_ref = det_choice.get("equation_ref") if det_kind == "formula" else (0 if catalog else None)
                 det_label = det_choice.get("anchor_label") or _fresh._normalize_anchor_label(None, title)
                 det_diag_text = _fresh.default_diagram_stage_text(transcript, title)
+                try:
+                    links_map = _fresh.fetch_episode_dissemination_links(ep, hub_root=str(DD_HUB_ROOT))
+                except Exception:
+                    links_map = {"web": f"https://deepdive.shutri.com/{ep}.html", "spotify": "", "apple_podcasts": "", "fountain": "", "youtube_music": "", "has_podcast_urls": False}
+                det_link_platform = "spotify" if links_map.get("spotify") else "web"
 
                 # Resolve active defaults from stored_design if present, else deterministic pick
                 if stored_design:
                     cur_kind = str(stored_design.get("kind") or det_kind).lower()
-                    if cur_kind not in ("formula", "anchor", "diagram"):
+                    if cur_kind not in ("formula", "anchor", "diagram", "links"):
                         cur_kind = det_kind
                     cur_eq_ref = stored_design.get("equation_ref")
                     if cur_eq_ref is None and stored_design.get("equation_norm"):
@@ -760,6 +765,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     anc = stored_design.get("anchor") or {}
                     cur_label = anc.get("label") or det_label
                     cur_hook = anc.get("hook") or hook
+                    cur_link_platform = str(stored_design.get("link_platform") or det_link_platform).lower()
+                    if cur_link_platform not in _fresh.LINK_PLATFORMS:
+                        cur_link_platform = det_link_platform
                     cur_dir = str(stored_design.get("directive") or "")
                     cur_po = str(stored_design.get("prompt_override") or "")
                 else:
@@ -769,6 +777,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     cur_diag_text = det_diag_text
                     cur_label = det_label
                     cur_hook = hook
+                    cur_link_platform = det_link_platform
                     cur_dir = ""
                     cur_po = ""
 
@@ -779,6 +788,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 q_diag_text = params.get("diagram_text", [None])[0]
                 q_lab = params.get("anchor_label", [None])[0]
                 q_hook = params.get("anchor_hook", [None])[0]
+                q_link_platform = params.get("link_platform", [None])[0]
                 q_dir = params.get("directive", [None])[0]
                 eff_kind = str(q_kind).strip().lower() if q_kind else cur_kind
                 eff_eq = q_eq if (q_eq is not None and str(q_eq) != "") else cur_eq_ref
@@ -787,6 +797,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     str((stored_design or {}).get("diagram_text") or "").strip())
                 eff_lab = str(q_lab).strip() if q_lab is not None else cur_label
                 eff_hook = str(q_hook).strip() if q_hook is not None else cur_hook
+                eff_link_platform = str(q_link_platform).strip().lower() if q_link_platform else cur_link_platform
                 eff_dir = str(q_dir).strip() if q_dir is not None else cur_dir
 
                 composed = _fresh.compose_design_prompt(
@@ -795,13 +806,17 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     directive=eff_dir or None, kind=eff_kind,
                     equation_ref=eff_eq, diagram=eff_diag,
                     diagram_text=eff_diag_text or None,
-                    anchor_label=eff_lab, anchor_hook=eff_hook)
+                    anchor_label=eff_lab, anchor_hook=eff_hook,
+                    link_platform=eff_link_platform,
+                    link_url=links_map.get(eff_link_platform) or links_map.get("web"),
+                    ep_num=ep)
                 self.send_json({
                     "success": True, "ep": ep, "clip_num": clip_num,
                     "title": title, "transcript": transcript,
                     "body_duration": body_dur, "hook": hook,
                     "default_diagram_text": det_diag_text,
                     "catalog": catalog, "prior_equations": prior,
+                    "links": links_map,
                     "has_storyboard": has_storyboard,
                     "stored_design": stored_design,
                     "defaults": {
@@ -811,6 +826,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                         "diagram_text": cur_diag_text,
                         "anchor_label": cur_label,
                         "anchor_hook": cur_hook,
+                        "link_platform": cur_link_platform,
                         "directive": cur_dir,
                         "prompt_override": cur_po,
                     },
@@ -1145,7 +1161,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                           "title": str(_rc.get("title") or ""),
                           "directive": str(data.get("directive") or "")}
             for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
-                        "anchor_label", "anchor_hook", "prompt_override", "rerender"):
+                        "anchor_label", "anchor_hook", "link_platform", "prompt_override", "rerender"):
                 if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
                     _re_body[_sk] = data[_sk]
             req = urllib.request.Request(
@@ -1248,7 +1264,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                                "progress": 0, "stage": "queued"}
                     if _is_clip_scope:
                         for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
-                                    "anchor_label", "anchor_hook", "prompt_override"):
+                                    "anchor_label", "anchor_hook", "link_platform", "prompt_override"):
                             if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
                                 j_entry[_sk] = data[_sk]
                     jobs.append(j_entry)

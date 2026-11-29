@@ -4323,6 +4323,8 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/status":
             mempool, template, chain, next_num = parse_summary_structure()
             settings = load_settings()
+            serving = is_mdserve_running()
+            mdserve_err = "" if serving else str((_suite_state.get("docs") or {}).get("error") or "")
             resp = {
                 "mempool": mempool,
                 "template": template,
@@ -4330,9 +4332,110 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "next_episode_number": next_num,
                 "active_block_count": len(template),
                 "settings": settings,
-                "is_serving": is_mdserve_running()
+                "is_serving": serving,
+                "mdserve_error": mdserve_err,
             }
             self.send_json(resp)
+            return
+
+        if path == "/api/episode/podcast_urls":
+            params = parse_qs(url.query)
+            fn = (params.get("filename", [""])[0] or params.get("ep", [""])[0] or "").strip()
+            if not fn:
+                self.send_json({"success": False, "error": "Missing filename or ep parameter"}, status=400)
+                return
+            page_stem = re.sub(r'\.md$', '', fn, flags=re.IGNORECASE)
+            clean_id = page_stem.lstrip("_")
+            web_url = f"https://deepdive.shutri.com/{page_stem}.html"
+            hub_root = get_dd_hub_root()
+            urls_file = None
+            for cand in [
+                hub_root / "episodes" / clean_id / "podcast_urls.json",
+                hub_root / "episodes" / page_stem / "podcast_urls.json",
+            ]:
+                try:
+                    if cand.exists() and cand.is_file():
+                        urls_file = cand
+                        break
+                except Exception:
+                    pass
+            if urls_file is None:
+                self.send_json({
+                    "success": True,
+                    "filename": f"{page_stem}.md",
+                    "episode": clean_id,
+                    "has_podcast_urls": False,
+                    "web_url": web_url,
+                    "platforms": {},
+                })
+                return
+            try:
+                raw_data = json.loads(urls_file.read_text(encoding="utf-8"))
+                if not isinstance(raw_data, dict):
+                    raw_data = {}
+                platforms_in = raw_data.get("platforms") if isinstance(raw_data.get("platforms"), dict) else {}
+                fallbacks_in = raw_data.get("fallback_show_urls") if isinstance(raw_data.get("fallback_show_urls"), dict) else {}
+                spotify_u = str(
+                    platforms_in.get("spotify")
+                    or raw_data.get("spotify")
+                    or raw_data.get("spotify_url")
+                    or fallbacks_in.get("spotify")
+                    or ""
+                ).strip()
+                apple_u = str(
+                    platforms_in.get("apple_podcasts")
+                    or platforms_in.get("apple")
+                    or raw_data.get("apple_podcasts")
+                    or raw_data.get("apple_podcasts_url")
+                    or raw_data.get("apple")
+                    or fallbacks_in.get("apple_podcasts")
+                    or fallbacks_in.get("apple")
+                    or ""
+                ).strip()
+                fountain_u = str(
+                    platforms_in.get("fountain")
+                    or raw_data.get("fountain")
+                    or raw_data.get("fountain_url")
+                    or fallbacks_in.get("fountain")
+                    or ""
+                ).strip()
+                yt_u = str(
+                    platforms_in.get("youtube_music")
+                    or platforms_in.get("youtube")
+                    or raw_data.get("youtube_music")
+                    or raw_data.get("youtube_music_url")
+                    or raw_data.get("youtube")
+                    or fallbacks_in.get("youtube_music")
+                    or fallbacks_in.get("youtube")
+                    or ""
+                ).strip()
+                platforms_out = {}
+                if spotify_u:
+                    platforms_out["spotify"] = spotify_u
+                if apple_u:
+                    platforms_out["apple_podcasts"] = apple_u
+                if fountain_u:
+                    platforms_out["fountain"] = fountain_u
+                if yt_u:
+                    platforms_out["youtube_music"] = yt_u
+                self.send_json({
+                    "success": True,
+                    "filename": f"{page_stem}.md",
+                    "episode": clean_id,
+                    "has_podcast_urls": bool(platforms_out),
+                    "web_url": web_url,
+                    "platforms": platforms_out,
+                })
+            except Exception as e:
+                self.send_json({
+                    "success": False,
+                    "filename": f"{page_stem}.md",
+                    "episode": clean_id,
+                    "has_podcast_urls": False,
+                    "web_url": web_url,
+                    "platforms": {},
+                    "error": str(e),
+                }, status=500)
             return
 
         if path == "/api/episode":
@@ -5289,19 +5392,22 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         if path == "/api/mdserve":
             global mdserve_process
-            action = data.get("action", "toggle")
-            running = is_mdserve_running()
+            action = str(data.get("action", "ensure") or "ensure").strip().lower()
 
-            if action == "stop" or (action == "toggle" and running):
+            if action == "stop":
                 kill_mdserve()
                 self.send_json({"success": True, "is_serving": False})
-            else:
-                kill_mdserve()
-                ok, err = _ensure_mdserve_running()
-                if ok:
+            elif action == "ensure":
+                if is_mdserve_running():
                     self.send_json({"success": True, "is_serving": True, "url": "http://localhost:3000"})
                 else:
-                    self.send_json({"success": False, "error": err})
+                    ok, err = _ensure_mdserve_running()
+                    if ok and is_mdserve_running():
+                        self.send_json({"success": True, "is_serving": True, "url": "http://localhost:3000"})
+                    else:
+                        self.send_json({"success": False, "is_serving": False, "error": err or "mdbook failed to bind port 3000"})
+            else:
+                self.send_json({"success": False, "error": f"Unsupported action: {action}"}, status=400)
             return
 
         if path == "/api/audio/upload":

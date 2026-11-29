@@ -520,5 +520,321 @@ class TestSpecFMdbookAndMempoolDedup(unittest.TestCase):
                 self.assertEqual(written.count("(240.md)"), 1)
 
 
+class TestSpecFResearchTabMdbookAndDissemination(unittest.TestCase):
+    """Spec F (Parts A–E): Research tab mdBook iframe, parallel rendering & PREVIEW button removal, down-state, and Dissemination panel."""
+
+    def setUp(self):
+        self.cockpit_path = INGEST_DIR / "cockpit.html"
+        self.server_path = INGEST_DIR / "server.py"
+        self.html = self.cockpit_path.read_text(encoding="utf-8")
+        self.server_src = self.server_path.read_text(encoding="utf-8")
+
+    def test_v1_v2_v3_v4_v7_research_tab_mdbook_and_dissemination(self):
+        import json
+        import re
+        import subprocess
+
+        # V1 & V3 code-level assertions: parallel rendering & PREVIEW button deleted; Mine, Push, left/right panes, Narrative tab preserved
+        self.assertNotIn("buildInfographicCarouselHtml", self.html)
+        self.assertNotIn("renderMarkdownInPreview", self.html)
+        self.assertNotIn("VIDEO_STRIP_START", self.html)
+        self.assertNotIn("btn-serve", self.html)
+        self.assertNotIn("toggleMdServe", self.html)
+        self.assertIn('id="btn-lock"', self.html)
+        self.assertIn('onclick="triggerMine()"', self.html)
+        self.assertIn('id="btn-push"', self.html)
+        self.assertIn('onclick="triggerPush()"', self.html)
+        self.assertIn('id="left-pane"', self.html)
+        self.assertIn('id="right-pane"', self.html)
+        self.assertIn("function buildSyndicationAndWalletHtml(", self.html)
+        self.assertIn("function renderNarrativeTab(", self.html)
+
+        # V7 structural check: Dissemination panel exists in #right-deck-research ONLY (not in #right-deck-narrative)
+        m_res_deck = re.search(
+            r'<div class="right-deck-section active" id="right-deck-research">.*?<!-- SECTION 2: PODCAST GENERATION DECK',
+            self.html,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_res_deck)
+        res_deck_html = m_res_deck.group(0)
+        self.assertIn('id="dissemination-panel-card"', res_deck_html)
+        self.assertIn('id="dissemination-web-link"', res_deck_html)
+        self.assertIn('id="dissemination-listen-list"', res_deck_html)
+
+        # V3 server-side check on /api/mdserve: 'ensure' and 'stop' present, 'toggle' removed
+        m_mdserve = re.search(
+            r'if path == "/api/mdserve":.*?return',
+            self.server_src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_mdserve)
+        mdserve_block = m_mdserve.group(0)
+        self.assertIn('"ensure"', mdserve_block)
+        self.assertIn('"stop"', mdserve_block)
+        self.assertNotIn('"toggle"', mdserve_block)
+
+        # Extract JS functions and run Node DOM harness for V1, V2, V4, V7
+        def extract_fn(signature: str) -> str:
+            idx = self.html.find(signature)
+            self.assertNotEqual(idx, -1, f"Missing JS function: {signature}")
+            brace_start = self.html.find("{", idx)
+            depth = 0
+            for i in range(brace_start, len(self.html)):
+                ch = self.html[i]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return self.html[idx : i + 1]
+            self.fail(f"Unbalanced braces in {signature}")
+
+        fn_get_url = extract_fn("function getMdbookEpisodeUrl(")
+        fn_render_mdbook = extract_fn("function renderResearchMdbookView(")
+        fn_ensure_mdbook = extract_fn("async function ensureMdbookServe(")
+        fn_fmt_disp = extract_fn("function formatDisseminationDisplayUrl(")
+        fn_render_diss = extract_fn("function renderDisseminationPanel(")
+        fn_load_diss = extract_fn("async function loadDisseminationPanel(")
+        fn_load_ep = extract_fn("async function loadEpisode(")
+
+        node_script = f"""
+const elements = {{}};
+function makeEl(id, extra = {{}}) {{
+  const attrs = {{}};
+  const el = Object.assign({{
+    id,
+    style: {{ display: '' }},
+    innerText: '',
+    innerHTML: '',
+    value: '',
+    src: '',
+    href: '',
+    disabled: false,
+    scrollTop: 0,
+    parentElement: null,
+    setAttribute(k, v) {{ attrs[k] = v; if (k === 'src') this.src = v; if (k === 'href') this.href = v; }},
+    getAttribute(k) {{ return attrs[k] !== undefined ? attrs[k] : (k === 'src' ? this.src : (k === 'href' ? this.href : null)); }},
+  }}, extra);
+  elements[id] = el;
+  return el;
+}}
+
+makeEl('paper-sheet');
+makeEl('current-preview-file');
+makeEl('preview-words');
+makeEl('narrative-h1');
+makeEl('media-tab-title');
+makeEl('current-stage-tag');
+makeEl('btn-lock');
+makeEl('btn-demote');
+makeEl('gdrive-mempool-warning');
+makeEl('tab-view-research');
+makeEl('tab-view-narrative');
+makeEl('dissemination-ep-title');
+makeEl('dissemination-web-link');
+makeEl('dissemination-web-url-text');
+makeEl('dissemination-listen-list');
+makeEl('btn-start-mdbook');
+
+const window = {{
+  location: {{ hash: '' }},
+  history: {{ replaceState(a, b, h) {{ window.location.hash = h; }} }}
+}};
+const localStorage = {{
+  getItem() {{ return null; }},
+  setItem() {{}}
+}};
+const document = {{
+  getElementById(id) {{
+    if (id === 'mdbook-research-iframe') {{
+      const sheetHtml = elements['paper-sheet'].innerHTML || '';
+      const m = sheetHtml.match(/id="mdbook-research-iframe"[^>]*src="([^"]+)"/);
+      if (m) {{
+        if (!elements['mdbook-research-iframe']) {{
+          makeEl('mdbook-research-iframe', {{ parentElement: elements['paper-sheet'] }});
+          elements['mdbook-research-iframe'].src = m[1];
+          elements['mdbook-research-iframe'].setAttribute('src', m[1]);
+        }}
+        elements['mdbook-research-iframe'].parentElement = elements['paper-sheet'];
+        return elements['mdbook-research-iframe'];
+      }}
+      return null;
+    }}
+    return elements[id] || null;
+  }}
+}};
+
+function escapeHtml(s) {{
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}}
+let selectedEpisode = null;
+let currentStatus = {{ is_serving: true, mdserve_error: '' }};
+let currentAudioData = null;
+let toasts = [];
+let mdservePosts = [];
+let statusQueue = [];
+let podcastUrlsByFile = {{
+  '251.md': {{
+    success: true,
+    filename: '251.md',
+    episode: '251',
+    has_podcast_urls: true,
+    web_url: 'https://deepdive.shutri.com/251.html',
+    platforms: {{
+      spotify: 'https://open.spotify.com/episode/2tBjjAeAcEkM5b7AkXfWeW',
+      apple_podcasts: 'https://podcasts.apple.com/us/podcast/deep-dive-with-gemini/id1844532251',
+      fountain: 'https://fountain.fm/show/7LBvZT6ffpGyubvk8aSF',
+      youtube_music: 'https://music.youtube.com'
+    }}
+  }},
+  '250.md': {{
+    success: true,
+    filename: '250.md',
+    episode: '250',
+    has_podcast_urls: false,
+    web_url: 'https://deepdive.shutri.com/250.html',
+    platforms: {{}}
+  }},
+  '_mathematics-of-cognition.md': {{
+    success: true,
+    filename: '_mathematics-of-cognition.md',
+    episode: 'mathematics-of-cognition',
+    has_podcast_urls: false,
+    web_url: 'https://deepdive.shutri.com/_mathematics-of-cognition.html',
+    platforms: {{}}
+  }}
+}};
+let episodesByFile = {{
+  '250.md': {{ filename: '250.md', title: '250 : What Exactly is Infinity?', word_count: 3200, is_draft: false, content: '# 250' }},
+  '251.md': {{ filename: '251.md', title: '251 : Intension and the Active Attention', word_count: 3967, is_draft: false, content: '# 251' }},
+  '_mathematics-of-cognition.md': {{ filename: '_mathematics-of-cognition.md', title: 'Mathematics of Cognition', word_count: 2800, is_draft: true, content: '# Draft' }}
+}};
+
+function showToast(msg, isErr) {{ toasts.push({{ msg, isErr: !!isErr }}); }}
+function loadAudioStatus() {{}}
+function syncPodcastStudio() {{}}
+function updateResearchAstMetrics() {{}}
+function loadDdmaStatus() {{}}
+function renderNarrativeTab() {{}}
+function renderLedgerTree() {{}}
+function setTimeout() {{}}
+
+async function fetch(url, opts = {{}}) {{
+  if (url.startsWith('/api/episode?filename=')) {{
+    const fn = decodeURIComponent(url.split('filename=')[1]);
+    return {{ ok: true, async json() {{ return episodesByFile[fn]; }} }};
+  }}
+  if (url.startsWith('/api/episode/podcast_urls?filename=')) {{
+    const fn = decodeURIComponent(url.split('filename=')[1]);
+    return {{ ok: true, async json() {{ return podcastUrlsByFile[fn]; }} }};
+  }}
+  if (url === '/api/mdserve') {{
+    const body = JSON.parse(opts.body);
+    mdservePosts.push(body);
+    const nextSt = statusQueue[0] || {{ is_serving: true, mdserve_error: '' }};
+    return {{ ok: true, async json() {{ return {{ success: nextSt.is_serving, is_serving: nextSt.is_serving, error: nextSt.mdserve_error }}; }} }};
+  }}
+  if (url === '/api/status') {{
+    const nextSt = statusQueue.shift() || {{ is_serving: true, mdserve_error: '' }};
+    return {{ ok: true, async json() {{ return nextSt; }} }};
+  }}
+  throw new Error('Unexpected URL: ' + url);
+}}
+
+{fn_get_url}
+{fn_render_mdbook}
+{fn_ensure_mdbook}
+{fn_fmt_disp}
+{fn_render_diss}
+{fn_load_diss}
+{fn_load_ep}
+
+(async () => {{
+  // V1: Load episode 250.md when book is serving
+  await loadEpisode('250.md');
+  const v1Sheet = elements['paper-sheet'].innerHTML;
+  const v1DissWeb = elements['dissemination-web-link'].href;
+  const v1DissListen = elements['dissemination-listen-list'].innerHTML;
+
+  // V2a: Switch to numbered episode 251.md (with podcast_urls.json present)
+  await loadEpisode('251.md');
+  const v2Iframe251 = document.getElementById('mdbook-research-iframe').src;
+  const v7Title251 = elements['dissemination-ep-title'].innerText;
+  const v7Web251 = elements['dissemination-web-link'].href;
+  const v7Listen251 = elements['dissemination-listen-list'].innerHTML;
+
+  // V2b: Switch to mempool draft _mathematics-of-cognition.md
+  await loadEpisode('_mathematics-of-cognition.md');
+  const v2IframeDraft = document.getElementById('mdbook-research-iframe').src;
+  const v7WebDraft = elements['dissemination-web-link'].href;
+
+  // V4a: Book is down (is_serving: false) -> clear down-state with reason and "Start the book" button
+  delete elements['mdbook-research-iframe'];
+  currentStatus = {{ is_serving: false, mdserve_error: 'Port 3000 did not respond' }};
+  await loadEpisode('250.md');
+  const v4DownHtml = elements['paper-sheet'].innerHTML;
+
+  // V4b: Failed start -> reports failure, never claims running
+  statusQueue.push({{ is_serving: false, mdserve_error: 'mdbook build error' }});
+  await ensureMdbookServe();
+  const v4FailedHtml = elements['paper-sheet'].innerHTML;
+
+  // V4c: Successful start ({{action: 'ensure'}}) -> loads embedded book page
+  statusQueue.push({{ is_serving: true, mdserve_error: '' }});
+  await ensureMdbookServe();
+  const v4RecoveredHtml = elements['paper-sheet'].innerHTML;
+
+  console.log(JSON.stringify({{
+    v1Sheet,
+    v1DissWeb,
+    v1DissListen,
+    v2Iframe251,
+    v2IframeDraft,
+    v7Title251,
+    v7Web251,
+    v7Listen251,
+    v7WebDraft,
+    v4DownHtml,
+    v4FailedHtml,
+    v4RecoveredHtml,
+    mdservePosts
+  }}));
+}})();
+"""
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Node harness failed:\n{proc.stderr}")
+        res = json.loads(proc.stdout.strip())
+
+        # Assert V1
+        self.assertIn('<iframe id="mdbook-research-iframe" src="http://localhost:3000/250.html"', res["v1Sheet"])
+        self.assertEqual(res["v1DissWeb"], "https://deepdive.shutri.com/250.html")
+        self.assertIn("Podcast links not yet published", res["v1DissListen"])
+
+        # Assert V2
+        self.assertEqual(res["v2Iframe251"], "http://localhost:3000/251.html")
+        self.assertEqual(res["v2IframeDraft"], "http://localhost:3000/_mathematics-of-cognition.html")
+
+        # Assert V4
+        self.assertIn("The book is not serving on localhost:3000", res["v4DownHtml"])
+        self.assertIn("Port 3000 did not respond", res["v4DownHtml"])
+        self.assertIn("Start the book", res["v4DownHtml"])
+        self.assertNotIn("<iframe", res["v4DownHtml"])
+        self.assertIn("mdbook build error", res["v4FailedHtml"])
+        self.assertNotIn("<iframe", res["v4FailedHtml"])
+        self.assertIn('<iframe id="mdbook-research-iframe" src="http://localhost:3000/250.html"', res["v4RecoveredHtml"])
+        self.assertEqual(res["mdservePosts"], [{"action": "ensure"}, {"action": "ensure"}])
+
+        # Assert V7
+        self.assertEqual(res["v7Title251"], "251 : Intension and the Active Attention")
+        self.assertEqual(res["v7Web251"], "https://deepdive.shutri.com/251.html")
+        self.assertIn("https://open.spotify.com/episode/2tBjjAeAcEkM5b7AkXfWeW", res["v7Listen251"])
+        self.assertIn("Spotify", res["v7Listen251"])
+        self.assertIn("Apple Podcasts", res["v7Listen251"])
+        self.assertIn("Fountain", res["v7Listen251"])
+        self.assertIn("YouTube Music", res["v7Listen251"])
+        self.assertIn("text-overflow: ellipsis", res["v7Listen251"])
+        self.assertEqual(res["v7WebDraft"], "https://deepdive.shutri.com/_mathematics-of-cognition.html")
+
+
 if __name__ == '__main__':
     unittest.main()

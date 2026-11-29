@@ -491,6 +491,14 @@ a { color: var(--accent-indigo); }
             return '<code>' + escapeHtml(fallbackNorm || rawTex || '') + '</code>';
         }
 
+        const LINK_LABEL_MAP = {
+            web: 'Web',
+            spotify: 'Spotify',
+            apple_podcasts: 'Apple Podcasts',
+            fountain: 'Fountain',
+            youtube_music: 'YouTube Music'
+        };
+
         function composeClientEffectivePrompt(cfg) {
             if (!cfg) return '';
             const transcript = String(cfg.transcript || '').slice(0, 6000);
@@ -503,6 +511,7 @@ a { color: var(--accent-indigo); }
             const hookStr = String(cfg.anchor_hook || cfg.hook || '').slice(0, 300);
             const k = String(cfg.kind || 'anchor').toLowerCase();
             const sp = [`kind=${k.toUpperCase()}`];
+            const ctxLines = [];
             if (k === 'formula' && cfg.equation_ref != null && String(cfg.equation_ref) !== '') {
                 sp.push(`equation_ref=${cfg.equation_ref}`);
             } else if (k === 'diagram') {
@@ -515,11 +524,27 @@ a { color: var(--accent-indigo); }
             } else if (k === 'anchor') {
                 if (cfg.anchor_label) sp.push(`anchor_label='${String(cfg.anchor_label).trim().toUpperCase().slice(0, 32)}'`);
                 if (cfg.anchor_hook) sp.push(`anchor_hook='${String(cfg.anchor_hook).trim().slice(0, 220)}'`);
+            } else if (k === 'links') {
+                const lp = String(cfg.link_platform || 'spotify').toLowerCase();
+                const lbl = LINK_LABEL_MAP[lp] || 'Web';
+                const linksMap = cfg.links || {};
+                const lUrl = String(linksMap[lp] || linksMap.web || '').trim();
+                sp.push(`link_platform=${lp}`);
+                sp.push(`link_label='${lbl}'`);
+                if (lUrl) sp.push(`link_url='${lUrl}'`);
+                const epTag = String(cfg.ep || '').trim();
+                const footerRight = epTag ? `deepDive podcast · Ep ${epTag}` : 'deepDive podcast';
+                ctxLines.push(
+                    `Render a single scannable QR code for the chosen link (${lbl}).\n` +
+                    `Center the QR code, large, high contrast, with a quiet zone. Show the destination label "${lbl}" below the code. Title at the top:\n` +
+                    `${title}\n` +
+                    `LINKS | ${footerRight}`
+                );
             }
-            const ctxLines = [
+            ctxLines.push(
                 `Structured design parameters: ${sp.join(', ')}`,
                 `Design mode: CONFIGURED / FRESH DESIGN — when structured design parameters are set above (or on Re-render), they explicitly override fresh selection; otherwise choose the best artifact under the rules above.`
-            ];
+            );
             if (cfg.directive && String(cfg.directive).trim()) {
                 ctxLines.push(`User design instruction for this clip (honor it; the catalog-membership rule still applies): ${String(cfg.directive).trim().slice(0, 300)}`);
             }
@@ -544,6 +569,10 @@ a { color: var(--accent-indigo); }
             const hookInp = document.getElementById('lf-cfg-anchor-hook');
             if (hookInp && typeof hookInp.value === 'string' && (hookInp.value !== '' || elementsMapHasValue(hookInp))) {
                 lfConfigState.anchor_hook = hookInp.value;
+            }
+            const linkSel = document.getElementById('lf-cfg-link');
+            if (linkSel && linkSel.value) {
+                lfConfigState.link_platform = linkSel.value;
             }
             const dirBox = document.getElementById('lf-manim-directive');
             if (dirBox && typeof dirBox.value === 'string' && (dirBox.value !== '' || elementsMapHasValue(dirBox))) {
@@ -672,6 +701,28 @@ a { color: var(--accent-indigo); }
                     '</select>' +
                     '<label for="lf-cfg-diagram-text" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Diagram text (shown on diagram — clear to use transcript)</label>' +
                     '<textarea id="lf-cfg-diagram-text" rows="3" oninput="updateConfiguratorPromptIfClean()" placeholder="Custom diagram text (or leave empty for transcript stage text)" style="width:100%;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-family:var(--font-mono);resize:vertical;">' + escapeHtml(curDTxt) + '</textarea>';
+            } else if (kind === 'links') {
+                const curL = String(lfConfigState.link_platform || 'spotify').toLowerCase();
+                const linkOpts = [
+                    { v: 'web', l: 'Web' },
+                    { v: 'spotify', l: 'Spotify' },
+                    { v: 'apple_podcasts', l: 'Apple Podcasts' },
+                    { v: 'fountain', l: 'Fountain' },
+                    { v: 'youtube_music', l: 'YouTube Music' }
+                ];
+                const linksMap = lfConfigState.links || {};
+                const chosenUrl = String(linksMap[curL] || '').trim();
+                const fallbackUrl = String(linksMap.web || ('https://deepdive.shutri.com/' + escapeHtml(String(lfConfigState.ep || 'index')) + '.html')).trim();
+                const urlNoteHtml = chosenUrl
+                    ? ('<div id="lf-cfg-link-url-preview" style="font-size:0.7rem;color:var(--text-dark-secondary);font-family:var(--font-mono);overflow-wrap:anywhere;word-break:break-all;margin-top:4px;">QR URL: ' + escapeHtml(chosenUrl) + '</div>')
+                    : ('<div id="lf-cfg-link-url-preview" style="font-size:0.7rem;color:var(--accent-amber-dark, #d97706);font-family:var(--font-mono);overflow-wrap:anywhere;word-break:break-all;margin-top:4px;">Podcast link not yet published — falls back to Web QR (' + escapeHtml(fallbackUrl) + ')</div>');
+                slotEl.innerHTML =
+                    '<div style="font-size:0.7rem;font-weight:800;color:var(--text-dark-secondary);text-transform:uppercase;margin-bottom:4px;">LINKS slot</div>' +
+                    '<label for="lf-cfg-link" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Link</label>' +
+                    '<select id="lf-cfg-link" onchange="onConfiguratorLinkChange()" style="width:100%;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-family:var(--font-mono);cursor:pointer;">' +
+                    linkOpts.map(o => '<option value="' + o.v + '"' + (o.v === curL ? ' selected' : '') + '>' + o.l + '</option>').join('') +
+                    '</select>' +
+                    urlNoteHtml;
             } else {
                 const lab = lfConfigState.anchor_label || '';
                 const hk = lfConfigState.anchor_hook || '';
@@ -682,6 +733,16 @@ a { color: var(--accent-indigo); }
                     '<label for="lf-cfg-anchor-hook" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Hook</label>' +
                     '<input type="text" id="lf-cfg-anchor-hook" value="' + escapeHtml(hk) + '" oninput="updateConfiguratorPromptIfClean()" placeholder="Hook sentence" style="width:100%;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-family:var(--font-mono);">';
             }
+        }
+
+        function onConfiguratorLinkChange() {
+            if (!lfConfigState) return;
+            const linkSel = document.getElementById('lf-cfg-link');
+            if (linkSel && linkSel.value) {
+                lfConfigState.link_platform = linkSel.value;
+            }
+            renderConfiguratorSlot();
+            updateConfiguratorPromptIfClean();
         }
 
         async function renderManimConfigurator(cNum, storedStoryboard, outcomeHtml) {
@@ -700,7 +761,7 @@ a { color: var(--accent-indigo); }
             const hasStoredDesign = Boolean((storedStoryboard && (storedStoryboard.design || storedStoryboard.stages || storedStoryboard.scenes)) || (pData && pData.has_storyboard));
             const cat = (pData && Array.isArray(pData.catalog)) ? pData.catalog : [];
             let initKind = String((sbDesign && sbDesign.kind) || defs.kind || 'anchor').toLowerCase();
-            if (!['formula', 'anchor', 'diagram'].includes(initKind)) initKind = 'anchor';
+            if (!['formula', 'anchor', 'diagram', 'links'].includes(initKind)) initKind = 'anchor';
             let initEqRef = (sbDesign && sbDesign.equation_ref != null) ? sbDesign.equation_ref : defs.equation_ref;
             if (initEqRef == null && sbDesign && sbDesign.equation_norm) {
                 const foundIdx = cat.findIndex(c => c.norm === sbDesign.equation_norm);
@@ -717,6 +778,8 @@ a { color: var(--accent-indigo); }
             const initAnc = (sbDesign && sbDesign.anchor) ? sbDesign.anchor : {};
             const initLabel = (initAnc.label != null) ? initAnc.label : (defs.anchor_label || '');
             const initHook = (initAnc.hook != null) ? initAnc.hook : (defs.anchor_hook || (pData && pData.hook) || '');
+            const linksMap = (pData && pData.links) ? pData.links : { web: `https://deepdive.shutri.com/${ep}.html` };
+            const initLinkPlatform = String((sbDesign && sbDesign.link_platform) || defs.link_platform || (linksMap.spotify ? 'spotify' : 'web')).toLowerCase();
             const initDir = String((sbDesign && sbDesign.directive) || defs.directive || '');
             const initPo = String((sbDesign && sbDesign.prompt_override) || defs.prompt_override || '');
 
@@ -730,6 +793,7 @@ a { color: var(--accent-indigo); }
                 default_diagram_text: defDiagTxt,
                 catalog: cat,
                 prior_equations: (pData && pData.prior_equations) || {},
+                links: linksMap,
                 has_storyboard: hasStoredDesign,
                 kind: initKind,
                 equation_ref: initEqRef,
@@ -737,6 +801,7 @@ a { color: var(--accent-indigo); }
                 diagram_text: initDiagTxt,
                 anchor_label: initLabel,
                 anchor_hook: initHook,
+                link_platform: ['web', 'spotify', 'apple_podcasts', 'fountain', 'youtube_music'].includes(initLinkPlatform) ? initLinkPlatform : 'spotify',
                 directive: initDir,
                 prompt_override: initPo,
                 prompt_dirty: Boolean(initPo && initPo.trim() !== ''),
@@ -757,6 +822,7 @@ a { color: var(--accent-indigo); }
                 '<option value="formula"' + (initKind === 'formula' ? ' selected' : '') + '>FORMULA</option>' +
                 '<option value="anchor"' + (initKind === 'anchor' ? ' selected' : '') + '>ANCHOR</option>' +
                 '<option value="diagram"' + (initKind === 'diagram' ? ' selected' : '') + '>DIAGRAM</option>' +
+                '<option value="links"' + (initKind === 'links' ? ' selected' : '') + '>LINKS</option>' +
                 '</select>' +
                 '</div>' +
                 '<div id="lf-cfg-slot-container" style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:10px;"></div>' +
@@ -812,6 +878,10 @@ a { color: var(--accent-indigo); }
                 const hookVal = hookInp ? hookInp.value.trim() : (lfConfigState ? String(lfConfigState.anchor_hook || '').trim() : '');
                 if (labVal) out.anchor_label = labVal;
                 if (hookVal) out.anchor_hook = hookVal;
+            } else if (kind === 'links') {
+                const linkSel = document.getElementById('lf-cfg-link');
+                const linkVal = (linkSel && linkSel.value) ? linkSel.value : (lfConfigState ? String(lfConfigState.link_platform || 'spotify').trim() : 'spotify');
+                if (linkVal) out.link_platform = linkVal;
             }
             const dirBox = document.getElementById('lf-manim-directive');
             const dirVal = dirBox ? dirBox.value.trim() : (lfConfigState ? String(lfConfigState.directive || '').trim() : '');
@@ -883,6 +953,10 @@ a { color: var(--accent-indigo); }
                     if (design.diagram_text) focusHtml += ' - ' + escapeHtml(design.diagram_text);
                 } else if (kind === 'anchor' && design.anchor) {
                     focusHtml = 'Anchor: ' + escapeHtml(design.anchor.label || '') + ' - ' + escapeHtml(design.anchor.hook || '');
+                } else if (kind === 'links') {
+                    const lLbl = design.link_label || LINK_LABEL_MAP[design.link_platform] || 'Web';
+                    const lUrl = design.link_url || '';
+                    focusHtml = 'Link (QR): ' + escapeHtml(lLbl) + (lUrl ? ' - ' + escapeHtml(lUrl) : '');
                 } else if (kind === 'title-only') {
                     focusHtml = 'Title-only artifact (reported: no suitable equation, diagram, or anchor).';
                 } else {

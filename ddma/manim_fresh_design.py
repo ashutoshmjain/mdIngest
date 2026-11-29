@@ -18,8 +18,376 @@ from html.parser import HTMLParser
 
 EPISODE_PAGE_URL = "https://deepdive.shutri.com/{ep}.html"
 
-FRESH_KINDS = ("title", "formula", "diagram", "anchor")
+FRESH_KINDS = ("title", "formula", "diagram", "anchor", "links")
 DIAGRAM_KINDS = ("tunnel", "numberline", "groundzero")
+LINK_PLATFORMS = ("web", "spotify", "apple_podcasts", "fountain", "youtube_music")
+LINK_LABELS = {
+    "web": "Web",
+    "spotify": "Spotify",
+    "apple_podcasts": "Apple Podcasts",
+    "fountain": "Fountain",
+    "youtube_music": "YouTube Music",
+}
+
+
+def _resolve_hub_root_for_links(hub_root=None):
+    if hub_root and os.path.exists(str(hub_root)):
+        return str(hub_root)
+    env_h = os.environ.get("DD_HUB_ROOT")
+    if env_h and os.path.exists(env_h):
+        return env_h
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in [
+        os.path.join(here, "settings.json"),
+        os.path.join(here, "..", "settings.json"),
+    ]:
+        if os.path.exists(cand):
+            try:
+                with open(cand, "r", encoding="utf-8") as fh:
+                    cfg = json.load(fh).get("dd_hub_root")
+                if cfg and os.path.exists(cfg):
+                    return cfg
+            except Exception:
+                pass
+    for cand_dir in ["/workspace/dd_hub", os.path.join(here, "..", "dd_hub")]:
+        if os.path.exists(cand_dir):
+            return cand_dir
+    return os.path.join(here, "..", "dd_hub")
+
+
+def fetch_episode_dissemination_links(ep_num, hub_root=None):
+    """Read-only lookup of an episode's Web URL + podcast_urls.json platform links."""
+    raw_ep = str(ep_num or "index").strip()
+    page_stem = re.sub(r"\.md$", "", raw_ep, flags=re.IGNORECASE)
+    clean_ep = page_stem.lstrip("_") or "index"
+    web_url = EPISODE_PAGE_URL.format(ep=page_stem)
+    root = _resolve_hub_root_for_links(hub_root)
+    urls_file = None
+    for cand in [
+        os.path.join(root, "episodes", clean_ep, "podcast_urls.json"),
+        os.path.join(root, "episodes", page_stem, "podcast_urls.json"),
+    ]:
+        if os.path.exists(cand) and os.path.isfile(cand):
+            urls_file = cand
+            break
+    out = {
+        "web": web_url,
+        "spotify": "",
+        "apple_podcasts": "",
+        "fountain": "",
+        "youtube_music": "",
+        "has_podcast_urls": False,
+    }
+    if not urls_file:
+        return out
+    try:
+        with open(urls_file, "r", encoding="utf-8") as fh:
+            raw_data = json.load(fh)
+        if not isinstance(raw_data, dict):
+            return out
+        platforms_in = raw_data.get("platforms") if isinstance(raw_data.get("platforms"), dict) else {}
+        fallbacks_in = raw_data.get("fallback_show_urls") if isinstance(raw_data.get("fallback_show_urls"), dict) else {}
+        out["spotify"] = str(
+            platforms_in.get("spotify")
+            or raw_data.get("spotify")
+            or raw_data.get("spotify_url")
+            or fallbacks_in.get("spotify")
+            or ""
+        ).strip()
+        out["apple_podcasts"] = str(
+            platforms_in.get("apple_podcasts")
+            or platforms_in.get("apple")
+            or raw_data.get("apple_podcasts")
+            or raw_data.get("apple_podcasts_url")
+            or raw_data.get("apple")
+            or fallbacks_in.get("apple_podcasts")
+            or fallbacks_in.get("apple")
+            or ""
+        ).strip()
+        out["fountain"] = str(
+            platforms_in.get("fountain")
+            or raw_data.get("fountain")
+            or raw_data.get("fountain_url")
+            or fallbacks_in.get("fountain")
+            or ""
+        ).strip()
+        out["youtube_music"] = str(
+            platforms_in.get("youtube_music")
+            or platforms_in.get("youtube")
+            or raw_data.get("youtube_music")
+            or raw_data.get("youtube_music_url")
+            or raw_data.get("youtube")
+            or fallbacks_in.get("youtube_music")
+            or fallbacks_in.get("youtube")
+            or ""
+        ).strip()
+        out["has_podcast_urls"] = any(out[k] for k in ("spotify", "apple_podcasts", "fountain", "youtube_music"))
+    except Exception:
+        pass
+    return out
+
+
+_QR_V_INFO = {
+    1: (26, 7, 1, 19, 0, 0, []),
+    2: (44, 10, 1, 34, 0, 0, [6, 18]),
+    3: (70, 15, 1, 55, 0, 0, [6, 22]),
+    4: (100, 20, 1, 80, 0, 0, [6, 26]),
+    5: (134, 26, 1, 108, 0, 0, [6, 30]),
+    6: (172, 18, 2, 68, 0, 0, [6, 34]),
+    7: (196, 20, 2, 78, 0, 0, [6, 22, 38]),
+    8: (242, 24, 2, 97, 0, 0, [6, 24, 42]),
+    9: (292, 30, 2, 116, 0, 0, [6, 26, 46]),
+    10: (346, 18, 2, 68, 2, 69, [6, 28, 50]),
+}
+
+
+def _gf_tables():
+    exp = [0] * 512
+    log = [0] * 256
+    x = 1
+    for i in range(255):
+        exp[i] = x
+        log[x] = i
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11D
+    for i in range(255, 512):
+        exp[i] = exp[i - 255]
+    return exp, log
+
+
+_GF_EXP, _GF_LOG = _gf_tables()
+
+
+def _gf_mul(a, b):
+    return 0 if (a == 0 or b == 0) else _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
+
+
+def _rs_gen_poly(degree):
+    g = [1]
+    for i in range(degree):
+        root = _GF_EXP[i]
+        ng = [0] * (len(g) + 1)
+        for j, c in enumerate(g):
+            ng[j] ^= c
+            ng[j + 1] ^= _gf_mul(c, root)
+        g = ng
+    return g
+
+
+def _rs_encode(data_bytes, ec_len):
+    gen = _rs_gen_poly(ec_len)
+    res = list(data_bytes) + [0] * ec_len
+    for i in range(len(data_bytes)):
+        coef = res[i]
+        if coef != 0:
+            for j in range(1, len(gen)):
+                res[i + j] ^= _gf_mul(gen[j], coef)
+    return res[len(data_bytes):]
+
+
+def _qr_matrix_pure_python(text):
+    """ISO/IEC 18004 pure-Python QR code matrix fallback (Byte mode, Level L, Mask 0)."""
+    raw = str(text or "").encode("utf-8")
+    ver = None
+    for v, info in sorted(_QR_V_INFO.items()):
+        _, _, b1, d1, b2, d2, _ = info
+        cap = b1 * d1 + b2 * d2
+        hdr_bytes = 2 if v <= 9 else 3
+        if len(raw) + hdr_bytes <= cap:
+            ver = v
+            break
+    if ver is None:
+        raise ValueError("QR URL too long for versions 1..10")
+    _, ec_cw, b1, d1, b2, d2, align = _QR_V_INFO[ver]
+    data_cap = b1 * d1 + b2 * d2
+    bits = [0, 1, 0, 0]
+    cc_bits = 8 if ver <= 9 else 16
+    for i in range(cc_bits - 1, -1, -1):
+        bits.append((len(raw) >> i) & 1)
+    for b in raw:
+        for i in range(7, -1, -1):
+            bits.append((b >> i) & 1)
+    for _ in range(min(4, data_cap * 8 - len(bits))):
+        bits.append(0)
+    while len(bits) % 8 != 0:
+        bits.append(0)
+    cws = []
+    for i in range(0, len(bits), 8):
+        val = 0
+        for b in bits[i:i + 8]:
+            val = (val << 1) | b
+        cws.append(val)
+    pads = [0xEC, 0x11]
+    pi = 0
+    while len(cws) < data_cap:
+        cws.append(pads[pi % 2])
+        pi += 1
+    blocks = []
+    idx = 0
+    for _ in range(b1):
+        blk = cws[idx:idx + d1]
+        idx += d1
+        blocks.append((blk, _rs_encode(blk, ec_cw)))
+    for _ in range(b2):
+        blk = cws[idx:idx + d2]
+        idx += d2
+        blocks.append((blk, _rs_encode(blk, ec_cw)))
+    final_cws = []
+    max_d = max(d1, d2)
+    for i in range(max_d):
+        for blk, _ in blocks:
+            if i < len(blk):
+                final_cws.append(blk[i])
+    for i in range(ec_cw):
+        for _, ec in blocks:
+            final_cws.append(ec[i])
+    stream = []
+    for cw in final_cws:
+        for i in range(7, -1, -1):
+            stream.append((cw >> i) & 1)
+    size = 17 + 4 * ver
+    mat = [[False] * size for _ in range(size)]
+    is_func = [[False] * size for _ in range(size)]
+
+    def set_func(r, c, val):
+        if 0 <= r < size and 0 <= c < size:
+            mat[r][c] = bool(val)
+            is_func[r][c] = True
+
+    def place_finder(r0, c0):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                rr, cc = r0 + dr, c0 + dc
+                if 0 <= rr < size and 0 <= cc < size:
+                    in_outer = (0 <= dr <= 6 and 0 <= dc <= 6)
+                    on_border = in_outer and (dr in (0, 6) or dc in (0, 6))
+                    in_core = (2 <= dr <= 4 and 2 <= dc <= 4)
+                    set_func(rr, cc, on_border or in_core)
+
+    place_finder(0, 0)
+    place_finder(0, size - 7)
+    place_finder(size - 7, 0)
+
+    for i in range(8, size - 8):
+        set_func(6, i, i % 2 == 0)
+        set_func(i, 6, i % 2 == 0)
+
+    for ar in align:
+        for ac in align:
+            if (ar == 6 and ac == 6) or (ar == 6 and ac == size - 7) or (ar == size - 7 and ac == 6):
+                continue
+            for dr in range(-2, 3):
+                for dc in range(-2, 3):
+                    val = (abs(dr) == 2 or abs(dc) == 2 or (dr == 0 and dc == 0))
+                    set_func(ar + dr, ac + dc, val)
+
+    set_func(4 * ver + 9, 8, True)
+    for i in range(9):
+        if i != 6:
+            set_func(8, i, False)
+            set_func(i, 8, False)
+    for i in range(8):
+        set_func(8, size - 1 - i, False)
+        set_func(size - 1 - i, 8, False)
+
+    if ver >= 7:
+        rem = ver << 12
+        for i in range(5, -1, -1):
+            if (rem >> (i + 12)) & 1:
+                rem ^= (0x1F25 << i)
+        vbits = (ver << 12) | rem
+        for i in range(18):
+            bit = bool((vbits >> i) & 1)
+            a, b = i // 3, i % 3 + size - 11
+            set_func(a, b, bit)
+            set_func(b, a, bit)
+
+    bi = 0
+    up = True
+    col = size - 1
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(size - 1, -1, -1) if up else range(size)
+        for r in rows:
+            for dc in (0, -1):
+                c = col + dc
+                if not is_func[r][c]:
+                    bit = bool(stream[bi]) if bi < len(stream) else False
+                    bi += 1
+                    if (r + c) % 2 == 0:
+                        bit = not bit
+                    mat[r][c] = bit
+        up = not up
+        col -= 2
+
+    fmt_data = 0b01000
+    rem = fmt_data << 10
+    for i in range(4, -1, -1):
+        if (rem >> (i + 10)) & 1:
+            rem ^= (0x537 << i)
+    fmt = ((fmt_data << 10) | rem) ^ 0x5412
+    f_coords1 = [(8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+                 (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8)]
+    for i, (r, c) in enumerate(f_coords1):
+        mat[r][c] = bool((fmt >> (14 - i)) & 1)
+    for i in range(7):
+        mat[size - 1 - i][8] = bool((fmt >> (14 - i)) & 1)
+    for i in range(7, 15):
+        mat[8][size - 15 + i] = bool((fmt >> (14 - i)) & 1)
+
+    return mat
+
+
+def generate_qr_matrix(url):
+    """Generate a boolean NxN QR module matrix (True=dark, False=light) with zero border."""
+    u = str(url or "https://deepdive.shutri.com").strip() or "https://deepdive.shutri.com"
+    try:
+        import qrcode
+        qr = qrcode.QRCode(
+            version=None,
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=1,
+            border=0,
+        )
+        qr.add_data(u)
+        qr.make(fit=True)
+        return [[bool(cell) for cell in row] for row in qr.get_matrix()]
+    except Exception:
+        pass
+    try:
+        import segno
+        q = segno.make(u, error="m")
+        return [[bool(cell) for cell in row] for row in q.matrix]
+    except Exception:
+        pass
+    return _qr_matrix_pure_python(u)
+
+
+def _qr_horizontal_bars(url, box_side=3.6, quiet=4, cx=0.0, cy=0.45):
+    """Convert QR boolean matrix into merged horizontal black bar tuples (w, h, x, y) on a box_side square."""
+    mat = generate_qr_matrix(url)
+    n = len(mat)
+    tot = n + 2 * quiet
+    ms = float(box_side) / float(tot)
+    bars = []
+    for r, row in enumerate(mat):
+        c = 0
+        while c < n:
+            if row[c]:
+                c0 = c
+                while c < n and row[c]:
+                    c += 1
+                rw = c - c0
+                w = rw * ms + 0.0025
+                h = ms + 0.0025
+                x = cx - box_side / 2.0 + (quiet + c0 + rw / 2.0) * ms
+                y = cy + box_side / 2.0 - (quiet + r + 0.5) * ms
+                bars.append((round(w, 5), round(h, 5), round(x, 5), round(y, 5)))
+            else:
+                c += 1
+    return bars
 
 _ZW = "\u200b\ue020\uf000\uf001"
 
@@ -354,7 +722,8 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
                           prior_equations=None, hook=None, directive=None,
                           kind=None, equation_ref=None, diagram=None,
                           diagram_text=None, anchor_label=None,
-                          anchor_hook=None, rerender=False):
+                          anchor_hook=None, link_platform=None,
+                          link_url=None, ep_num=None, rerender=False):
     """Compose the full effective prompt the design system uses for a clip."""
     transcript = str(transcript or "").strip()
     title = str(title or "Deep Dive").strip()
@@ -369,7 +738,7 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
     sents = split_sentences(transcript)
     struct_parts = []
     k_clean = str(kind or "").strip().lower()
-    if k_clean in ("formula", "equation", "anchor", "diagram"):
+    if k_clean in ("formula", "equation", "anchor", "diagram", "links"):
         k_norm = "formula" if k_clean == "equation" else k_clean
         struct_parts.append(f"kind={k_norm.upper()}")
         if k_norm == "formula" and equation_ref is not None and str(equation_ref) != "":
@@ -384,7 +753,30 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
                 struct_parts.append(f"anchor_label={str(anchor_label).strip().upper()[:32]!r}")
             if anchor_hook:
                 struct_parts.append(f"anchor_hook={str(anchor_hook).strip()[:220]!r}")
+        elif k_norm == "links":
+            lp = str(link_platform or "spotify").strip().lower()
+            if lp not in LINK_PLATFORMS:
+                lp = "web"
+            lbl = LINK_LABELS.get(lp, "Web")
+            struct_parts.append(f"link_platform={lp}")
+            struct_parts.append(f"link_label={lbl!r}")
+            if link_url:
+                struct_parts.append(f"link_url={str(link_url).strip()!r}")
     ctx_lines = []
+    if k_clean == "links":
+        lp = str(link_platform or "spotify").strip().lower()
+        if lp not in LINK_PLATFORMS:
+            lp = "web"
+        lbl = LINK_LABELS.get(lp, "Web")
+        ep_tag = str(ep_num or "").strip()
+        footer_right = f"deepDive podcast \u00b7 Ep {ep_tag}" if ep_tag else "deepDive podcast"
+        ctx_lines.append(
+            f"Render a single scannable QR code for the chosen link ({lbl}).\n"
+            f"Center the QR code, large, high contrast, with a quiet zone. "
+            f"Show the destination label \"{lbl}\" below the code. Title at the top:\n"
+            f"{title}\n"
+            f"LINKS | {footer_right}"
+        )
     if struct_parts:
         ctx_lines.append("Structured design parameters: " + ", ".join(struct_parts))
         if rerender:
@@ -500,11 +892,12 @@ def _build_stages(title, kind, visual, transcript, body_duration,
         start = round(t, 2)
         end = round(body_duration if gi == len(groups) - 1 else t + dur, 2)
         t += dur
-        if gi == 0:
+        if gi == 0 and kind != "links":
             skind, text = "title", title
         else:
-            skind = kind if kind in ("formula", "diagram", "anchor") else "title"
-            text = diag_override if (skind == "diagram" and diag_override is not None) else " ".join(g)[:220]
+            skind = kind if kind in ("formula", "diagram", "anchor", "links") else "title"
+            text = (str(visual.get("link_label") or title) if skind == "links"
+                    else (diag_override if (skind == "diagram" and diag_override is not None) else " ".join(g)[:220]))
         frac = (gi) / max(1, len(groups) - 1) if len(groups) > 1 else 1.0
         stages.append({"start": start, "end": end, "kind": skind,
                        "title": title, "text": text,
@@ -529,7 +922,8 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                          genai_mod=None, prior_equations=None, clip_num=None,
                          directive=None, kind=None, equation_ref=None,
                          diagram=None, diagram_text=None, anchor_label=None,
-                         anchor_hook=None, prompt_override=None):
+                         anchor_hook=None, prompt_override=None,
+                         link_platform=None, links_map=None, ep_num=None):
     """Fresh-cast ONE artifact. Returns (storyboard_design_dict, reports).
 
     Never reads caches or plan scenes. The returned equation (if any) is
@@ -539,9 +933,10 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     an equation name picks the best-matching catalog member (never
     invented); anything else acts as a topic hint. Structured parameters
     (kind, equation_ref, diagram, diagram_text, anchor_label, anchor_hook,
-    prompt_override) from the Manim configurator are resolved deterministically
-    with full catalog-guard enforcement. Empty directive + no structured params
-    means exactly the historical behavior (no extra keys are stored).
+    link_platform, prompt_override) from the Manim configurator are resolved
+    deterministically with full catalog-guard enforcement. Empty directive +
+    no structured params means exactly the historical behavior (no extra keys
+    are stored).
     """
     reports = []
     transcript = str(transcript or "").strip()
@@ -556,12 +951,13 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     if req_kind == "equation":
         req_kind = "formula"
     has_structured = bool(
-        req_kind in ("formula", "anchor", "diagram")
+        req_kind in ("formula", "anchor", "diagram", "links")
         or (equation_ref is not None and str(equation_ref).strip() != "")
         or (diagram is not None and str(diagram).strip() != "")
         or d_text
         or (anchor_label is not None and str(anchor_label).strip() != "")
         or (anchor_hook is not None and str(anchor_hook).strip() != "")
+        or (link_platform is not None and str(link_platform).strip() != "")
         or p_override
     )
     outcome_parts = []
@@ -612,10 +1008,62 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                       "reason": "directive picked catalog member"}
         reports.append("directive: " + directive[:200])
         reports.append(forced[2])
-    elif req_kind in ("formula", "anchor", "diagram") and not used_gemini_override:
+    elif req_kind in ("formula", "anchor", "diagram", "links") and not used_gemini_override:
         if directive:
             reports.append("directive: " + directive[:200])
-        if req_kind == "anchor":
+        if req_kind == "links":
+            outcome_parts.append("kind-forced: links")
+            reports.append("kind-forced: links")
+            req_lp = str(link_platform or "spotify").strip().lower()
+            if req_lp not in LINK_PLATFORMS:
+                req_lp = "web"
+            eff_links = dict(links_map) if isinstance(links_map, dict) else fetch_episode_dissemination_links(ep_num or "index")
+            web_fallback_url = str(eff_links.get("web") or EPISODE_PAGE_URL.format(ep=ep_num or "index")).strip()
+            chosen_url = str(eff_links.get(req_lp) or "").strip()
+            if chosen_url:
+                res_lp = req_lp
+                res_lbl = LINK_LABELS.get(res_lp, "Web")
+                res_url = chosen_url
+                outcome_parts.append(f"link-picked: {res_lp}")
+                reports.append(f"link-picked: {res_lp} ({res_url})")
+                reason_str = f"kind-forced: links ({res_lp})"
+            elif web_fallback_url:
+                res_lp = "web"
+                res_lbl = "Web"
+                res_url = web_fallback_url
+                fb_msg = f"link-fallback-web: {req_lp} unavailable in podcast_urls.json; fell back to web ({res_url})"
+                outcome_parts.append(fb_msg)
+                reports.append(fb_msg)
+                reason_str = fb_msg
+            else:
+                res_lp = None
+                res_lbl = None
+                res_url = None
+            if res_url:
+                choice = {
+                    "kind": "links",
+                    "link_platform": res_lp,
+                    "link_label": res_lbl,
+                    "link_url": res_url,
+                    "equation_ref": None,
+                    "equation_display": "",
+                    "anchor_label": None,
+                    "diagram": None,
+                    "reason": reason_str,
+                }
+            else:
+                fb_anc = "link-degraded-anchor: no dissemination URL available; degraded to anchor"
+                outcome_parts.append(fb_anc)
+                reports.append(fb_anc)
+                choice = {
+                    "kind": "anchor",
+                    "anchor_label": _normalize_anchor_label(anchor_label, title),
+                    "equation_ref": None,
+                    "equation_display": "",
+                    "diagram": None,
+                    "reason": fb_anc,
+                }
+        elif req_kind == "anchor":
             outcome_parts.append("kind-forced: anchor")
             reports.append("kind-forced: anchor")
             lab_val = _normalize_anchor_label(anchor_label, title)
@@ -766,6 +1214,22 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
         elif has_structured or diagram_text is not None:
             outcome_parts.append("diagram-text: transcript")
             reports.append("diagram-text: transcript")
+    elif want == "links":
+        res_lp = str(choice.get("link_platform") or link_platform or "web").strip().lower()
+        if res_lp not in LINK_PLATFORMS:
+            res_lp = "web"
+        res_lbl = str(choice.get("link_label") or LINK_LABELS.get(res_lp, "Web")).strip()
+        res_url = str(choice.get("link_url") or "").strip()
+        if not res_url:
+            eff_links = dict(links_map) if isinstance(links_map, dict) else fetch_episode_dissemination_links(ep_num or "index")
+            res_url = str(eff_links.get(res_lp) or eff_links.get("web") or EPISODE_PAGE_URL.format(ep=ep_num or "index")).strip()
+        kind_out = "links"
+        visual = {
+            "type": "links",
+            "link_platform": res_lp,
+            "link_label": res_lbl,
+            "link_url": res_url,
+        }
     elif want == "anchor":
         raw_lab = anchor_label if (anchor_label is not None and str(anchor_label).strip()) else choice.get("anchor_label")
         lab = _normalize_anchor_label(raw_lab, title)
@@ -786,6 +1250,10 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
               "diagram": visual.get("diagram") if kind_out == "diagram" else None,
               "reports": reports,
               "reason": str((choice or {}).get("reason") or "")[:300]}
+    if kind_out == "links":
+        design["link_platform"] = visual.get("link_platform")
+        design["link_label"] = visual.get("link_label")
+        design["link_url"] = visual.get("link_url")
     if kind_out == "diagram" and (has_structured or diagram_text is not None or d_text):
         design["diagram_text"] = d_text if d_text else None
     if resolved_eq_ref is not None and has_structured:
@@ -805,7 +1273,8 @@ def apply_configurator_overrides_to_storyboard(
         storyboard, transcript, title, body_duration, catalog,
         prior_equations=None, clip_num=None, kind=None, equation_ref=None,
         diagram=None, diagram_text=None, anchor_label=None, anchor_hook=None,
-        directive=None, prompt_override=None, ep_num=None):
+        directive=None, prompt_override=None, ep_num=None,
+        link_platform=None, links_map=None):
     """Update a stored storyboard in-place with explicit configurator overrides
     for Re-render (layers 2+3). If no fields changed from the stored design,
     leaves the storyboard dict untouched (pure redraw, byte-identical)."""
@@ -818,8 +1287,8 @@ def apply_configurator_overrides_to_storyboard(
     req_kind = str(kind or stored_kind).strip().lower()
     if req_kind == "equation":
         req_kind = "formula"
-    if req_kind not in ("formula", "anchor", "diagram"):
-        req_kind = stored_kind if stored_kind in ("formula", "anchor", "diagram") else "anchor"
+    if req_kind not in ("formula", "anchor", "diagram", "links"):
+        req_kind = stored_kind if stored_kind in ("formula", "anchor", "diagram", "links") else "anchor"
 
     # Determine stored equation_ref
     stored_eq_ref = stored.get("equation_ref")
@@ -833,6 +1302,7 @@ def apply_configurator_overrides_to_storyboard(
     stored_anc = stored.get("anchor") or {}
     stored_lab = stored_anc.get("label") or ""
     stored_hook = stored_anc.get("hook") or ""
+    stored_link_platform = str(stored.get("link_platform") or "").strip().lower()
     stored_dir = str(stored.get("directive") or "")
     stored_po = str(stored.get("prompt_override") or "")
 
@@ -849,6 +1319,8 @@ def apply_configurator_overrides_to_storyboard(
                else stored_lab)
     eff_hook = (str(anchor_hook).strip() if (anchor_hook is not None and str(anchor_hook).strip() != "")
                 else (stored_hook or hook_sentence(transcript)))
+    eff_link_platform = (str(link_platform).strip().lower() if (link_platform is not None and str(link_platform).strip() != "")
+                         else (stored_link_platform or "spotify"))
     eff_dir = str(directive).strip() if directive is not None else stored_dir
     eff_po = str(prompt_override).strip() if prompt_override is not None else stored_po
 
@@ -866,6 +1338,8 @@ def apply_configurator_overrides_to_storyboard(
             same_slot = (int(eff_eq_ref) == int(stored_eq_ref))
         except Exception:
             same_slot = False
+    elif req_kind == "links":
+        same_slot = (eff_link_platform == stored_link_platform and bool(stored.get("link_url")))
 
     if same_kind and same_slot and same_dir and same_po and storyboard.get("stages"):
         if req_kind == "formula" and not stored.get("equation_tex") and stored.get("equation_norm"):
@@ -889,7 +1363,8 @@ def apply_configurator_overrides_to_storyboard(
         directive=eff_dir or None, kind=req_kind, equation_ref=eff_eq_ref,
         diagram=eff_diag, diagram_text=eff_diag_text,
         anchor_label=eff_lab, anchor_hook=eff_hook,
-        prompt_override=eff_po or None)
+        prompt_override=eff_po or None,
+        link_platform=eff_link_platform, links_map=links_map, ep_num=ep_num)
     new_design = art["design"]
     if new_design.get("kind") == "formula" and new_design.get("equation_norm"):
         eq_idx = new_design.get("equation_ref")
@@ -1304,7 +1779,7 @@ def _chrome_bottom(title, archetype="", ep=None):
     that region, then draws the single canonical footer on top.
     """
     arch = str(archetype or "ANCHOR").upper()
-    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM"):
+    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS"):
         arch = "ANCHOR"
     right = ("deepDive podcast \u00b7 Ep " + str(ep) if ep
              else "deepDive podcast")
@@ -1358,10 +1833,11 @@ def _render_stage_body(stage, cls_name, duration):
     visual = stage.get("visual") or {}
     t_enter, t_build, t_hold = _timings(duration)
     arch = str((stage or {}).get("_render_archetype") or "").upper()
-    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM"):
+    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS"):
         _ak = str(stage.get("kind") or "").lower()
         arch = {"formula": "FORMULA",
-                "diagram": "DIAGRAM"}.get(_ak, "ANCHOR")
+                "diagram": "DIAGRAM",
+                "links": "LINKS"}.get(_ak, "ANCHOR")
     ep = (stage or {}).get("_render_ep")
     # Above-line chrome title is the clip's PLAN title (transient
     # in-memory ``_render_title`` hint from the render driver; falls
@@ -1369,6 +1845,31 @@ def _render_stage_body(stage, cls_name, duration):
     # the clip-constant archetype (transient ``_render_archetype``
     # hint from the driver, taken from the board design kind).
     chrome_title = str((stage or {}).get("_render_title") or title)
+    if kind == "links":
+        link_url = str(visual.get("link_url") or EPISODE_PAGE_URL.format(ep=ep or "index")).strip()
+        link_label = str(visual.get("link_label") or LINK_LABELS.get(str(visual.get("link_platform") or "web").lower(), "Web")).strip()
+        box_side = 3.6
+        cx, cy = 0.0, 0.45
+        bars = _qr_horizontal_bars(link_url, box_side=box_side, quiet=4, cx=cx, cy=cy)
+        head_links = (
+            f"class {cls_name}(Scene):\n    def construct(self):\n"
+            + _chrome_bottom(chrome_title, archetype="LINKS", ep=ep)
+            + f'    _top_t = Text({_lit(chrome_title)}, font="DejaVu Sans", weight=BOLD, font_size=22, color="#FFFFFF")\n'
+            + f'    if _top_t.width > 6.6:\n'
+            + f'        _top_t.scale_to_fit_width(6.6)\n'
+            + f'    _top_t.move_to([0, 3.25, 0])\n'
+            + f'    _top_div = Line([-3.2, 2.82, 0], [3.2, 2.82, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n'
+            + f'    _qr_bg = Square(side_length={box_side}, fill_color="#FFFFFF", fill_opacity=1.0, stroke_width=0).move_to([{cx}, {cy}, 0])\n'
+            + f'    _qr_bars = VGroup(*[Rectangle(width=w, height=h, fill_color="#000000", fill_opacity=1.0, stroke_width=0).move_to([x, y, 0]) for (w, h, x, y) in {bars!r}])\n'
+            + f'    _qr_grp = VGroup(_qr_bg, _qr_bars)\n'
+            + f'    _dest_lbl = Text({_lit(link_label)}, font="DejaVu Sans", weight=BOLD, font_size=24, color="#FFFFFF").move_to([0, -1.85, 0])\n'
+            + f'    if _dest_lbl.width > 6.2:\n'
+            + f'        _dest_lbl.scale_to_fit_width(6.2)\n'
+            + f'    self.add(_top_t, _top_div, _qr_grp, _dest_lbl)\n'
+            + f'    self.play(_dest_lbl.animate.scale(1.04), run_time={t_enter + t_build:.2f})\n'
+            + f'    self.play(_dest_lbl.animate.scale(1 / 1.04), run_time={t_hold:.2f})\n'
+        )
+        return head_links
     raw_sent = str((visual.get("diagram_text") if kind == "diagram" and visual.get("diagram_text") else (stage or {}).get("text")) or " ").strip() or " "
     sent_txt = _wrap_lines(raw_sent, 44 if kind == "diagram" else 36)
     sent_max_h = "1.1" if kind == "diagram" else "1.5"

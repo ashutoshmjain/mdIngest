@@ -1531,11 +1531,6 @@
                 <span>⚡</span> Mine
             </button>
 
-            <!-- Local mdBook Preview Server -->
-            <button class="btn-cmd" onclick="toggleMdServe()" id="btn-serve" title="Start mdBook Preview Server on Port 3000">
-                <span>📖</span> Preview
-            </button>
-
             <!-- Publish to Remote -->
             <button class="btn-cmd emerald" onclick="triggerPush()" id="btn-push" title="Commit and publish episode to remote repository">
                 <span>🚀</span> Publish
@@ -1773,6 +1768,24 @@
                             <button class="btn-cmd" onclick="savePublishRemote()" style="padding: 0.3rem 0.6rem; font-size: 0.7rem;">Save</button>
                         </div>
                         <div id="publish-remote-status" style="font-size: 0.65rem; margin-top: 0.25rem;"></div>
+                    </div>
+                </div>
+
+                <!-- Dissemination Panel (Part E: Web URL + Podcast URLs) -->
+                <div class="audio-card" id="dissemination-panel-card" style="background: #18191c; color: #f3f4f6; border: 1px solid #2d2f36; border-radius: 10px; padding: 1.05rem 1rem; overflow: hidden;">
+                    <div style="font-size: 1.2rem; font-weight: 800; color: #ffffff; letter-spacing: -0.01em; margin-bottom: 0.4rem;">Dissemination</div>
+                    <div style="width: 58%; height: 2px; background: #d99b4e; border-radius: 2px; margin-bottom: 0.7rem;"></div>
+                    <div id="dissemination-ep-title" style="font-size: 0.78rem; color: #c4c7d0; font-weight: 500; margin-bottom: 0.95rem; line-height: 1.35; overflow-wrap: anywhere;">Select an episode</div>
+                    <div style="font-size: 0.66rem; font-weight: 700; letter-spacing: 0.12em; color: #8b8f99; text-transform: uppercase; margin-bottom: 0.4rem;">WEB</div>
+                    <div id="dissemination-web-row" style="margin-bottom: 1rem;">
+                        <a id="dissemination-web-link" href="https://deepdive.shutri.com" target="_blank" rel="noopener" style="display: flex; align-items: flex-start; gap: 0.45rem; color: #ffffff; font-size: 0.76rem; font-weight: 600; text-decoration: none; overflow-wrap: anywhere; word-break: break-all; line-height: 1.35;">
+                            <span style="color: #8b8f99; flex-shrink: 0;">🔗</span>
+                            <span id="dissemination-web-url-text" style="overflow-wrap: anywhere; word-break: break-all;">https://deepdive.shutri.com</span>
+                        </a>
+                    </div>
+                    <div style="font-size: 0.66rem; font-weight: 700; letter-spacing: 0.12em; color: #8b8f99; text-transform: uppercase; margin-bottom: 0.55rem;">LISTEN</div>
+                    <div id="dissemination-listen-list" style="display: flex; flex-direction: column; gap: 0.7rem;">
+                        <div id="dissemination-listen-empty" style="font-size: 0.74rem; color: #9ca3af; font-style: italic;">Podcast links not yet published</div>
                     </div>
                 </div>
             </div>
@@ -2283,22 +2296,8 @@ if __name__ == '__main__':
                 const metaAlloc = document.getElementById('meta-alloc');
                 if (metaAlloc) metaAlloc.innerText = `# ${data.next_episode_number}`;
 
-                // Update mdserve live button status
-                const serveBtn = document.getElementById('btn-serve');
-                if (serveBtn) {
-                    if (data.is_serving) {
-                        serveBtn.style.background = '#dcfce7';
-                        serveBtn.style.color = '#166534';
-                        serveBtn.style.borderColor = '#86efac';
-                        serveBtn.innerHTML = '<span>🟢</span> Preview:3000';
-                        serveBtn.title = 'mdBook is Running (Click to Stop)';
-                    } else {
-                        serveBtn.style.background = '';
-                        serveBtn.style.color = '';
-                        serveBtn.style.borderColor = '';
-                        serveBtn.innerHTML = '<span>📖</span> Preview';
-                        serveBtn.title = 'Start mdBook Preview Server on Port 3000';
-                    }
+                if (selectedEpisode) {
+                    renderResearchMdbookView(selectedEpisode);
                 }
 
                 // Auto-select episode with memory: URL hash -> localStorage -> top item
@@ -2603,22 +2602,12 @@ if __name__ == '__main__':
             });
             
 
-            // Article-only commands: Preview/Publish apply to the Article
-
-            // tab; hide them on Podcast/Reels. The header (with the tab
-
+            // Article-only commands: Publish applies to the Article
+            // tab; hide it on Podcast/Reels. The header (with the tab
             // switcher) stays visible so the user can always switch back.
-
             const showArticleCmds = (tabName === 'research') ? '' : 'none';
-
-            const serveBtn = document.getElementById('btn-serve');
-
-            if (serveBtn) serveBtn.style.display = showArticleCmds;
-
             const pushBtn = document.getElementById('btn-push');
-
             if (pushBtn) pushBtn.style.display = showArticleCmds;
-
 
             // Update Right Pane Dynamic Header Title
             const titleEl = document.getElementById('right-pane-dynamic-title');
@@ -2631,6 +2620,10 @@ if __name__ == '__main__':
             // Sync View states
             if (tabName === 'research') {
                 updateResearchAstMetrics();
+                if (selectedEpisode) {
+                    renderResearchMdbookView(selectedEpisode);
+                    loadDisseminationPanel(selectedEpisode.filename, selectedEpisode.title);
+                }
             } else if (tabName === 'narrative') {
                 syncNarrativeEditorViews();
                 syncPodcastStudio(selectedEpisode ? selectedEpisode.filename : '');
@@ -2702,7 +2695,8 @@ if __name__ == '__main__':
                     gdriveWarn.style.display = data.is_draft ? 'block' : 'none';
                 }
 
-                renderMarkdownInPreview(data.content);
+                renderResearchMdbookView(data);
+                await loadDisseminationPanel(data.filename, data.title);
                 renderNarrativeTab(data, currentAudioData);
                 renderLedgerTree(currentStatus);
 
@@ -2731,43 +2725,174 @@ if __name__ == '__main__':
             }
         }
 
-        function buildInfographicCarouselHtml(videos, cleanId) {
-            if (!videos || videos.length === 0) return '';
-            const vidCards = videos.map((vid, idx) => {
-                const vidUrl = typeof vid === 'object' ? vid.url : `/media/ddma/docs/episodes/${cleanId}/clips/${vid}`;
-                const vidLabel = typeof vid === 'object' ? vid.label : vid.replace('.mp4', '').replace('_', ' ');
-                return `
-                    <div class="infographic-card">
-                        <div class="infographic-video-box">
-                            <video src="${vidUrl}" playsinline loop preload="metadata" muted autoplay></video>
-                            <button class="infographic-audio-toggle" onclick="toggleInfographicAudio(this)" title="Toggle Clip Audio">🔇</button>
-                        </div>
-                        <div class="infographic-card-footer" title="${escapeHtml(vidLabel)}">
-                            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px;">${escapeHtml(vidLabel)}</span>
-                            <span style="color: var(--accent-amber); font-weight: 700;">#${typeof vid === "object" && vid.num !== undefined ? vid.num : idx}</span>
-                        </div>
+        function getMdbookEpisodeUrl(filename) {
+            const fn = String(filename || '').trim();
+            if (!fn) return 'http://localhost:3000/';
+            const pageName = fn.replace(/\.md$/i, '') + '.html';
+            return `http://localhost:3000/${pageName}`;
+        }
+
+        function renderResearchMdbookView(epData) {
+            const sheet = document.getElementById('paper-sheet');
+            if (!sheet) return;
+            const ep = epData || selectedEpisode;
+            const isServing = !(currentStatus && currentStatus.is_serving === false);
+            if (!isServing) {
+                const errReason = String((currentStatus && currentStatus.mdserve_error) || '').trim();
+                sheet.style.maxWidth = '820px';
+                sheet.style.width = '';
+                sheet.style.height = '';
+                sheet.style.padding = '2.75rem 3.25rem';
+                sheet.innerHTML = `
+                    <div id="mdbook-down-state" style="text-align: center; padding: 2.5rem 1rem;">
+                        <div style="font-size: 2.2rem; margin-bottom: 0.75rem;">📖</div>
+                        <h2 style="font-size: 1.25rem; font-weight: 700; color: var(--text-dark-primary); margin-bottom: 0.5rem;">
+                            The book is not serving on localhost:3000
+                        </h2>
+                        <p style="font-size: 0.88rem; color: var(--text-dark-secondary); margin-bottom: 1rem;">
+                            Start the local mdBook server to view the live book page in the Research tab.
+                        </p>
+                        ${errReason ? `<pre id="mdbook-down-reason" style="text-align: left; font-family: var(--font-mono); font-size: 0.75rem; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 0.75rem; margin: 0 auto 1.25rem auto; max-width: 640px; white-space: pre-wrap; overflow-wrap: anywhere;">${escapeHtml(errReason)}</pre>` : ''}
+                        <button type="button" class="btn-cmd primary" id="btn-start-mdbook" onclick="ensureMdbookServe()" style="padding: 0.55rem 1.25rem; font-size: 0.85rem; font-weight: 700;">
+                            <span>▶</span> Start the book
+                        </button>
                     </div>
                 `;
-            }).join('');
+                return;
+            }
+            const mdbookUrl = getMdbookEpisodeUrl(ep ? ep.filename : '');
+            sheet.style.maxWidth = '100%';
+            sheet.style.width = '100%';
+            sheet.style.height = 'calc(100vh - 115px)';
+            sheet.style.padding = '0';
+            sheet.style.overflow = 'hidden';
+            const existingFrame = document.getElementById('mdbook-research-iframe');
+            if (existingFrame && existingFrame.parentElement === sheet) {
+                if (existingFrame.getAttribute('src') !== mdbookUrl) {
+                    existingFrame.setAttribute('src', mdbookUrl);
+                    existingFrame.src = mdbookUrl;
+                }
+                return;
+            }
+            sheet.innerHTML = `<iframe id="mdbook-research-iframe" src="${escapeHtml(mdbookUrl)}" title="mdBook Research View" style="width: 100%; height: 100%; min-height: 720px; border: 0; display: block; background: #ffffff;"></iframe>`;
+        }
 
-            return `
-                <div class="infographic-carousel-wrapper">
-                    <div class="infographic-carousel-header">
-                        <span class="infographic-carousel-title">
-                            <span>🎬</span> 740×740 Infographic Video Carousel
+        async function ensureMdbookServe() {
+            const btn = document.getElementById('btn-start-mdbook');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<span>⏳</span> Starting the book...';
+            }
+            try {
+                const res = await fetch('/api/mdserve', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'ensure' })
+                });
+                const data = await res.json();
+                let stData = null;
+                try {
+                    const stRes = await fetch('/api/status');
+                    if (stRes.ok) {
+                        stData = await stRes.json();
+                        currentStatus = stData;
+                    }
+                } catch (e) {}
+                const nowServing = Boolean((stData && stData.is_serving) || (res.ok && data.success && data.is_serving && !stData));
+                if (nowServing) {
+                    if (!currentStatus) currentStatus = {};
+                    currentStatus.is_serving = true;
+                    currentStatus.mdserve_error = '';
+                    showToast('🟢 mdBook serving on http://localhost:3000');
+                    renderResearchMdbookView(selectedEpisode);
+                } else {
+                    const errMsg = (data && data.error) || (stData && stData.mdserve_error) || 'mdBook did not bind localhost:3000';
+                    if (!currentStatus) currentStatus = {};
+                    currentStatus.is_serving = false;
+                    currentStatus.mdserve_error = errMsg;
+                    showToast('Failed to start the book: ' + errMsg, true);
+                    renderResearchMdbookView(selectedEpisode);
+                }
+            } catch (err) {
+                if (!currentStatus) currentStatus = {};
+                currentStatus.is_serving = false;
+                currentStatus.mdserve_error = err.message;
+                showToast('Failed to start the book: ' + err.message, true);
+                renderResearchMdbookView(selectedEpisode);
+            }
+        }
+
+        function formatDisseminationDisplayUrl(url) {
+            return String(url || '').trim().replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+        }
+
+        function renderDisseminationPanel(data, fallbackTitle) {
+            const titleEl = document.getElementById('dissemination-ep-title');
+            const webLinkEl = document.getElementById('dissemination-web-link');
+            const webTextEl = document.getElementById('dissemination-web-url-text');
+            const listenListEl = document.getElementById('dissemination-listen-list');
+            const epTitle = fallbackTitle || (selectedEpisode && selectedEpisode.title) || (data && data.episode) || 'Episode';
+            if (titleEl) titleEl.innerText = epTitle;
+            const fn = (data && data.filename) || (selectedEpisode && selectedEpisode.filename) || '';
+            const pageStem = String(fn).replace(/\.md$/i, '');
+            const webUrl = (data && data.web_url) || (pageStem ? `https://deepdive.shutri.com/${pageStem}.html` : 'https://deepdive.shutri.com');
+            if (webLinkEl) {
+                webLinkEl.href = webUrl;
+                webLinkEl.setAttribute('href', webUrl);
+            }
+            if (webTextEl) {
+                webTextEl.innerText = webUrl;
+            } else if (webLinkEl) {
+                webLinkEl.innerText = webUrl;
+            }
+            if (!listenListEl) return;
+            const platforms = (data && data.platforms) || {};
+            const hasPodcast = Boolean(data && data.has_podcast_urls && Object.keys(platforms).length > 0);
+            if (!hasPodcast) {
+                listenListEl.innerHTML = `<div id="dissemination-listen-empty" style="font-size: 0.74rem; color: #9ca3af; font-style: italic;">Podcast links not yet published</div>`;
+                return;
+            }
+            const specs = [
+                { key: 'spotify', label: 'Spotify', badgeBg: '#1db954', badgeRadius: '50%', badgeText: '🟢' },
+                { key: 'apple_podcasts', label: 'Apple Podcasts', badgeBg: '#9333ea', badgeRadius: '6px', badgeText: '🟣' },
+                { key: 'fountain', label: 'Fountain', badgeBg: 'transparent', badgeRadius: '50%', badgeText: '🟠' },
+                { key: 'youtube_music', label: 'YouTube Music', badgeBg: '#ef4444', badgeRadius: '4px', badgeText: '▶' },
+            ];
+            const rows = [];
+            for (const sp of specs) {
+                const url = String(platforms[sp.key] || '').trim();
+                if (!url) continue;
+                const disp = formatDisseminationDisplayUrl(url);
+                rows.push(`
+                    <a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="dissemination-listen-row" data-platform="${escapeHtml(sp.key)}" style="display: flex; align-items: center; gap: 0.6rem; text-decoration: none; color: #ffffff; min-width: 0;">
+                        <span style="width: 22px; height: 22px; border-radius: ${sp.badgeRadius}; background: ${sp.badgeBg}; display: inline-flex; align-items: center; justify-content: center; font-size: 0.7rem; flex-shrink: 0;">${sp.badgeText}</span>
+                        <span style="display: flex; flex-direction: column; min-width: 0; flex: 1;">
+                            <strong style="font-size: 0.8rem; font-weight: 700; color: #ffffff; line-height: 1.25;">${escapeHtml(sp.label)}</strong>
+                            <span style="font-size: 0.72rem; color: #c4c7d0; overflow-wrap: anywhere; word-break: break-all; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3;">${escapeHtml(disp)}</span>
                         </span>
-                        <span class="infographic-carousel-count">${videos.length} Clips Loaded</span>
-                    </div>
-                    <div class="infographic-carousel-track">
-                        ${vidCards}
-                    </div>
-                    <div style="display: flex; gap: 0.6rem; justify-content: center; margin-top: 0.85rem;">
-                        <a href="https://www.tiktok.com/@shutoshabot" target="_blank" class="audio-pill" style="font-size: 0.72rem; padding: 0.25rem 0.6rem;">▶ TikTok</a>
-                        <a href="https://www.instagram.com/shutoshabot/" target="_blank" class="audio-pill" style="font-size: 0.72rem; padding: 0.25rem 0.6rem;">◈ Instagram</a>
-                        <a href="https://www.youtube.com/playlist?list=PLIX4sFsmu37q8rU8HKTLhdLPZQadcvx-K" target="_blank" class="audio-pill" style="font-size: 0.72rem; padding: 0.25rem 0.6rem;">⫸ YouTube</a>
-                    </div>
-                </div>
-            `;
+                    </a>
+                `);
+            }
+            if (!rows.length) {
+                listenListEl.innerHTML = `<div id="dissemination-listen-empty" style="font-size: 0.74rem; color: #9ca3af; font-style: italic;">Podcast links not yet published</div>`;
+                return;
+            }
+            listenListEl.innerHTML = rows.join('');
+        }
+
+        async function loadDisseminationPanel(filename, titleText) {
+            if (!filename) return;
+            try {
+                const res = await fetch(`/api/episode/podcast_urls?filename=${encodeURIComponent(filename)}`);
+                if (!res.ok) {
+                    renderDisseminationPanel({ filename, has_podcast_urls: false, platforms: {} }, titleText);
+                    return;
+                }
+                const data = await res.json();
+                renderDisseminationPanel(data, titleText);
+            } catch (err) {
+                renderDisseminationPanel({ filename, has_podcast_urls: false, platforms: {} }, titleText);
+            }
         }
 
         function buildSyndicationAndWalletHtml(cleanId, isNarrative = false) {
@@ -2811,99 +2936,6 @@ if __name__ == '__main__':
                     </div>` : ''}
                 </div>
             `;
-        }
-
-        function renderMarkdownInPreview(mdContent) {
-            const sheet = document.getElementById('paper-sheet');
-            if (!sheet) return;
-            if (!mdContent) {
-                sheet.innerHTML = `<p style="color: var(--text-dark-secondary);">No content available for this episode.</p>`;
-                return;
-            }
-
-            try {
-                const h1Match = mdContent.match(/^#\s+(.*)$/m);
-                const title = h1Match ? h1Match[1] : "Untitled Episode";
-                let bodyContent = mdContent.replace(/^#\s+.*$/m, '').trim();
-                bodyContent = bodyContent.replace(/<!-- VIDEO_STRIP_START -->[\s\S]*?<!-- VIDEO_STRIP_END -->/gi, '').trim();
-
-                const blockMaths = [];
-                const inlineMaths = [];
-
-                let protectedMd = bodyContent.replace(/\$\$([\s\S]*?)\$\$/g, (m, code) => {
-                    const idx = blockMaths.length;
-                    blockMaths.push(code.trim());
-                    return `%%%KATEX_BLOCK_${idx}%%%`;
-                });
-
-                protectedMd = protectedMd.replace(/(?<!\\)\$([^\$\n]+?)(?<!\\)\$/g, (m, code) => {
-                    const idx = inlineMaths.length;
-                    inlineMaths.push(code.trim());
-                    return `%%%KATEX_INLINE_${idx}%%%`;
-                });
-
-                let parsedHtml = '';
-                if (typeof marked !== 'undefined' && marked.parse) {
-                    parsedHtml = marked.parse(protectedMd);
-                } else {
-                    parsedHtml = `<div style="white-space: pre-wrap; font-family: var(--font-sans);">${escapeHtml(protectedMd)}</div>`;
-                }
-
-                parsedHtml = parsedHtml.replace(/%%%KATEX_BLOCK_(\d+)%%%/g, (m, idx) => {
-                    const formula = blockMaths[parseInt(idx, 10)];
-                    if (!formula) return "";
-                    try {
-                        if (typeof katex !== 'undefined' && katex.renderToString) {
-                            return `<div class="katex-display-block">${katex.renderToString(formula, { displayMode: true, throwOnError: false })}</div>`;
-                        }
-                        return `<div class="katex-display-block">$$${escapeHtml(formula)}$$</div>`;
-                    } catch(e) {
-                        return `<div class="katex-error">$$${escapeHtml(formula)}$$</div>`;
-                    }
-                });
-
-                parsedHtml = parsedHtml.replace(/%%%KATEX_INLINE_(\d+)%%%/g, (m, idx) => {
-                    const formula = inlineMaths[parseInt(idx, 10)];
-                    if (!formula) return "";
-                    try {
-                        if (typeof katex !== 'undefined' && katex.renderToString) {
-                            return `<span class="katex-inline">${katex.renderToString(formula, { displayMode: false, throwOnError: false })}</span>`;
-                        }
-                        return `$${escapeHtml(formula)}$`;
-                    } catch(e) {
-                        return `<span>$${escapeHtml(formula)}$</span>`;
-                    }
-                });
-
-                const cleanId = selectedEpisode ? selectedEpisode.filename.replace('.md', '').replace(/^_/, '') : '';
-                const carouselHtml = buildInfographicCarouselHtml(selectedEpisode?.videos, cleanId);
-                const walletAndAudioHtml = buildSyndicationAndWalletHtml(cleanId, false);
-
-                let finalBodyHtml = parsedHtml;
-                const hasExistingSocials = finalBodyHtml.includes('lightning-widget') || finalBodyHtml.includes('<!-- SOCIALS_START -->');
-                if (!hasExistingSocials) {
-                    const citedMatch = finalBodyHtml.search(/<h[2-4][^>]*>\s*(<strong>)?\s*(Works Cited|References|Sources)/i);
-                    if (citedMatch !== -1) {
-                        finalBodyHtml = finalBodyHtml.slice(0, citedMatch) + walletAndAudioHtml + finalBodyHtml.slice(citedMatch);
-                    } else {
-                        finalBodyHtml += walletAndAudioHtml;
-                    }
-                }
-
-                sheet.innerHTML = `
-                    <h1 class="paper-h1">${title}</h1>
-                    ${carouselHtml}
-                    <div class="rendered-body">${finalBodyHtml}</div>
-                `;
-            } catch (err) {
-                console.error("renderMarkdownInPreview error:", err);
-                sheet.innerHTML = `
-                    <div style="color: #dc2626; padding: 1rem; font-family: var(--font-mono); font-size: 0.85rem;">
-                        ⚠️ Preview Render Error: ${err.message}
-                    </div>
-                    <pre style="white-space: pre-wrap; font-size: 0.8rem; background: #f8fafc; padding: 1rem; border-radius: 6px;">${escapeHtml(mdContent)}</pre>
-                `;
-            }
         }
 
         // ==========================================
@@ -4130,37 +4162,6 @@ if __name__ == '__main__':
                 }
             } catch (err) {
                 showToast(`Error: ${err.message}`);
-            }
-        }
-
-        async function toggleMdServe() {
-            const btn = document.getElementById('btn-serve');
-            btn.innerHTML = '<span>⏳</span> ...';
-            try {
-                const res = await fetch('/api/mdserve', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ action: 'toggle' })
-                });
-                const data = await res.json();
-                if (data.is_serving) {
-                    btn.style.background = '#dcfce7';
-                    btn.style.color = '#166534';
-                    btn.style.borderColor = '#86efac';
-                    btn.innerHTML = '<span>🟢</span> Preview:3000';
-                    btn.title = 'mdBook is Running (Click to Stop)';
-                    showToast('🟢 mdBook serve running on http://localhost:3000');
-                } else {
-                    btn.style.background = '';
-                    btn.style.color = '';
-                    btn.style.borderColor = '';
-                    btn.innerHTML = '<span>📖</span> Preview';
-                    btn.title = 'Start mdBook Preview Server on Port 3000';
-                    showToast('🛑 mdBook serve stopped');
-                }
-            } catch(err) {
-                console.error("Failed to toggle mdserve:", err);
-                await fetchStatus();
             }
         }
 

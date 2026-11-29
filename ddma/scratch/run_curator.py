@@ -5323,11 +5323,12 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 req_diagram_text = req_body.get("diagram_text")
                 req_anchor_label = req_body.get("anchor_label")
                 req_anchor_hook = req_body.get("anchor_hook")
+                req_link_platform = req_body.get("link_platform")
                 req_prompt_override = req_body.get("prompt_override")
                 is_rerender = bool(req_body.get("rerender")) or (
                     not force_regen and any(
                         req_body.get(k) is not None and str(req_body.get(k)).strip() != ""
-                        for k in ("kind", "equation_ref", "diagram", "diagram_text", "anchor_label", "anchor_hook", "prompt_override")
+                        for k in ("kind", "equation_ref", "diagram", "diagram_text", "anchor_label", "anchor_hook", "link_platform", "prompt_override")
                     )
                 )
 
@@ -5376,6 +5377,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     _api_key = _settings.get('gemini_api_key') or os.environ.get('GEMINI_API_KEY')
                     _g_mod = genai if (HAS_GENAI and configure_gemini(_api_key)) else None
                     _design_dur = float(_pre_clip.get("audio_duration") or _pre_clip.get("duration") or 120.0)
+                    _links_map = _fresh.fetch_episode_dissemination_links(_h2_ep_num, hub_root=resolve_dd_hub_root())
                     _art, fresh_reports = _fresh.design_clip_artifact(
                         _transcript, _title, _design_dur, _catalog,
                         genai_mod=_g_mod, prior_equations=_prior,
@@ -5385,7 +5387,10 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         diagram=req_diagram, diagram_text=req_diagram_text,
                         anchor_label=req_anchor_label,
                         anchor_hook=req_anchor_hook,
-                        prompt_override=req_prompt_override)
+                        prompt_override=req_prompt_override,
+                        link_platform=req_link_platform,
+                        links_map=_links_map,
+                        ep_num=_h2_ep_num)
                     fresh_design = _art['design']
                     _tex_norm = (fresh_design or {}).get("equation_norm")
                     if _tex_norm:
@@ -5459,6 +5464,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     except Exception:
                         pass
                     _design_dur = float(storyboard.get("total_duration") or _pre_clip.get("audio_duration") or _pre_clip.get("duration") or 120.0)
+                    _links_map = _fresh.fetch_episode_dissemination_links(_h2_ep_num, hub_root=resolve_dd_hub_root())
                     storyboard, _changed = _fresh.apply_configurator_overrides_to_storyboard(
                         storyboard, _transcript, _title, _design_dur, _catalog,
                         prior_equations=_prior, clip_num=clip_num,
@@ -5468,7 +5474,9 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         anchor_hook=req_anchor_hook,
                         directive=_eff_rerender_directive,
                         prompt_override=req_prompt_override,
-                        ep_num=_h2_ep_num)
+                        ep_num=_h2_ep_num,
+                        link_platform=req_link_platform,
+                        links_map=_links_map)
                     if _changed:
                         _plan0 = load_plan(project_id) or []
                         _tc0 = next((c for c in _plan0 if str(c.get("num")) == str(clip_num)), None)
@@ -5587,7 +5595,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     _tex_design = storyboard.get("design") or {}
                     _board_arch = str(_tex_design.get("kind") or "anchor").upper()
-                    if _board_arch not in ("ANCHOR", "FORMULA", "DIAGRAM"):
+                    if _board_arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS"):
                         _board_arch = "ANCHOR"
                     _board_title = str(storyboard.get("clip_title") or t_clip.get("title") or "Deep Dive")
                     for _st in scenes:
