@@ -1799,7 +1799,7 @@
                 </div>
 
                 <!-- 1. Source Audio & Auto-Transcription Status -->
-                <div class="audio-card">
+                <div class="audio-card" id="source-audio-track-card">
                     <div class="studio-title" style="margin-bottom: 0.4rem;">
                         <span>🎙️ Source Audio (dd_hub/inputs)</span>
                         <span style="color: var(--accent-emerald);" id="audio-status-tag">No Audio</span>
@@ -1816,6 +1816,24 @@
                                 <button class="btn-cmd" style="padding: 0.15rem 0.4rem; font-size: 0.68rem;" onclick="setAudioSpeed(2.0)">2x</button>
                             </div>
                         </div>
+                    </div>
+
+                    <!-- Deliberate Whisper Transcription Trigger (Spec F: never automatic) -->
+                    <div style="display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.45rem;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
+                            <label for="whisper-model-select" style="font-size: 0.7rem; font-weight: 700; color: var(--text-dark-secondary); white-space: nowrap;">Whisper Model</label>
+                            <select id="whisper-model-select" style="flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 0.7rem; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--border-light); background: #ffffff; color: var(--text-dark-primary);">
+                                <option value="large-v3-turbo" selected>large-v3-turbo (Recommended)</option>
+                                <option value="small.en">small.en (Fast English)</option>
+                                <option value="small">small (Multilingual)</option>
+                                <option value="base.en">base.en (Fastest English)</option>
+                                <option value="base">base (Standard)</option>
+                                <option value="medium.en">medium.en (High Precision)</option>
+                            </select>
+                        </div>
+                        <button type="button" class="btn-cmd primary" id="btn-transcribe" style="width: 100%; justify-content: center; padding: 0.5rem; font-weight: 700;" onclick="triggerWhisperTranscribe()">
+                            <span>⚡</span> Transcribe Audio
+                        </button>
                     </div>
                     <div id="transcribe-status-text" style="font-family: var(--font-mono); font-size: 0.68rem; color: var(--text-dark-muted); text-align: center; min-height: 14px; margin-top: 0.25rem;"></div>
                 </div>
@@ -2990,7 +3008,7 @@ if __name__ == '__main__':
                     <div style="padding: 3rem 1rem; text-align: center; color: var(--text-dark-muted); font-style: italic;">
                         <div style="font-size: 2rem; margin-bottom: 0.5rem;">🎙️</div>
                         <p style="margin-bottom: 0.5rem; font-weight: 600; color: var(--text-dark-secondary);">No acoustic transcript available yet.</p>
-                        <p style="font-size: 0.82rem;">Upload the NotebookLM original audio in the Audio Track card and click <strong>⚡ Transcribe Audio</strong>.</p>
+                        <p style="font-size: 0.82rem;">Upload the NotebookLM original audio in the Source Audio (Audio Track) card and click <strong>⚡ Transcribe Audio</strong>.</p>
                     </div>
                 `;
                 return;
@@ -4447,8 +4465,11 @@ if __name__ == '__main__':
                 // Handle auto-transcription background status
                 const btnTrans = document.getElementById('btn-transcribe');
                 if (data.job_status === 'processing') {
-                    if (statusText) statusText.innerText = `⏳ ${data.job_progress || 'Auto-transcribing with faster-whisper large-v3-turbo...'}`;
-                    if (btnTrans) btnTrans.disabled = true;
+                    if (statusText) statusText.innerText = `⏳ ${data.job_progress || 'Transcribing with faster-whisper large-v3-turbo...'}`;
+                    if (btnTrans) {
+                        btnTrans.disabled = true;
+                        btnTrans.innerHTML = '<span>⏳</span> Transcribing...';
+                    }
                     if (!audioPollTimer) {
                         audioPollTimer = setTimeout(() => {
                             audioPollTimer = null;
@@ -4458,13 +4479,22 @@ if __name__ == '__main__':
                     }
                 } else if (data.job_status === 'done') {
                     if (statusText) statusText.innerText = '✅ Word transcript & stings ready!';
-                    if (btnTrans) btnTrans.disabled = false;
+                    if (btnTrans) {
+                        btnTrans.disabled = !data.has_audio;
+                        btnTrans.innerHTML = '<span>⚡</span> Transcribe Audio';
+                    }
                 } else if (data.job_status === 'error') {
                     if (statusText) statusText.innerText = `❌ Error: ${data.job_error || 'Failed'}`;
-                    if (btnTrans) btnTrans.disabled = false;
+                    if (btnTrans) {
+                        btnTrans.disabled = !data.has_audio;
+                        btnTrans.innerHTML = '<span>⚡</span> Transcribe Audio';
+                    }
                 } else {
                     if (statusText) statusText.innerText = data.has_transcript ? '✓ Word Transcript Ready (large-v3-turbo)' : '';
-                    if (btnTrans) btnTrans.disabled = false;
+                    if (btnTrans) {
+                        btnTrans.disabled = !data.has_audio;
+                        btnTrans.innerHTML = '<span>⚡</span> Transcribe Audio';
+                    }
                 }
             } catch (err) {
                 console.error("Failed to load audio status:", err);
@@ -4560,6 +4590,7 @@ if __name__ == '__main__':
             const model = document.getElementById('whisper-model-select').value;
             const btn = document.getElementById('btn-transcribe');
             btn.disabled = true;
+            btn.innerHTML = '<span>⏳</span> Transcribing...';
             document.getElementById('transcribe-status-text').innerText = `⏳ Initializing Whisper (${model})...`;
 
             try {
@@ -4574,14 +4605,16 @@ if __name__ == '__main__':
                 const data = await res.json();
                 if (data.success) {
                     showToast(`⚡ Whisper transcription started in background!`);
-                    loadAudioStatus(selectedEpisode.filename);
+                    await loadAudioStatus(selectedEpisode.filename);
                 } else {
                     showToast(`Transcription error: ${data.error}`);
                     btn.disabled = false;
+                    btn.innerHTML = '<span>⚡</span> Transcribe Audio';
                 }
             } catch (err) {
                 console.error("Transcribe request failed:", err);
                 btn.disabled = false;
+                btn.innerHTML = '<span>⚡</span> Transcribe Audio';
             }
         }
 
