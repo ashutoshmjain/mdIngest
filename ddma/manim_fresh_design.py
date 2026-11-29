@@ -868,6 +868,19 @@ def apply_configurator_overrides_to_storyboard(
             same_slot = False
 
     if same_kind and same_slot and same_dir and same_po and storyboard.get("stages"):
+        if req_kind == "formula" and not stored.get("equation_tex") and stored.get("equation_norm"):
+            eq_idx = stored_eq_ref
+            tex = resolve_catalog_tex(
+                catalog[eq_idx] if (eq_idx is not None and 0 <= int(eq_idx) < len(catalog)) else {"norm": stored["equation_norm"]},
+                idx=eq_idx, ep_num=ep_num)
+            if tex:
+                updated = dict(storyboard)
+                upd_design = dict(stored)
+                upd_design["equation_tex"] = tex
+                if eq_idx is not None and upd_design.get("equation_ref") is None:
+                    upd_design["equation_ref"] = int(eq_idx)
+                updated["design"] = upd_design
+                return updated, True
         return storyboard, False
 
     art, reports = design_clip_artifact(

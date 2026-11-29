@@ -145,6 +145,35 @@ def _h2_composite_master(ep):
     return None
 
 
+def _h2_verify_manim_video_landed(ep, clip_num):
+    """Verify a non-empty Manim video file exists at one of the four checked paths.
+
+    Returns the resolved Path when present and non-empty (> 0 bytes); raises
+    RuntimeError otherwise so a render job never reports 'done' when no video
+    was produced.
+    """
+    candidates = [
+        DDMA_DIR / "clips" / f"{ep}-{clip_num}-infographic.mp4",
+        DDMA_DIR / "clips" / f"{ep}-{clip_num}-manim.mp4",
+        DD_HUB_ROOT / "episodes" / str(ep) / f"{ep}-{clip_num}-infographic.mp4",
+        DD_HUB_ROOT / "episodes" / str(ep) / f"{ep}-{clip_num}-manim.mp4",
+    ]
+    existing = []
+    for p in candidates:
+        try:
+            if p.exists() and p.stat().st_size > 0:
+                existing.append(p)
+        except Exception:
+            pass
+    if not existing:
+        raise RuntimeError(
+            f"Manim render produced no video file for ep {ep} clip {clip_num} "
+            f"at any checked path ({', '.join(str(c) for c in candidates)})"
+        )
+    existing.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return existing[0]
+
+
 def _h2_run_design_group(group_id):
     """Background worker: one design call per clip, sequential queue.
 
@@ -242,6 +271,7 @@ def _h2_run_design_group(group_id):
                 raise RuntimeError("curator job ended without detail")
             if isinstance(final, dict) and final.get("success") is False:
                 raise RuntimeError(str(final.get("error", "curator refused"))[:500])
+            _h2_verify_manim_video_landed(grp["ep"], job["clip"])
             with H2_DESIGN_LOCK:
                 job["status"] = "done"
                 job["detail"] = final

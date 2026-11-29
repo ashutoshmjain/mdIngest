@@ -1209,7 +1209,17 @@ a { color: var(--accent-indigo); }
                 if (data.finished) {
                     lfActiveJobsByClip = {};
                     syncActiveClipButtonProgress();
-                    showToast(failed.length ? `Design finished with ${failed.length} exception(s) — see panel.` : 'Design finished — no exceptions.');
+                    if (failed.length) {
+                        const errSummary = failed.map(j => `Part ${j.clip}: ${j.error || 'failed'}`).join('; ');
+                        const statusEl = document.getElementById('lf-rerender-progress-status');
+                        if (statusEl) {
+                            statusEl.style.display = 'block';
+                            statusEl.textContent = `❌ Render failed — ${errSummary}`;
+                        }
+                        showToast(`Design failed (${failed.length}): ${errSummary}`);
+                    } else {
+                        showToast('Design finished — no exceptions.');
+                    }
                     try { await selectLfChapter(lfActiveClipNum, false); } catch (e) {}
                     return true;
                 }

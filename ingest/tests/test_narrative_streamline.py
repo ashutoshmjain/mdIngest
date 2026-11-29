@@ -367,5 +367,158 @@ async function fetch(url, opts = {{}}) {{
         self.assertEqual(res["v2"]["postsAfterConfirm"], res["v2"]["postsBeforeCancel"] + 1)
 
 
+class TestSpecFMdbookAndMempoolDedup(unittest.TestCase):
+    """Spec F (Parts B + C): mdbook status port probe + SUMMARY.md parse/sync deduplication & 251 template placement."""
+
+    def test_v3_mdserve_status_probes_port_and_logs_bind_failure(self):
+        import io
+        import socket
+        from contextlib import redirect_stdout
+        from unittest import mock
+        import server
+
+        # Pick an ephemeral localhost port
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            free_port = probe_sock.getsockname()[1]
+
+        # 1. Live process handle WITHOUT port listening -> is_mdserve_running MUST return False
+        fake_alive_proc = mock.MagicMock()
+        fake_alive_proc.poll.return_value = None  # process is alive
+        old_proc = server.mdserve_process
+        try:
+            server.mdserve_process = fake_alive_proc
+            self.assertFalse(
+                server.is_mdserve_running(port=free_port),
+                "is_mdserve_running must return False when process is alive but port is not listening",
+            )
+
+            # 2. When a TCP server is actually listening on the port -> is_mdserve_running returns True
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(("127.0.0.1", free_port))
+                listener.listen(1)
+                self.assertTrue(
+                    server.is_mdserve_running(port=free_port),
+                    "is_mdserve_running must return True when port is listening",
+                )
+
+            # 3. _ensure_mdserve_running logs failure (not DEVNULL silence) and reports state='failed' when mdbook fails to bind
+            def _failing_popen(cmd, cwd=None, stdout=None, stderr=None):
+                if stdout is not None:
+                    stdout.write('ERROR Summary parsing failed: Duplicate file in SUMMARY.md: "_mathematics-of-cognition.md"\n')
+                    stdout.flush()
+                m_proc = mock.MagicMock()
+                m_proc.poll.return_value = 101
+                m_proc.returncode = 101
+                return m_proc
+
+            buf = io.StringIO()
+            with mock.patch.object(server, "_summary_needs_heal", return_value=False), \
+                 mock.patch("subprocess.Popen", side_effect=_failing_popen), \
+                 redirect_stdout(buf):
+                ok, err = server._ensure_mdserve_running(port=free_port, wait_timeout=0.3)
+
+            self.assertFalse(ok)
+            self.assertIn("Duplicate file in SUMMARY.md", err)
+            self.assertEqual(server._suite_state["docs"]["state"], "failed")
+            self.assertIn("Failed to start Docs", buf.getvalue())
+            self.assertIn("Duplicate file in SUMMARY.md", buf.getvalue())
+        finally:
+            server.mdserve_process = old_proc
+
+    def test_v4_summary_parse_and_sync_deduplicate_and_place_251_in_template(self):
+        import tempfile
+        from unittest import mock
+        import server
+
+        duplicated_summary = """# Summary
+
+- [deepDive](./cover.md)
+
+- [mempool](mempool.md)
+    - [Mathematics of Cognition](_mathematics-of-cognition.md)
+    - [Bitcoin Core Architecture](_bitcoin-core-architecture.md)
+    - [A Quark is a Photon!](_quarks-as-photons-in-3d-space.md)
+    - [Mathematics of Cognition](_mathematics-of-cognition.md)
+    - [Intension and the Active Attention](_attention-as-ai-economic-engine.md)
+    - [Bitcoin Core Architecture](_bitcoin-core-architecture.md)
+    - [A Quark is a Photon!](_quarks-as-photons-in-3d-space.md)
+    - [Mathematics of Cognition](_mathematics-of-cognition.md)
+    - [Bitcoin Core Architecture](_bitcoin-core-architecture.md)
+
+- [template](template.md)
+    - [250 : What Exactly is Infinity?](250.md)
+    - [249 : What Exactly is Reality](249.md)
+    - [250 : What Exactly is Infinity?](250.md)
+
+- [chain](chain.md)
+    - [Block 2 (221 - 240)](block2.md)
+        - [240 : The Physics of Value](240.md)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            fake_src = td_path / "src"
+            fake_ingest = td_path / "ingest"
+            fake_src.mkdir(parents=True)
+            fake_ingest.mkdir(parents=True)
+            fake_summary = fake_src / "SUMMARY.md"
+            fake_summary.write_text(duplicated_summary, encoding="utf-8")
+
+            # Create draft files and mined 251.md in fake_src
+            (fake_src / "_mathematics-of-cognition.md").write_text("# Mathematics of Cognition\n", encoding="utf-8")
+            (fake_src / "_bitcoin-core-architecture.md").write_text("# Bitcoin Core Architecture\n", encoding="utf-8")
+            (fake_src / "_quarks-as-photons-in-3d-space.md").write_text("# A Quark is a Photon!\n", encoding="utf-8")
+            (fake_src / "251.md").write_text(
+                "# 251 : Intension and the Active Attention\n\n<!-- SIDEBAR_TITLE: Intension and the Active Attention -->\n\nBody\n",
+                encoding="utf-8",
+            )
+            (fake_src / "250.md").write_text("# 250 : What Exactly is Infinity?\n", encoding="utf-8")
+            (fake_src / "249.md").write_text("# 249 : What Exactly is Reality\n", encoding="utf-8")
+            (fake_src / "240.md").write_text("# 240 : The Physics of Value\n", encoding="utf-8")
+
+            fake_files = {p.name for p in fake_src.glob("*.md")}
+            with mock.patch.object(server, "SRC_DIR", fake_src), \
+                 mock.patch.object(server, "SUMMARY_FILE", fake_summary), \
+                 mock.patch.object(server, "INGEST_DIR", fake_ingest), \
+                 mock.patch.object(server, "build_fast_indices", return_value=(fake_files, set(), {})), \
+                 mock.patch.object(server, "regenerate_episodes_manifest", return_value=[]):
+
+                mempool, template, chain, next_num = server.parse_summary_structure()
+
+                # 1. C1: Mempool has each draft exactly once (first occurrence kept) and excludes 251's ghost draft
+                self.assertEqual(
+                    [m["filename"] for m in mempool],
+                    [
+                        "_mathematics-of-cognition.md",
+                        "_bitcoin-core-architecture.md",
+                        "_quarks-as-photons-in-3d-space.md",
+                    ],
+                )
+                # 2. C3: 251 is in Block Template as #251 ahead of #250 and #249 (each once)
+                self.assertEqual(
+                    [(t["number"], t["filename"], t["title"]) for t in template],
+                    [
+                        (251, "251.md", "251 : Intension and the Active Attention"),
+                        (250, "250.md", "250 : What Exactly is Infinity?"),
+                        (249, "249.md", "249 : What Exactly is Reality"),
+                    ],
+                )
+                self.assertEqual(next_num, 252)
+
+                # 3. C2: sync_summary_file rewrites SUMMARY.md WITHOUT duplicates and preserves idempotency on repeated syncs
+                server.sync_summary_file(mempool, template)
+                server.sync_summary_file(mempool, template)
+                written = fake_summary.read_text(encoding="utf-8")
+                self.assertEqual(written.count("(_mathematics-of-cognition.md)"), 1)
+                self.assertEqual(written.count("(_bitcoin-core-architecture.md)"), 1)
+                self.assertEqual(written.count("(_quarks-as-photons-in-3d-space.md)"), 1)
+                self.assertEqual(written.count("(_attention-as-ai-economic-engine.md)"), 0)
+                self.assertEqual(written.count("(251.md)"), 1)
+                self.assertEqual(written.count("(250.md)"), 1)
+                self.assertEqual(written.count("(249.md)"), 1)
+                self.assertEqual(written.count("(240.md)"), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

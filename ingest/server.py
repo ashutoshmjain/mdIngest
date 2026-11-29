@@ -55,24 +55,153 @@ _suite_state = {
 }
 
 
-def _ensure_mdserve_running():
-    """Starts mdbook serve (:3000) if not already serving. Never restarts an existing server."""
+def _summary_needs_heal() -> bool:
+    """Returns True if SUMMARY.md on disk has duplicate link filenames or a numbered episode in mempool."""
+    if not SUMMARY_FILE.exists():
+        return False
+    try:
+        raw = SUMMARY_FILE.read_text(encoding="utf-8")
+        seen_files = set()
+        sec = None
+        mem_titles = set()
+        tpl_titles = set()
+        for line in raw.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            sl = s.lower()
+            if sl.startswith("- [mempool"):
+                sec = "mempool"
+                continue
+            elif sl.startswith("- [template"):
+                sec = "template"
+                continue
+            elif sl.startswith("- [chain"):
+                sec = "chain"
+                continue
+            m = re.search(r'\[(.*?)\]\((.*?)\)', s)
+            if not m:
+                continue
+            t_txt, fn = m.group(1).strip(), m.group(2).strip()
+            if fn in ("github.md", "mempool.md", "template.md", "chain.md", "cover.md", "./cover.md", "block1.md", "block2.md", "genesis.md"):
+                continue
+            if fn in seen_files:
+                return True
+            seen_files.add(fn)
+            clean_t = re.sub(r'^\d+\s*:\s*', '', t_txt).strip().lower()
+            if sec == "mempool":
+                if re.match(r'^\d+\.md$', fn) or re.match(r'^\d+\s*:', t_txt):
+                    return True
+                if clean_t:
+                    mem_titles.add(clean_t)
+            elif sec in ("template", "chain") and clean_t:
+                tpl_titles.add(clean_t)
+        if mem_titles & tpl_titles:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _ensure_mdserve_running(port: int = 3000, wait_timeout: float = 4.0):
+    """Starts mdbook serve (:3000) if not already serving and verifies the port binds."""
     global mdserve_process
-    if is_mdserve_running():
+    if is_mdserve_running(port=port):
         _suite_state["docs"] = {"state": "running", "started_at": time.time(), "error": ""}
         return True, ""
+    if mdserve_process is not None and mdserve_process.poll() is None:
+        # Process alive from an earlier attempt that is not listening on port; terminate before starting fresh
+        try:
+            mdserve_process.terminate()
+            mdserve_process.wait(timeout=1)
+        except Exception:
+            try:
+                mdserve_process.kill()
+            except Exception:
+                pass
+        mdserve_process = None
     try:
+        if _summary_needs_heal():
+            mempool_h, template_h, _, _ = parse_summary_structure()
+            sync_summary_file(mempool_h, template_h)
+    except Exception as he:
+        print(f"[suite] Warning healing SUMMARY.md before mdbook serve: {he}", flush=True)
+    log_path = None
+    log_fh = None
+    try:
+        import tempfile as _tf
+        log_fh = _tf.NamedTemporaryFile(mode="w+", prefix="mdserve_", suffix=".log", delete=False, encoding="utf-8")
+        log_path = log_fh.name
         mdserve_process = subprocess.Popen(
-            ["mdbook", "serve", "--hostname", "0.0.0.0", "-p", "3000"],
+            ["mdbook", "serve", "--hostname", "0.0.0.0", "-p", str(port)],
             cwd=str(PROD_ROOT),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
         )
-        _suite_state["docs"] = {"state": "starting", "started_at": time.time(), "error": ""}
-        return True, ""
+        started = time.time()
+        _suite_state["docs"] = {"state": "starting", "started_at": started, "error": ""}
+        deadline = started + max(0.2, float(wait_timeout))
+        while time.time() < deadline:
+            if _port_open(port):
+                try:
+                    log_fh.close()
+                except Exception:
+                    pass
+                _suite_state["docs"] = {"state": "running", "started_at": started, "error": ""}
+                return True, ""
+            if mdserve_process.poll() is not None:
+                break
+            time.sleep(0.05)
+        if _port_open(port):
+            try:
+                log_fh.close()
+            except Exception:
+                pass
+            _suite_state["docs"] = {"state": "running", "started_at": started, "error": ""}
+            return True, ""
+        rc = mdserve_process.poll()
+        if rc is None:
+            try:
+                mdserve_process.terminate()
+                mdserve_process.wait(timeout=1)
+            except Exception:
+                try:
+                    mdserve_process.kill()
+                except Exception:
+                    pass
+            mdserve_process = None
+        try:
+            log_fh.flush()
+            log_fh.seek(0)
+            captured = log_fh.read().strip()
+            log_fh.close()
+        except Exception:
+            captured = ""
+        if log_path:
+            try:
+                os.unlink(log_path)
+            except Exception:
+                pass
+        if rc is not None:
+            err_msg = f"mdbook serve exited with code {rc}" + (f": {captured}" if captured else "")
+        else:
+            err_msg = f"mdbook serve did not bind 127.0.0.1:{port} within {wait_timeout:.1f}s" + (f": {captured}" if captured else "")
+        _suite_state["docs"] = {"state": "failed", "started_at": time.time(), "error": err_msg}
+        print(f"[suite] Failed to start Docs (mdbook :{port}): {err_msg}", flush=True)
+        return False, err_msg
     except Exception as e:
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
+        if log_path:
+            try:
+                os.unlink(log_path)
+            except Exception:
+                pass
         _suite_state["docs"] = {"state": "failed", "started_at": time.time(), "error": str(e)}
-        print(f"[suite] Failed to start Docs (mdbook :3000): {e}", flush=True)
+        print(f"[suite] Failed to start Docs (mdbook :{port}): {e}", flush=True)
         return False, str(e)
 
 
@@ -200,17 +329,12 @@ def is_beats_studio_running() -> bool:
     except Exception:
         return False
 
-def is_mdserve_running() -> bool:
-    """Checks if mdbook serve is running either via sub-process or port 3000."""
-    global mdserve_process
-    if mdserve_process and mdserve_process.poll() is None:
-        return True
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(0.04)
-            return s.connect_ex(('127.0.0.1', 3000)) == 0
-    except Exception:
-        return False
+def is_mdserve_running(port: int = 3000) -> bool:
+    """Checks if mdbook serve is actually listening on 127.0.0.1:port (default 3000).
+
+    A live mdserve_process handle alone is never sufficient; the TCP port must answer.
+    """
+    return _port_open(port)
 
 def kill_mdserve():
     """Terminates mdbook serve process cleanly."""
@@ -3227,9 +3351,32 @@ def build_fast_indices():
     return existing_src_files, existing_covers, vid_counts
 
 
+def _clean_summary_title(title_text: str) -> str:
+    return re.sub(r'^\d+\s*:\s*', '', str(title_text or '')).strip()
+
+
+def _extract_title_from_md_file(md_path: Path, ep_num: int | None = None) -> str:
+    try:
+        txt = md_path.read_text(encoding="utf-8")
+        m_sb = re.search(r'<!--\s*SIDEBAR_TITLE:\s*(.*?)\s*-->', txt, re.IGNORECASE)
+        if m_sb and m_sb.group(1).strip():
+            clean_t = _clean_summary_title(m_sb.group(1))
+            return f"{ep_num} : {clean_t}" if ep_num is not None else clean_t
+        m_h1 = re.search(r'^#\s+(.*)$', txt, re.MULTILINE)
+        if m_h1 and m_h1.group(1).strip():
+            clean_t = _clean_summary_title(m_h1.group(1))
+            return f"{ep_num} : {clean_t}" if ep_num is not None else clean_t
+    except Exception:
+        pass
+    return f"{ep_num} : Episode {ep_num}" if ep_num is not None else md_path.stem
+
+
 def parse_summary_structure():
     """
     Parses SUMMARY.md and discovers Mempool drafts, Template episodes, and Master Chain blocks.
+    Deduplicates each section by filename/slug (keeping the first occurrence), ensures numbered
+    episodes belong to Template (never Mempool), discovers any mined numbered src/<num>.md not
+    yet listed in Template, and drops stale Mempool ghost entries that duplicate a mined episode.
     Uses bulk-indexed in-memory lookups for sub-10ms response time.
     """
     if not SUMMARY_FILE.exists():
@@ -3240,9 +3387,9 @@ def parse_summary_structure():
     with open(SUMMARY_FILE, "r", encoding="utf-8") as f:
         lines = f.readlines()
 
-    mempool_items = []
-    template_items = []
-    chain_items = []
+    raw_mempool = []
+    raw_template = []
+    raw_chain = []
     current_section = None
 
     for line in lines:
@@ -3269,7 +3416,7 @@ def parse_summary_structure():
             title_text = link_match.group(1).strip()
             filename = link_match.group(2).strip()
 
-            if filename in ["github.md", "mempool.md", "template.md", "chain.md", "cover.md", "block1.md", "block2.md", "genesis.md"]:
+            if filename in ["github.md", "mempool.md", "template.md", "chain.md", "cover.md", "./cover.md", "block1.md", "block2.md", "genesis.md"]:
                 continue
 
             clean_slug = filename.replace(".md", "").lstrip("_")
@@ -3298,11 +3445,97 @@ def parse_summary_structure():
                 item["number"] = None
 
             if current_section == "mempool":
-                mempool_items.append(item)
+                if item["number"] is not None or re.match(r'^\d+\.md$', filename):
+                    ep_n = item["number"] if item["number"] is not None else int(filename.replace(".md", ""))
+                    item["number"] = ep_n
+                    item["filename"] = f"{ep_n}.md"
+                    item["slug"] = str(ep_n)
+                    item["path"] = f"src/{ep_n}.md"
+                    clean_t = _clean_summary_title(title_text)
+                    item["title"] = f"{ep_n} : {clean_t}" if clean_t else f"{ep_n} : Episode {ep_n}"
+                    raw_template.append(item)
+                else:
+                    raw_mempool.append(item)
             elif current_section == "template":
-                template_items.append(item)
+                raw_template.append(item)
             elif current_section == "chain":
-                chain_items.append(item)
+                raw_chain.append(item)
+
+    # 1. Deduplicate chain_items (first occurrence wins)
+    chain_items = []
+    seen_chain = set()
+    for it in raw_chain:
+        key = (it["filename"], it["slug"])
+        if it["filename"] in seen_chain or it["slug"] in seen_chain:
+            continue
+        seen_chain.add(it["filename"])
+        seen_chain.add(it["slug"])
+        chain_items.append(it)
+
+    # 2. Deduplicate template_items (first occurrence wins)
+    template_items = []
+    seen_template = set()
+    for it in raw_template:
+        if it["filename"] in seen_template or it["slug"] in seen_template or it["filename"] in seen_chain:
+            continue
+        seen_template.add(it["filename"])
+        seen_template.add(it["slug"])
+        template_items.append(it)
+
+    # 3. Ensure any mined numbered src/<num>.md file on disk (> max chain episode) is present in template_items
+    max_chain_num = max((it["number"] for it in chain_items if it.get("number") is not None), default=240)
+    discovered_template = []
+    for src_fn in sorted(existing_src_files):
+        m_num = re.match(r'^(\d+)\.md$', src_fn)
+        if not m_num:
+            continue
+        ep_n = int(m_num.group(1))
+        if ep_n <= max_chain_num or src_fn in seen_template or src_fn in seen_chain:
+            continue
+        md_p = SRC_DIR / src_fn
+        t_str = _extract_title_from_md_file(md_p, ep_num=ep_n)
+        c_slug = str(ep_n)
+        v_cnt = vid_counts.get(c_slug, 0)
+        discovered_template.append({
+            "title": t_str,
+            "filename": src_fn,
+            "slug": c_slug,
+            "has_image": c_slug in existing_covers,
+            "vid_count": v_cnt,
+            "is_locked": v_cnt > 0,
+            "exists": True,
+            "path": f"src/{src_fn}",
+            "number": ep_n,
+        })
+        seen_template.add(src_fn)
+        seen_template.add(c_slug)
+    if discovered_template:
+        discovered_template.sort(key=lambda x: int(x.get("number") or 0), reverse=True)
+        template_items = discovered_template + template_items
+
+    # 4. Collect mined titles/filenames so stale ghost drafts of already-mined episodes are excluded from mempool
+    mined_clean_titles = set()
+    for it in template_items + chain_items:
+        ct = _clean_summary_title(it.get("title", "")).lower()
+        if ct:
+            mined_clean_titles.add(ct)
+
+    # 5. Deduplicate mempool_items (first occurrence wins) and drop ghosts already mined into template/chain
+    mempool_items = []
+    seen_mempool = set()
+    for it in raw_mempool:
+        fn = it["filename"]
+        sl = it["slug"]
+        ct = _clean_summary_title(it.get("title", "")).lower()
+        if fn in seen_mempool or sl in seen_mempool:
+            continue
+        if fn in seen_template or sl in seen_template or fn in seen_chain or sl in seen_chain:
+            continue
+        if ct and ct in mined_clean_titles:
+            continue
+        seen_mempool.add(fn)
+        seen_mempool.add(sl)
+        mempool_items.append(it)
 
     # Calculate next episode number
     template_numbers = [item["number"] for item in template_items if item.get("number")]
@@ -3316,6 +3549,7 @@ def sync_summary_file(mempool_items, template_items):
     """
     Safely writes SUMMARY.md with updated Mempool and Template sections,
     preserving header links, Chain, and Genesis pillars intact.
+    Deduplicates both sections and replaces old child lines cleanly so duplicates never accumulate.
     Automatically creates a timestamped pre-write backup.
     """
     if not SUMMARY_FILE.exists():
@@ -3344,6 +3578,64 @@ def sync_summary_file(mempool_items, template_items):
     except Exception as be:
         print(f"[WARN] Failed to write pre-write backup: {be}")
 
+    # Normalize & deduplicate template_items and mempool_items before writing
+    promoted_from_mempool = []
+    remaining_mempool = []
+    for item in (mempool_items or []):
+        fn = str(item.get("filename", "")).strip()
+        t_txt = str(item.get("title", "")).strip()
+        num_val = item.get("number")
+        if num_val is None:
+            m_n = re.match(r'^(\d+)\.md$', fn) or re.match(r'^(\d+)\s*:', t_txt)
+            if m_n:
+                num_val = int(m_n.group(1))
+        if num_val is not None or re.match(r'^\d+\.md$', fn):
+            ep_n = int(num_val) if num_val is not None else int(fn.replace(".md", ""))
+            clean_t = _clean_summary_title(t_txt)
+            promoted_from_mempool.append({
+                **item,
+                "number": ep_n,
+                "filename": f"{ep_n}.md",
+                "slug": str(ep_n),
+                "title": f"{ep_n} : {clean_t}" if clean_t else f"{ep_n} : Episode {ep_n}",
+            })
+        else:
+            remaining_mempool.append(item)
+
+    dedup_template = []
+    seen_tpl_keys = set()
+    tpl_clean_titles = set()
+    for item in promoted_from_mempool + list(template_items or []):
+        fn = str(item.get("filename", "")).strip()
+        sl = str(item.get("slug") or fn.replace(".md", "").lstrip("_")).strip()
+        if not fn or fn in seen_tpl_keys or sl in seen_tpl_keys:
+            continue
+        seen_tpl_keys.add(fn)
+        seen_tpl_keys.add(sl)
+        dedup_template.append(item)
+        ct = _clean_summary_title(item.get("title", "")).lower()
+        if ct:
+            tpl_clean_titles.add(ct)
+
+    dedup_mempool = []
+    seen_mem_keys = set()
+    for item in remaining_mempool:
+        fn = str(item.get("filename", "")).strip()
+        sl = str(item.get("slug") or fn.replace(".md", "").lstrip("_")).strip()
+        ct = _clean_summary_title(item.get("title", "")).lower()
+        if not fn or fn in seen_mem_keys or sl in seen_mem_keys:
+            continue
+        if fn in seen_tpl_keys or sl in seen_tpl_keys:
+            continue
+        if ct and ct in tpl_clean_titles:
+            continue
+        seen_mem_keys.add(fn)
+        seen_mem_keys.add(sl)
+        dedup_mempool.append(item)
+
+    mempool_items = dedup_mempool
+    template_items = dedup_template
+
     lines = content.splitlines()
     header_lines = []
     middle_lines = []
@@ -3368,9 +3660,9 @@ def sync_summary_file(mempool_items, template_items):
         else:
             middle_lines.append(line)
 
-    # Build new Summary: regenerate the two known sections, carry every
-    # other line through verbatim in its original position (so a future
-    # section is never silently deleted).
+    # Build new Summary: regenerate the two known sections, carry any unknown
+    # top-level section through verbatim in its original position (while
+    # skipping the old child lines of mempool and template).
     def _emit_mempool():
         new_lines.append("- [mempool](mempool.md)")
         if not mempool_items:
@@ -3391,18 +3683,28 @@ def sync_summary_file(mempool_items, template_items):
     for h in header_lines:
         new_lines.append(h)
 
-    # 2-3. Middle: known sections regenerated, unknown lines verbatim.
+    # 2-3. Middle: known sections regenerated (old child lines skipped), unknown sections verbatim.
     seen_mempool = False
     seen_template = False
+    current_sec = None
     for line in middle_lines:
         l = line.strip().lower()
         if l.startswith("- [mempool"):
-            _emit_mempool()
-            seen_mempool = True
+            current_sec = "mempool"
+            if not seen_mempool:
+                _emit_mempool()
+                seen_mempool = True
         elif l.startswith("- [template"):
-            _emit_template()
-            seen_template = True
+            current_sec = "template"
+            if not seen_template:
+                _emit_template()
+                seen_template = True
+        elif (not line.startswith(" ") and not line.startswith("\t")) and (l.startswith("- [") or l.startswith("#")):
+            current_sec = "other"
+            new_lines.append(line)
         else:
+            if current_sec in ("mempool", "template"):
+                continue
             new_lines.append(line)
     # Preserve the old always-emit behavior for degenerate inputs missing
     # a known section header.
@@ -3645,11 +3947,28 @@ def _ingest_research_payload_to_episode(slug_or_id: str, raw_text: str, is_pytho
         print(f"[DD_HUB] Warning saving payload.py to dd_hub/inputs/{clean_slug}: {he}")
 
     mempool, template, _, _ = parse_summary_structure()
+    matched_tpl = next(
+        (
+            t for t in template
+            if t["filename"] == f"{clean_slug}.md"
+            or (clean_title and _clean_summary_title(t.get("title", "")).lower() == _clean_summary_title(clean_title).lower())
+        ),
+        None,
+    )
+    if matched_tpl is not None and not clean_slug.isdigit():
+        stale_draft = SRC_DIR / f"_{clean_slug}.md"
+        mempool = [m for m in mempool if m.get("filename") != f"_{clean_slug}.md" and m.get("slug") != clean_slug]
+        clean_slug = str(matched_tpl.get("number") or str(matched_tpl["filename"]).replace(".md", ""))
+        if stale_draft.exists() and stale_draft != (SRC_DIR / f"{clean_slug}.md"):
+            try:
+                stale_draft.unlink()
+            except Exception:
+                pass
     is_numbered = clean_slug.isdigit() or any(t["filename"] == f"{clean_slug}.md" for t in template)
 
     if is_numbered:
         filename = f"{clean_slug}.md"
-        formatted_title = f"{clean_slug} : {clean_title}"
+        formatted_title = f"{clean_slug} : {_clean_summary_title(clean_title)}"
     else:
         filename = f"_{clean_slug}.md"
         formatted_title = clean_title

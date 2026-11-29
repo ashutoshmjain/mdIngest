@@ -1874,15 +1874,32 @@ def _h2_manim_async_run(job_id, url, body):
     """Background thread for an accepted async design: replay the sync
     request against this same server (threaded server: no deadlock) and
     record the outcome on the job. Never raises out of the thread."""
+    import urllib.error as _urlerr
     import urllib.request as _urlreq
     try:
         req = _urlreq.Request(url, data=body,
                               headers={"Content-Type": "application/json"},
                               method="POST")
-        with _urlreq.urlopen(req, timeout=1800) as r:
-            detail = json.loads(r.read().decode("utf-8"))
+        try:
+            with _urlreq.urlopen(req, timeout=1800) as r:
+                detail = json.loads(r.read().decode("utf-8"))
+        except _urlerr.HTTPError as he:
+            err_msg = str(he)
+            try:
+                raw_err = he.read().decode("utf-8", "replace")
+                parsed_err = json.loads(raw_err)
+                if isinstance(parsed_err, dict) and parsed_err.get("error"):
+                    err_msg = str(parsed_err.get("error"))
+                elif raw_err.strip():
+                    err_msg = raw_err.strip()
+            except Exception:
+                pass
+            raise RuntimeError(err_msg[:500])
         if isinstance(detail, dict) and detail.get("success") is False:
             raise RuntimeError(str(detail.get("error", "curator refused"))[:500])
+        art_path = (detail or {}).get("artifact") if isinstance(detail, dict) else None
+        if not art_path or not os.path.exists(art_path) or os.path.getsize(art_path) <= 0:
+            raise RuntimeError(f"Manim render completed without producing a non-empty video file ({art_path or 'no artifact path'})")
         _h2_manim_job_set(job_id, state="done", progress=100,
                             stage="done", detail=detail, error=None)
     except Exception as e:
@@ -5581,22 +5598,43 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             continue
                         _tex = _tex_design.get("equation_tex")
                         if not _tex:
+                            _eq_ref_fallback = _tex_design.get("equation_ref")
+                            _eq_norm_fallback = _tex_design.get("equation_norm")
+                            _cat_fallback = []
+                            try:
+                                _cat_fallback = _fresh_tex.fetch_episode_equations(ep_num)
+                            except Exception:
+                                _cat_fallback = []
+                            if _eq_ref_fallback is None and _eq_norm_fallback:
+                                for _ci, _ce in enumerate(_cat_fallback):
+                                    if _ce.get("norm") == _eq_norm_fallback:
+                                        _eq_ref_fallback = _ci
+                                        break
+                            _cat_entry_fb = (
+                                _cat_fallback[int(_eq_ref_fallback)]
+                                if (_eq_ref_fallback is not None and 0 <= int(_eq_ref_fallback) < len(_cat_fallback))
+                                else {"norm": _eq_norm_fallback or ""}
+                            )
+                            _tex = _fresh_tex.resolve_catalog_tex(_cat_entry_fb, idx=_eq_ref_fallback, ep_num=ep_num)
+                            if _tex:
+                                _tex_design["equation_tex"] = _tex
+                        if not _tex:
                             raise RuntimeError("REFUSAL: clip %s formula stage has no equation_tex; will not render as math" % (clip_num,))
                         _st["_render_svg_rows"] = _fresh_tex.render_tex_rows_svg(_tex, tex_tmp, "clip%s" % (clip_num,))
+                    _h2_prog(project_id, clip_num, 22, "tex")
+                    _n_sc = len(scenes)
+                    def _on_scene(_i, _n, _pid=project_id, _cn=clip_num, _t=_n_sc):
+                        _h2_prog(_pid, _cn, 25 + int(50 * _i / max(1, _t)), "render scene %d/%d" % (_i, _t))
+                    _h2_prog(project_id, clip_num, 25, "render scene 1/%d" % _n_sc)
+                    _t_render = time.time()
+                    _manim_engine.render_manim_infographic_mp4(scenes, clip_mp3, infographic_mp4, duration=body_dur, on_scene=_on_scene)
                 finally:
+                    for _st in scenes:
+                        _st.pop("_render_archetype", None)
+                        _st.pop("_render_title", None)
+                        _st.pop("_render_ep", None)
+                        _st.pop("_render_svg_rows", None)
                     shutil.rmtree(tex_tmp, ignore_errors=True)
-                _h2_prog(project_id, clip_num, 22, "tex")
-                _n_sc = len(scenes)
-                def _on_scene(_i, _n, _pid=project_id, _cn=clip_num, _t=_n_sc):
-                    _h2_prog(_pid, _cn, 25 + int(50 * _i / max(1, _t)), "render scene %d/%d" % (_i, _t))
-                _h2_prog(project_id, clip_num, 25, "render scene 1/%d" % _n_sc)
-                _t_render = time.time()
-                _manim_engine.render_manim_infographic_mp4(scenes, clip_mp3, infographic_mp4, duration=body_dur, on_scene=_on_scene)
-                for _st in scenes:
-                    _st.pop("_render_archetype", None)
-                    _st.pop("_render_title", None)
-                    _st.pop("_render_ep", None)
-                    _st.pop("_render_svg_rows", None)
                 print("[manim-job] %s clip %s: render phase %.1fs" % (project_id, clip_num, time.time() - _t_render), flush=True)
 
                 if not os.path.exists(infographic_mp4) or os.path.getsize(infographic_mp4) <= 0:
