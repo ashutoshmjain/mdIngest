@@ -1248,6 +1248,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                          "hook": visual.get("hook")}
               if kind_out == "anchor" else None,
               "diagram": visual.get("diagram") if kind_out == "diagram" else None,
+              "stage_text": False,
               "reports": reports,
               "reason": str((choice or {}).get("reason") or "")[:300]}
     if kind_out == "links":
@@ -2093,19 +2094,8 @@ def _render_stage_body(stage, cls_name, duration):
             + f'    self.play(_dest_lbl.animate.scale(1 / 1.04), run_time={t_hold:.2f})\n'
         )
         return head_links
-    raw_sent = str((visual.get("diagram_text") if kind == "diagram" and visual.get("diagram_text") else (stage or {}).get("text")) or " ").strip() or " "
-    sent_txt = _wrap_lines(raw_sent, 44 if kind == "diagram" else 36)
-    sent_max_h = "1.1" if kind == "diagram" else "1.5"
-    sent_y = "3.20" if kind == "diagram" else "3.05"
     head = (f"class {cls_name}(Scene):\n    def construct(self):\n"
-            + _chrome_bottom(chrome_title, archetype=arch, ep=ep)
-            + f'    _sent = Text({_lit(sent_txt)}, font="DejaVu Sans", '
-            f'font_size=16, color="#FFFFFF")\n'
-            f'    _ssw = _sent.width\n'
-            f'    _ssh = _sent.height\n'
-            f'    _sent.scale(min(1.0, 6.2 / _ssw if _ssw > 0 else 1.0, '
-            f'{sent_max_h} / _ssh if _ssh > 0 else 1.0))\n'
-            f'    _sent.move_to([0, {sent_y}, 0])\n')
+            + _chrome_bottom(chrome_title, archetype=arch, ep=ep))
     if kind == "formula":
         svg_rows = (stage or {}).get("_render_svg_rows") or []
         if svg_rows:
@@ -2125,7 +2115,7 @@ def _render_stage_body(stage, cls_name, duration):
                     '    _eq_rows.scale(min(1.6, 5.8 / _eq_rows.width))\n'
                     '    _eq_rows.scale(min(1.0, 4.2 / _eq_rows.height))\n'
                     '    _eq_rows.move_to([0, 0.5, 0])\n'
-                    f'    self.play(FadeIn(_eq_rows), FadeIn(_sent), run_time={t_enter})\n'
+                    f'    self.play(FadeIn(_eq_rows), run_time={t_enter})\n'
                     '    self.play(_eq_rows.animate.shift(UP * 0.25).scale('
                     '1.02), '
                     f'run_time={t_build})\n'
@@ -2141,7 +2131,7 @@ def _render_stage_body(stage, cls_name, duration):
                 f'    eq = Text({_lit(shown)}, font="DejaVu Sans", '
                 f'font_size=20, color="#FFFFFF")\n'
                 f'    eq.scale_to_fit_width(6.4).move_to([0, 0.5, 0])\n'
-                f'    self.play(FadeIn(eq), FadeIn(_sent), run_time={t_enter})\n'
+                f'    self.play(FadeIn(eq), run_time={t_enter})\n'
                 f'    self.play(eq.animate.shift(UP * 0.25).scale(1.02), '
                 f'run_time={t_build})\n'
                 f'    self.play(eq.animate.shift(DOWN * 0.25).scale(1 / 1.02), '
@@ -2160,7 +2150,7 @@ def _render_stage_body(stage, cls_name, duration):
                     f'    sqs = [{squares}]\n'
                     f'    tunnel = VGroup(*sqs).move_to([0, 0.0, 0])\n'
                     f'    dot = Dot(color="#FFFFFF").move_to([-3, 0.0, 0])\n'
-                    f'    self.play(FadeIn(tunnel), FadeIn(_sent), run_time={t_enter})\n'
+                    f'    self.play(FadeIn(tunnel), run_time={t_enter})\n'
                     f'    self.play(*[FadeIn(sqs[i]) for i in range({n})], '
                     f'run_time={t_build})\n'
                     f'    self.play(dot.animate.move_to([3, 0.0, 0]), '
@@ -2174,7 +2164,7 @@ def _render_stage_body(stage, cls_name, duration):
                     f'color="#FFFFFF", stroke_width=4) for x in '
                     f'[-2.4, -1.2, 0.0, 1.2, 2.4][: {n}]])\n'
                     f'    dot = Dot(color="#FFFFFF").move_to([-3.2, 0.0, 0])\n'
-                    f'    self.play(FadeIn(line), FadeIn(_sent), run_time={t_enter})\n'
+                    f'    self.play(FadeIn(line), run_time={t_enter})\n'
                     f'    self.play(FadeIn(ticks), run_time={t_build})\n'
                     f'    self.play(dot.animate.move_to([3.2, 0.0, 0]), '
                     f'run_time={t_hold})\n')
@@ -2186,7 +2176,7 @@ def _render_stage_body(stage, cls_name, duration):
                 f'    rings = [{rings}]\n'
                 f'    gz = VGroup(*rings).move_to([0, 0.0, 0])\n'
                 f'    core = Dot(color="#FFFFFF").scale(1.4).move_to([0, 0.0, 0])\n'
-                f'    self.play(FadeIn(gz), FadeIn(_sent), run_time={t_enter})\n'
+                f'    self.play(FadeIn(gz), run_time={t_enter})\n'
                 f'    self.play(*[FadeIn(rings[i]) for i in range({n})], '
                 f'FadeIn(core), run_time={t_build})\n'
                 f'    self.play(core.animate.scale(1.6), run_time={t_hold / 2:.2f})\n'
@@ -2203,7 +2193,7 @@ def _render_stage_body(stage, cls_name, duration):
                 f'    hook = Text({_lit(hook_txt)}, font="DejaVu Sans", '
                 f'font_size=14, color="#FFFFFF").move_to([0, -1.5, 0])\n'
                 f'    hook.scale_to_fit_width(6.2)\n'
-                f'    self.play(FadeIn(lab), FadeIn(_sent), run_time={t_enter})\n'
+                f'    self.play(FadeIn(lab), run_time={t_enter})\n'
                 f'    self.play(GrowArrow(arr), FadeIn(hook), '
                 f'run_time={t_build})\n'
                 f'    self.play(lab.animate.shift(UP * 0.15), '
@@ -2213,7 +2203,7 @@ def _render_stage_body(stage, cls_name, duration):
             f'    big = Text({_lit(big)}, font="DejaVu Sans", weight=BOLD, '
             f'font_size=42, color="#FFFFFF").move_to([0, 0.5, 0])\n'
             f'    big.scale_to_fit_width(6.4)\n'
-            f'    self.play(FadeIn(big), FadeIn(_sent), run_time={t_enter})\n'
+            f'    self.play(FadeIn(big), run_time={t_enter})\n'
             f'    self.play(big.animate.shift(UP * 0.2), run_time={t_build})\n'
             f'    self.play(big.animate.shift(DOWN * 0.2), '
             f'run_time={t_hold})\n')

@@ -1015,6 +1015,7 @@ a { color: var(--accent-indigo); }
                 if (mState === 'merged') {
                     const segDurTxt = (segDurVal != null) ? ('segment ' + segDurVal.toFixed(2) + 's') : 'segment ready';
                     statusLine = 'Manim ready — merged (' + segDurTxt + (stageNote ? ' · ' + stageNote : '') + ') — ' + escapeHtml(ep + '-' + cNum + '-segment.mp4');
+                    mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;" title="Rebuild this clip&#39;s 1920x1080 composite segment from its Manim + Mosaic run">↻ Re-merge</button>';
                 } else if (mState === 'waiting_for_mosaic') {
                     statusLine = 'Manim ready — waiting for Mosaic run' + (stageNote ? ' (' + stageNote + ')' : '') + ' — ' + escapeHtml(ep + '-' + cNum + '-manim.mp4');
                 } else if (mState === 'merging') {

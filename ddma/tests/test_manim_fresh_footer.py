@@ -69,6 +69,8 @@ class TestV2Footer(unittest.TestCase):
         self.assertIn('"ANCHOR"', code2)
 
     def test_sentence_on_pane_all_kinds(self):
+        # Spec H2 XXIX (Issue 163): No spoken stage sentences (_sent) are
+        # rendered inside the 740x740 Manim infographic pane.
         cases = [
             ("anchor", {"type": "anchor", "label": "L", "hook": "h"}),
             ("formula", {"type": "formula", "full": "a b",
@@ -81,15 +83,15 @@ class TestV2Footer(unittest.TestCase):
                       visual=vis, _render_archetype=kind)
             code = F.render_stage_manim_code(s, "ProbeS", 10.0)
             compile(code, "probe", "exec")
-            self.assertIn("_sent", code)
-            self.assertIn("A visible sentence for", code)
-            self.assertIn("FadeIn(_sent)", code)
+            self.assertNotIn("_sent", code)
+            self.assertNotIn("A visible sentence for", code)
+            self.assertNotIn("FadeIn(_sent)", code)
 
     def test_sentence_fit_bounded(self):
         s = stage("title", text="Clip T " * 60)
         code = F.render_stage_manim_code(s, "ProbeL", 10.0)
-        self.assertIn("6.2 / _ssw", code)
-        self.assertIn("1.5 / _ssh", code)
+        compile(code, "probe", "exec")
+        self.assertNotIn("_sent", code)
 
     def test_font_sizes_unchanged(self):
         s = stage("anchor", visual={"type": "anchor", "label": "L",

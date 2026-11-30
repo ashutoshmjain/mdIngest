@@ -5594,6 +5594,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 tex_tmp = _tf.mkdtemp(prefix="texrows_%s_%s_" % (ep_num, clip_num))
                 try:
                     _tex_design = storyboard.get("design") or {}
+                    _tex_design["stage_text"] = False
+                    storyboard["design"] = _tex_design
                     _board_arch = str(_tex_design.get("kind") or "anchor").upper()
                     if _board_arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS"):
                         _board_arch = "ANCHOR"

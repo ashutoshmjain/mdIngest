@@ -66,8 +66,8 @@ HOST_NAME_LEFT_X = 590    # SATOSHA center: above left-panel center
 HOST_NAME_RIGHT_X = 1330  # SATOSHI center: above right-panel center
 HOST_BG = (0, 0, 0)       # pure black, same as the rest of the screen
 PANEL_SIZE = 740          # left Manim 740x740 + right Mosaic 740x740
-ART_POS = (220, 230)      # left pane overlay origin in the 1920x1080 frame
-MOS_POS = (960, 230)      # right pane overlay origin
+ART_POS = (220, 130)      # left pane overlay origin in the 1920x1080 frame (10px below host strip, Spec H2 XXIX)
+MOS_POS = (960, 130)      # right pane overlay origin (10px below host strip, Spec H2 XXIX)
 MOSAIC_SRC_SIZE = 1080    # run artifact body render, scaled exact, NEVER cropped
 CHROME_FRAMERATE = 30
 SEGMENT_CODEC = ("libx264", "veryfast", 20)  # codec, preset, crf (trial)
@@ -89,21 +89,18 @@ CONCAT_JOINT_NOTE = "1-tick DTS overlaps at concat joints (trial-known cosmetic)
 
 
 def composite_frame_spec():
-    """Fixed 1920x1080 layout descriptor (spec H2 section 1)."""
+    """Fixed 1920x1080 layout descriptor (spec H2 section 1 / XXIX Issue 163)."""
     return {
         "frame": (FRAME_W, FRAME_H),
         "chrome": {"size": (CHROME_W, CHROME_H), "framerate": CHROME_FRAMERATE},
         "host_strip": {"size": (HOST_STRIP_W, HOST_STRIP_H),
+                       "origin": (0, 0),
                        "loop_s": HOST_STRIP_LOOP_S,
                        "names": ("SATOSHA", "SATOSHI"),
                        "name_centers_x": (HOST_NAME_LEFT_X, HOST_NAME_RIGHT_X),
                        "vertical": "mic-base level", "mics": 1,
                        "background": "pure black, no visible band"},
-        "captions_band": {"style": "karaoke yellow current word",
-                          "gap": "perceivable gap below strip",
-                          "font_size": CAPTION_FONT_SIZE,
-                          "line_tops_px": (CAPTION_Y_FIRST, CAPTION_Y_SECOND,
-                                           CAPTION_Y_SINGLE)},
+        "captions_band": None,
         "middle_band": {"left": f"Manim {PANEL_SIZE}x{PANEL_SIZE}",
                         "right": f"Mosaic {PANEL_SIZE}x{PANEL_SIZE}",
                         "origins": {"art": ART_POS, "mosaic": MOS_POS}},
@@ -384,8 +381,10 @@ CHROME_LABEL_COLOR = "0x888888"
 CHROME_LABEL_Y = 1013
 
 
-def segment_filter(clip_num, total_clips):
-    """Exact trial filter graph for clip n (caps_{n}.ass burned in).
+def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0):
+    """Filter graph for clip n (Spec H2 XXIX / Issue 163: no karaoke ASS
+    captions in the longform; the two 740x740 boxes sit at y=130, 10px
+    below the 1920x120 host strip).
 
     The chrome image carries the static footer (Manim left, Mosaic
     right, delimiter rule); the center "N/total" is drawn per clip
@@ -402,11 +401,17 @@ def segment_filter(clip_num, total_clips):
     # parts 0-based, so clip 1 reads "1/21" on its segment.
     n = int(clip_num)
     center = "" if n == 0 else f"{n}/{total}"
-    return ("[1:v]setsar=1[art];"
-            "[2:v]scale=740:740,setsar=1[mos];"
+    mask_h = int(mask_legacy_stage_text_px or 0)
+    art_chain = (
+        f"[1:v]setsar=1,drawbox=x=0:y=0:w={PANEL_SIZE}:h={mask_h}:color=black:t=fill[art];"
+        if mask_h > 0 else
+        "[1:v]setsar=1[art];"
+    )
+    return (art_chain +
+            f"[2:v]scale={PANEL_SIZE}:{PANEL_SIZE},setsar=1[mos];"
             "[0:v][3:v]overlay=0:0[base];"
-            "[base][art]overlay=220:230[tl];"
-            f"[tl][mos]overlay=960:230,subtitles=caps_{clip_num}.ass,"
+            f"[base][art]overlay={ART_POS[0]}:{ART_POS[1]}[tl];"
+            f"[tl][mos]overlay={MOS_POS[0]}:{MOS_POS[1]},"
             f"drawtext=fontfile='{CHROME_LABEL_FONTFILE}':"
             f"fontsize={CHROME_LABEL_FONTSIZE}:"
             f"fontcolor={CHROME_LABEL_COLOR}:"
@@ -445,7 +450,8 @@ def resolve_segment_inputs(ep, clip_num, run_id, manim_artifact_path,
 
 
 def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
-                      filter_sidecar_path=None, total_clips=None):
+                      filter_sidecar_path=None, total_clips=None,
+                      mask_legacy_stage_text_px=0):
     """Describe the per-clip ffmpeg build (no execution — manual trigger only).
 
     Writes the vf_{n}.txt sidecar holding the filter graph (trial naming) and
@@ -458,8 +464,10 @@ def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
                          "(episode clip count from the plan, never hardcoded)")
     sidecar = (Path(filter_sidecar_path) if filter_sidecar_path
                else Path(out_path).parent / f"vf_{clip_num}.txt")
-    sidecar.write_text(segment_filter(clip_num, total_clips),
-                       encoding="utf-8")
+    sidecar.write_text(
+        segment_filter(clip_num, total_clips,
+                       mask_legacy_stage_text_px=mask_legacy_stage_text_px),
+        encoding="utf-8")
     codec, preset, crf = SEGMENT_CODEC
     return ["ffmpeg", "-y",
             "-loop", "1", "-framerate", str(CHROME_FRAMERATE),
@@ -692,9 +700,20 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
     seg_mtime = seg_p.stat().st_mtime if has_segment else None
     seg_dur = probe_run_duration(seg_p) if has_segment else None
 
-    # A merged segment is fresh if it exists and is at least as new as both the Manim and Run files
+    # A merged segment is fresh if it exists, is at least as new as both the Manim and Run files,
+    # and its filter sidecar (if present) uses the current captionless Spec H2 XXIX layout (y=130, no subtitles).
+    vf_sidecar = Path(ddma_dir) / "scratch" / f"{ep}-merge" / f"vf_{c_num}.txt"
+    layout_current = True
+    if has_segment and vf_sidecar.exists():
+        try:
+            vf_txt = vf_sidecar.read_text(encoding="utf-8")
+            if "subtitles=" in vf_txt or f"overlay={ART_POS[0]}:{ART_POS[1]}" not in vf_txt:
+                layout_current = False
+        except Exception:
+            pass
+
     segment_fresh = False
-    if has_segment and has_manim and has_run_file and not stale_err:
+    if has_segment and has_manim and has_run_file and not stale_err and layout_current:
         segment_fresh = (
             seg_mtime is not None
             and (manim_mtime is None or seg_mtime >= manim_mtime - 0.5)
@@ -812,17 +831,16 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
     if dur is None or dur <= 0:
         raise RuntimeError(f"clip {c_num}: could not probe positive duration from run {inputs['run']}")
 
-    words = extract_clip_body_words(clip)
-    if not words:
-        raise CaptionDataMissing(
-            f"clip {c_num}: no caption data (_caption_words) — reported exception per spec H2 s2")
-
-    if on_progress:
-        on_progress(15, "writing karaoke captions")
-
+    # Spec H2 XXIX (Issue 163): No karaoke ASS captions in the longform.
+    # Do not write or apply caps_{c_num}.ass; remove any stale file if present.
     work_dir = Path(ddma_dir) / "scratch" / f"{ep}-merge"
     work_dir.mkdir(parents=True, exist_ok=True)
-    write_caption_ass(str(work_dir), c_num, words, dur)
+    stale_caps = work_dir / f"caps_{c_num}.ass"
+    if stale_caps.exists():
+        try:
+            stale_caps.unlink()
+        except OSError:
+            pass
 
     dest_seg = canonical_clip_segment_path(ddma_dir, ep, c_num)
     dest_seg.parent.mkdir(parents=True, exist_ok=True)
@@ -833,10 +851,27 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
         except OSError:
             pass
 
+    # If the 740x740 Manim infographic on disk was rendered before Spec H2 XXIX
+    # (i.e. its stored storyboard design does not yet record stage_text=False),
+    # mask the legacy top stage-text band so re-merging immediately strips the
+    # old spoken sentences even before a full Manim re-render.
+    legacy_mask_px = 0
+    sb_file = Path(ddma_dir) / "projects" / f"episode_{ep}" / "storyboards" / f"clip_{c_num}_storyboard.json"
+    if sb_file.exists() and not str(ddma_dir).startswith("/tmp"):
+        try:
+            sb_obj = json.loads(sb_file.read_text(encoding="utf-8"))
+            sb_des = (sb_obj.get("design") or {}) if isinstance(sb_obj, dict) else {}
+            sb_kind = str(sb_des.get("kind") or "").lower()
+            if sb_des.get("stage_text") is not False and sb_kind != "links":
+                legacy_mask_px = 148 if sb_kind == "diagram" else 156
+        except Exception:
+            pass
+
     sidecar = work_dir / f"vf_{c_num}.txt"
     cmd = build_segment_cmd(
         ep, c_num, inputs, dur, str(tmp_seg),
-        filter_sidecar_path=str(sidecar), total_clips=int(total_clips))
+        filter_sidecar_path=str(sidecar), total_clips=int(total_clips),
+        mask_legacy_stage_text_px=legacy_mask_px)
 
     if on_progress:
         on_progress(25, "merging Manim + Mosaic segment")

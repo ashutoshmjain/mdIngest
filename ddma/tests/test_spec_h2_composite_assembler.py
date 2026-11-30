@@ -31,8 +31,9 @@ class TestFrameContract(unittest.TestCase):
 
     def test_pane_geometry(self):
         spec = H2.composite_frame_spec()
-        self.assertEqual(spec["middle_band"]["origins"]["art"], (220, 230))
-        self.assertEqual(spec["middle_band"]["origins"]["mosaic"], (960, 230))
+        self.assertEqual(spec["middle_band"]["origins"]["art"], (220, 130))
+        self.assertEqual(spec["middle_band"]["origins"]["mosaic"], (960, 130))
+        self.assertIsNone(spec["captions_band"])
 
 
 class TestGroundZero(unittest.TestCase):
@@ -85,8 +86,10 @@ class TestSegmentBuild(unittest.TestCase):
         f = H2.segment_filter(0, 21)
         self.assertIn("[1:v]setsar=1[art]", f)
         self.assertIn("[2:v]scale=740:740,setsar=1[mos]", f)
-        self.assertIn("[base][art]overlay=220:230[tl]", f)
-        self.assertIn("subtitles=caps_0.ass", f)
+        self.assertIn("[base][art]overlay=220:130[tl]", f)
+        self.assertIn("[tl][mos]overlay=960:130,", f)
+        self.assertNotIn("subtitles=", f)
+        self.assertNotIn("caps_", f)
         self.assertIn("format=yuv420p[v]", f)
         self.assertNotIn("crop", f)
 
@@ -792,14 +795,13 @@ for (const fn of [
             code = F.render_stage_manim_code(st_copy, f"PedagogicalScene{idx}", 20.0)
             self.assertIn('"DIAGRAM"', code)
             if st["kind"] == "diagram":
-                # Sentence sits in top band at y=3.20 with max height 1.1 (bottom >= 2.65)
-                # while Ground zero rings sit at y=0.0 with max radius 2.3 (top = 2.30): >= 0.35u clearance
-                self.assertIn("_sent.move_to([0, 3.20, 0])", code)
-                self.assertIn("1.1 / _ssh", code)
+                # Spec H2 XXIX (Issue 163): spoken stage sentences (_sent) are omitted from the 740x740 infographic;
+                # only the Ground zero rings + core dot and bottom footer chrome are rendered.
+                self.assertNotIn("_sent", code)
                 self.assertIn("gz = VGroup(*rings).move_to([0, 0.0, 0])", code)
                 self.assertIn("core = Dot(color=\"#FFFFFF\").scale(1.4).move_to([0, 0.0, 0])", code)
 
-        # V2: Short custom diagram_text override replaces stage text on every diagram stage
+        # V2: Short custom diagram_text override replaces stage text on every diagram stage in storyboard
         short_txt = "Zero divisors halt infinite growth."
         art_short, rep_short = F.design_clip_artifact(
             self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
@@ -812,10 +814,10 @@ for (const fn of [
             if st["kind"] == "diagram":
                 self.assertEqual(st["text"], short_txt)
                 code = F.render_stage_manim_code(st, f"PedagogicalScene{idx}", 20.0)
-                self.assertIn(short_txt, code)
+                self.assertNotIn("_sent", code)
                 self.assertNotIn("boundless horizon", code)
 
-        # V3: Totally different diagram_text (unrelated to transcript) proves free-text override
+        # V3: Totally different diagram_text (unrelated to transcript) proves free-text override in storyboard
         custom_unrelated = "FANO PLANE OCTONION MULTIPLICATION TRIAD"
         sb_initial = {
             "clip_num": 1, "clip_title": "Ultimate Anchor",
@@ -835,7 +837,7 @@ for (const fn of [
             if st["kind"] == "diagram":
                 self.assertEqual(st["text"], custom_unrelated)
                 code = F.render_stage_manim_code(st, f"PedagogicalScene{idx}", 20.0)
-                self.assertIn(custom_unrelated, code)
+                self.assertNotIn("_sent", code)
 
         # V4: Empty diagram_text falls back to transcript stage text
         sb_fallback, changed_fb = F.apply_configurator_overrides_to_storyboard(
@@ -1382,10 +1384,11 @@ class TestSpecH2XxviiPerClipMergeAndAssembleMaster(unittest.TestCase):
                 self.assertTrue(seg_5_probe["has_audio"])
                 self.assertAlmostEqual(seg_5_probe["duration"], run_5_probe["duration"], delta=0.12)
 
-                # Check filter sidecar vf_5.txt for footer "5/14", Manim (220,230), Mosaic (960,230)
+                # Check filter sidecar vf_5.txt for footer "5/14", Manim (220,130), Mosaic (960,130), no subtitles
                 vf_5_txt = (fake_ddma / "scratch" / "250-merge" / "vf_5.txt").read_text(encoding="utf-8")
-                self.assertIn("overlay=220:230", vf_5_txt)
-                self.assertIn("overlay=960:230", vf_5_txt)
+                self.assertIn("overlay=220:130", vf_5_txt)
+                self.assertIn("overlay=960:130", vf_5_txt)
+                self.assertNotIn("subtitles=", vf_5_txt)
                 self.assertIn("text='5/14'", vf_5_txt)
 
                 # Player fallback (find_clip_media) serves the 1920x1080 merged segment,
@@ -1675,6 +1678,93 @@ console.log(JSON.stringify({
         self.assertIn("Assembling", out["assembleDuring"])
         self.assertEqual(out["assemblePctProp"], "60%")
         self.assertEqual(out["assembleAfter"], "🎬 Assemble Master")
+
+    def test_v6_spec_h2_xxix_no_longform_captions_and_recentered_boxes_below_host_strip(self):
+        import json
+        import tempfile
+        import ddma as D
+        import manim_fresh_design as F
+
+        # (b) Frame spec places the two 740x740 boxes at (220,130) and (960,130),
+        # 10px below the 1920x120 host strip (not 110px below at y=230), and removes captions_band.
+        spec = H2.composite_frame_spec()
+        self.assertEqual(spec["frame"], (1920, 1080))
+        self.assertEqual(spec["host_strip"]["size"], (1920, 120))
+        self.assertIsNone(spec["captions_band"])
+        self.assertEqual(H2.ART_POS, (220, 130))
+        self.assertEqual(H2.MOS_POS, (960, 130))
+        self.assertEqual(spec["middle_band"]["origins"]["art"], (220, 130))
+        self.assertEqual(spec["middle_band"]["origins"]["mosaic"], (960, 130))
+        self.assertLessEqual(spec["middle_band"]["origins"]["art"][1] - spec["host_strip"]["size"][1], 20)
+
+        # (c) 740x740 Manim infographic suppresses spoken stage sentences (_sent) across all kinds,
+        # while vertical shorts (ddma.write_ass_file) keep their ASS captions untouched.
+        for kind_name, vis in (
+            ("diagram", {"type": "diagram", "diagram": "groundzero"}),
+            ("formula", {"type": "formula", "full": "a ( x - y ) = 0"}),
+            ("anchor", {"type": "anchor", "label": "ULTIMATE ANCHOR", "hook": "Hook text."}),
+            ("title", {"type": "title"}),
+            ("links", {"type": "links", "link_platform": "spotify", "link_label": "Spotify", "link_url": "https://open.spotify.com/show/x"}),
+        ):
+            st = {
+                "start": 0.0, "end": 10.0, "kind": kind_name,
+                "title": "What Exactly Is Infinity",
+                "text": "Spoken stage sentence that must never appear in the longform Manim pane.",
+                "visual": vis,
+                "_render_archetype": kind_name.upper() if kind_name != "title" else "DIAGRAM",
+                "_render_title": "What Exactly Is Infinity",
+                "_render_ep": "250",
+            }
+            code = F.render_stage_manim_code(st, "PedagogicalScene1", 10.0)
+            self.assertNotIn("_sent", code)
+            self.assertNotIn("Spoken stage sentence that must never appear", code)
+
+        # (a) Segment build neither writes a caps_{n}.ass file nor applies a subtitles filter,
+        # and overlays the two 740x740 boxes at (220,130) and (960,130).
+        with tempfile.TemporaryDirectory() as td:
+            fake_ddma = Path(td) / "ddma"
+            fake_hub = Path(td) / "dd_hub"
+            _, _, clips_dir, _, runs_dir, _ = self._make_test_media(fake_ddma, fake_hub, "250")
+
+            for c_num in (0, 1):
+                self._make_manim_mp4(clips_dir / f"250-{c_num}-infographic.mp4", duration=1.50)
+                self._make_mosaic_run_mp4(runs_dir / f"250-{c_num}-mosaic-run_c{c_num}.mp4", duration=1.50)
+
+            # Plant a stale caps_0.ass in the merge work dir to verify merge_clip_segment cleans it up
+            merge_work = fake_ddma / "scratch" / "250-merge"
+            merge_work.mkdir(parents=True, exist_ok=True)
+            stale_caps = merge_work / "caps_0.ass"
+            stale_caps.write_text("STALE ASS", encoding="utf-8")
+
+            for c_num, exp_center in ((0, "text=''"), (1, "text='1/14'")):
+                clip_dict = {
+                    "num": c_num,
+                    "title": f"Part {c_num}",
+                    "mosaic_run_id": f"run_c{c_num}",
+                    "_caption_words": [{"start": 0.0, "end": 1.0, "word": "Muted?"}],
+                }
+                res = H2.merge_clip_segment("250", clip_dict, 14, fake_ddma, fake_hub)
+                self.assertEqual(res["status"], "merged")
+                seg_p = Path(res["segment_path"])
+                self.assertTrue(seg_p.exists())
+                probe = self._probe_media(seg_p)
+                self.assertEqual((probe["width"], probe["height"]), (1920, 1080))
+                self.assertFalse((merge_work / f"caps_{c_num}.ass").exists())
+                vf_txt = (merge_work / f"vf_{c_num}.txt").read_text(encoding="utf-8")
+                self.assertNotIn("subtitles=", vf_txt)
+                self.assertNotIn(".ass", vf_txt)
+                self.assertIn("[base][art]overlay=220:130[tl]", vf_txt)
+                self.assertIn("[tl][mos]overlay=960:130,", vf_txt)
+                self.assertIn(exp_center, vf_txt)
+
+            # Vertical short ASS writer (ddma.write_ass_file) still produces Dialogue captions for shorts
+            short_ass = Path(td) / "short_250_0.ass"
+            chunks = [{"start": 1.75, "end": 4.0, "text": "Short keeps captions.", "words": [{"start": 1.75, "end": 2.8, "word": "Short"}, {"start": 2.8, "end": 4.0, "word": "captions."}]}]
+            D.write_ass_file(chunks, str(short_ass), body_duration=4.0, intro_offset=1.75, visual_source="manim")
+            short_ass_txt = short_ass.read_text(encoding="utf-8")
+            self.assertIn("Dialogue: 0,", short_ass_txt)
+            self.assertIn("short", short_ass_txt.lower())
+            self.assertIn("captions.", short_ass_txt.lower())
 
 
 if __name__ == "__main__":
