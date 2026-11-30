@@ -532,3 +532,474 @@ def plan_retrigger(ep, clip_num, side, duration_before, duration_after):
             "scope": "re-stitch only this clip's composite segment, "
                      "then re-gate the master before any push",
             "duration_locked": True, "frame_locked": True}
+
+
+# --------------------------------------------------------------------------
+# 5. Canonical per-clip composite segment path, per-clip merge, and
+#    Assemble Master (Spec H2 XXVII, Issue 160).
+# --------------------------------------------------------------------------
+def canonical_clip_segment_path(ddma_dir, ep, clip_num, dd_hub_root=None):
+    """Single canonical per-clip 1920x1080 composite segment path:
+    <ddma_dir>/clips/{ep}-{clip_num}-segment.mp4.
+
+    Used by the per-clip merge on Manim arrival, the Manim retrigger re-stitch,
+    the Patch splice path, the player fallback (find_clip_media), and Assemble
+    Master. If the local segment is absent and a hub copy exists at
+    <dd_hub_root>/episodes/<ep>/{ep}-{clip_num}-segment.mp4, callers that read
+    can fall back via resolve_existing_clip_segment_path.
+    """
+    return Path(ddma_dir) / "clips" / f"{ep}-{int(clip_num)}-segment.mp4"
+
+
+def resolve_existing_clip_segment_path(ddma_dir, ep, clip_num, dd_hub_root=None):
+    """Return the existing canonical per-clip composite segment Path (local first,
+    then hub episodes/<ep>/), or None when the clip has not been merged yet."""
+    c = int(clip_num)
+    cands = [canonical_clip_segment_path(ddma_dir, ep, c)]
+    if dd_hub_root is not None:
+        cands.append(Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c}-segment.mp4")
+    for p in cands:
+        try:
+            if p.exists() and p.stat().st_size > 0:
+                return p
+        except Exception:
+            pass
+    return None
+
+
+def resolve_episode_frame_assets(ddma_dir, ep):
+    """Resolve (chrome_path, strip_path) for episode <ep> from <ddma_dir>/assets/.
+
+    Prefers chrome_<ep>.png / strip_<ep>.mp4; falls back to the shared frame
+    template chrome_250.png / chrome_249.png and strip_250.mp4 / strip_249.mp4
+    (the 1920x1080 frame chrome and 1920x120 host strip are episode-agnostic).
+    """
+    assets_dir = Path(ddma_dir) / "assets"
+    chrome = assets_dir / f"chrome_{ep}.png"
+    if not chrome.exists():
+        for fb in ("chrome_250.png", "chrome_249.png"):
+            cand = assets_dir / fb
+            if cand.exists():
+                chrome = cand
+                break
+    strip = assets_dir / f"strip_{ep}.mp4"
+    if not strip.exists():
+        for fb in ("strip_250.mp4", "strip_249.mp4"):
+            cand = assets_dir / fb
+            if cand.exists():
+                strip = cand
+                break
+    return chrome, strip
+
+
+def extract_clip_body_words(clip):
+    """Extract body-relative (start, end, word) tuples from a plan clip dict.
+
+    Reads clip['_caption_words'] first (canonical body-relative words).
+    Never reads compiled chunks with the +1.5s intro offset unless no
+    _caption_words exist, and raises CaptionDataMissing if no words exist.
+    """
+    raw_words = (clip or {}).get("_caption_words") or []
+    words = []
+    for w in raw_words:
+        if isinstance(w, dict):
+            words.append((float(w.get("start", 0.0)),
+                          float(w.get("end", 0.0)),
+                          str(w.get("word", ""))))
+        elif isinstance(w, (list, tuple)) and len(w) >= 3:
+            words.append((float(w[0]), float(w[1]), str(w[2])))
+    return words
+
+
+def resolve_manim_infographic_for_merge(ddma_dir, ep, clip_num, dd_hub_root=None):
+    """Locate the 740x740 Manim infographic MP4 ({ep}-{clip}-infographic.mp4) for merging.
+
+    Note: the 1920x1080 composite left pane takes the 740x740 square Manim render
+    ({ep}-{clip}-infographic.mp4), NOT the 1080x1920 vertical short ({ep}-{clip}-manim.mp4).
+    Falls back to {ep}-{clip}-manim.mp4 only if -infographic.mp4 is absent.
+    """
+    c = int(clip_num)
+    cands = [Path(ddma_dir) / "clips" / f"{ep}-{c}-infographic.mp4"]
+    if dd_hub_root is not None:
+        cands.append(Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c}-infographic.mp4")
+    cands.append(Path(ddma_dir) / "clips" / f"{ep}-{c}-manim.mp4")
+    if dd_hub_root is not None:
+        cands.append(Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c}-manim.mp4")
+    for p in cands:
+        try:
+            if p.exists() and p.stat().st_size > 0:
+                return p
+        except Exception:
+            pass
+    return None
+
+
+def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
+    """Inspect whether a clip has both sides ready, is waiting for a Mosaic run,
+    has no Manim yet, or is already merged.
+
+    Returns a dict:
+      {
+        "clip_num": int,
+        "has_manim": bool,
+        "manim_path": str or None,
+        "manim_mtime": float or None,
+        "has_run_id": bool,
+        "run_id": str,
+        "has_run_file": bool,
+        "run_path": str or None,
+        "run_mtime": float or None,
+        "has_segment": bool,
+        "segment_path": str or None,
+        "segment_mtime": float or None,
+        "segment_duration": float or None,
+        "segment_fresh": bool,
+        "merge_state": "merged" | "waiting_for_mosaic" | "needs_merge" | "no_manim" | "run_file_missing" | "stale_run",
+        "reason": str,
+      }
+    """
+    import spec_h_composite_longform as spec_h
+    c_num = int((clip or {}).get("num", 0))
+    manim_p = resolve_manim_infographic_for_merge(ddma_dir, ep, c_num, dd_hub_root)
+    has_manim = manim_p is not None
+    manim_mtime = manim_p.stat().st_mtime if has_manim else None
+
+    run_id = str((clip or {}).get("mosaic_run_id") or (clip or {}).get("run_id") or "").strip()
+    has_run_id = bool(run_id)
+    run_p = None
+    if has_run_id and dd_hub_root is not None:
+        cand_hub = spec_h.canonical_run_artifact_path(dd_hub_root, ep, c_num, run_id)
+        if cand_hub.exists() and cand_hub.stat().st_size > 0:
+            run_p = cand_hub
+    if run_p is None and has_run_id:
+        cand_loc = Path(ddma_dir) / "clips" / f"{ep}-{c_num}-mosaic-{run_id}.mp4"
+        if cand_loc.exists() and cand_loc.stat().st_size > 0:
+            run_p = cand_loc
+    has_run_file = run_p is not None
+    run_mtime = run_p.stat().st_mtime if has_run_file else None
+
+    # Check run freshness if recorded audio sig exists on the clip
+    rec_sig = (clip or {}).get("mosaic_run_audio_sig") or (clip or {}).get("run_audio_sig")
+    stale_err = ""
+    if rec_sig and (clip or {}).get("segments"):
+        try:
+            check_run_freshness(clip, rec_sig)
+        except StaleRun as sr:
+            stale_err = str(sr)
+
+    seg_p = resolve_existing_clip_segment_path(ddma_dir, ep, c_num, dd_hub_root)
+    has_segment = seg_p is not None
+    seg_mtime = seg_p.stat().st_mtime if has_segment else None
+    seg_dur = probe_run_duration(seg_p) if has_segment else None
+
+    # A merged segment is fresh if it exists and is at least as new as both the Manim and Run files
+    segment_fresh = False
+    if has_segment and has_manim and has_run_file and not stale_err:
+        segment_fresh = (
+            seg_mtime is not None
+            and (manim_mtime is None or seg_mtime >= manim_mtime - 0.5)
+            and (run_mtime is None or seg_mtime >= run_mtime - 0.5)
+        )
+
+    if stale_err:
+        merge_state = "stale_run"
+        reason = stale_err
+    elif not has_manim:
+        merge_state = "no_manim"
+        reason = "no Manim yet"
+    elif not has_run_id:
+        merge_state = "waiting_for_mosaic"
+        reason = "waiting for Mosaic run (no mosaic_run_id in plan)"
+    elif not has_run_file:
+        merge_state = "run_file_missing"
+        reason = f"Mosaic run file missing for run_id {run_id}"
+    elif has_segment and segment_fresh:
+        merge_state = "merged"
+        reason = "segment ready"
+    else:
+        merge_state = "needs_merge"
+        reason = "Manim and Mosaic run ready — needs merge"
+
+    return {
+        "clip_num": c_num,
+        "has_manim": has_manim,
+        "manim_path": str(manim_p) if manim_p else None,
+        "manim_mtime": manim_mtime,
+        "has_run_id": has_run_id,
+        "run_id": run_id,
+        "has_run_file": has_run_file,
+        "run_path": str(run_p) if run_p else None,
+        "run_mtime": run_mtime,
+        "has_segment": has_segment,
+        "segment_path": str(seg_p) if seg_p else None,
+        "segment_mtime": seg_mtime,
+        "segment_duration": seg_dur,
+        "segment_fresh": segment_fresh,
+        "ready": bool(merge_state == "merged"),
+        "merge_state": merge_state,
+        "reason": reason,
+    }
+
+
+def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
+                       on_progress=None, probe=None, require_mosaic_run=False):
+    """Build or rebuild one clip's 1920x1080 composite segment atomically.
+
+    Reuses resolve_segment_inputs + write_caption_ass + build_segment_cmd.
+    Writes to a temp file and renames onto canonical_clip_segment_path(ddma_dir, ep, clip_num)
+    so an interrupted merge never leaves a corrupt segment in place (Spec H2 XXVII A6/A7).
+
+    If the clip has no mosaic_run_id yet, returns:
+      {"status": "waiting_for_mosaic", "reason": "waiting for Mosaic run", "segment_path": None}
+    (not an error, per Spec H2 XXVII A5).
+    Raises ManimPaneMissing, FileNotFoundError, StaleRun, CaptionDataMissing, or RuntimeError
+    on real failures.
+    """
+    ep = str(ep)
+    c_num = int(clip.get("num"))
+    if on_progress:
+        on_progress(5, "checking inputs")
+
+    manim_p = resolve_manim_infographic_for_merge(ddma_dir, ep, c_num, dd_hub_root)
+    if manim_p is None:
+        raise ManimPaneMissing(
+            f"clip {c_num}: no Manim artifact found — design Manim first (spec H2 s2)")
+
+    run_id = str(clip.get("mosaic_run_id") or clip.get("run_id") or "").strip()
+    if not run_id:
+        if require_mosaic_run:
+            raise ValueError(
+                f"clip {c_num}: no mosaic run_id — refusing to substitute "
+                "compiled clip or generic body file (spec H2 s2)")
+        return {
+            "status": "waiting_for_mosaic",
+            "clip_num": c_num,
+            "reason": "waiting for Mosaic run",
+            "segment_path": None,
+            "duration": None,
+        }
+
+    rec_sig = clip.get("mosaic_run_audio_sig") or clip.get("run_audio_sig")
+    if rec_sig and clip.get("segments"):
+        check_run_freshness(clip, rec_sig)
+
+    chrome, strip = resolve_episode_frame_assets(ddma_dir, ep)
+    if not chrome.exists() or not strip.exists():
+        raise FileNotFoundError(
+            f"clip {c_num}: episode {ep} frame assets missing at {chrome} / {strip}")
+
+    # Resolve run file: canonical hub path first; if hub root doesn't have it but local clips/ does
+    # (e.g. in a self-contained test fixture), stage or resolve via dd_hub_root.
+    import spec_h_composite_longform as spec_h
+    hub_run = spec_h.canonical_run_artifact_path(dd_hub_root, ep, c_num, run_id)
+    eff_hub_root = Path(dd_hub_root)
+    if not hub_run.exists():
+        local_run = Path(ddma_dir) / "clips" / f"{ep}-{c_num}-mosaic-{run_id}.mp4"
+        if local_run.exists() and local_run.stat().st_size > 0:
+            try:
+                hub_run.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(local_run, hub_run)
+            except Exception:
+                pass
+    inputs = resolve_segment_inputs(
+        ep, c_num, run_id, str(manim_p), str(eff_hub_root), str(chrome), str(strip))
+
+    # Duration comes from the Mosaic run file via ffprobe (Spec H2 §2 / A3)
+    dur = probe_run_duration(inputs["run"], probe=probe)
+    if dur is None or dur <= 0:
+        dur = clip_composite_duration(clip, ep, str(eff_hub_root),
+                                      run_path=inputs["run"], probe=probe)
+    if dur is None or dur <= 0:
+        raise RuntimeError(f"clip {c_num}: could not probe positive duration from run {inputs['run']}")
+
+    words = extract_clip_body_words(clip)
+    if not words:
+        raise CaptionDataMissing(
+            f"clip {c_num}: no caption data (_caption_words) — reported exception per spec H2 s2")
+
+    if on_progress:
+        on_progress(15, "writing karaoke captions")
+
+    work_dir = Path(ddma_dir) / "scratch" / f"{ep}-merge"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    write_caption_ass(str(work_dir), c_num, words, dur)
+
+    dest_seg = canonical_clip_segment_path(ddma_dir, ep, c_num)
+    dest_seg.parent.mkdir(parents=True, exist_ok=True)
+    tmp_seg = work_dir / f"seg_{ep}_{c_num}.part.mp4"
+    if tmp_seg.exists():
+        try:
+            tmp_seg.unlink()
+        except OSError:
+            pass
+
+    sidecar = work_dir / f"vf_{c_num}.txt"
+    cmd = build_segment_cmd(
+        ep, c_num, inputs, dur, str(tmp_seg),
+        filter_sidecar_path=str(sidecar), total_clips=int(total_clips))
+
+    if on_progress:
+        on_progress(25, "merging Manim + Mosaic segment")
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(work_dir))
+    if proc.returncode != 0 or not tmp_seg.exists() or tmp_seg.stat().st_size <= 0:
+        try:
+            if tmp_seg.exists():
+                tmp_seg.unlink()
+        except OSError:
+            pass
+        err_tail = (proc.stderr or proc.stdout or "")[-500:]
+        raise RuntimeError(f"clip {c_num}: segment merge failed: {err_tail}")
+
+    if on_progress:
+        on_progress(92, "finalizing segment")
+
+    # Atomic replace into canonical per-clip segment path
+    tmp_seg.replace(dest_seg)
+    seg_dur = probe_run_duration(dest_seg, probe=probe) or dur
+
+    if on_progress:
+        on_progress(100, "merged")
+
+    return {
+        "status": "merged",
+        "clip_num": c_num,
+        "segment_path": str(dest_seg),
+        "duration": round(float(seg_dur), 3),
+        "run_duration": round(float(dur), 3),
+        "run_id": run_id,
+        "manim_path": str(manim_p),
+    }
+
+
+def assemble_episode_master_from_segments(ep, clips, ddma_dir, dd_hub_root,
+                                          on_progress=None, probe=None):
+    """Stitch already-merged per-clip segments, in clip order, into the episode's
+    1920x1080 longform master (Spec H2 XXVII Part B).
+
+    Refuses with a clear per-clip list if ANY clip in the plan has no merged
+    segment yet (or if a clip's merged segment is missing/failed) — never
+    stitches a partial master silently (B3).
+
+    Writes the master atomically (temp + rename) into the episode's longform
+    slot that find_master_video(ep) resolves (local DDMA_DIR/clips/{ep}-longform-master.mp4
+    and, when dd_hub_root/video exists or is writable, dd_hub/video/podcast_{ep}.mp4
+    so find_master_video, Play Full, Patch, and Push movie to dd_hub pick it up
+    unchanged). Never pushes to the distribution destination (episodes/<ep>/<ep>-longform.mp4);
+    the existing Push movie to dd_hub endpoint + gate remain separate (B4).
+    """
+    ep = str(ep)
+    ordered_clips = sorted(list(clips or []), key=lambda c: int(c.get("num", 0)))
+    if not ordered_clips:
+        raise ValueError(f"episode {ep}: plan has no clips to assemble")
+
+    if on_progress:
+        on_progress(10, "verifying merged segments")
+
+    missing = []
+    seg_paths = []
+    expected_total = 0.0
+    for c in ordered_clips:
+        c_num = int(c.get("num", 0))
+        info = inspect_clip_merge_readiness(ep, c, ddma_dir, dd_hub_root)
+        if not info["has_segment"]:
+            if not info["has_manim"] and not info["has_run_id"]:
+                why = "no Manim yet and no Mosaic run yet"
+            elif not info["has_manim"]:
+                why = "no Manim yet"
+            elif not info["has_run_id"]:
+                why = "no Mosaic run yet"
+            elif not info["has_run_file"]:
+                why = f"Mosaic run file missing ({info['run_id']})"
+            else:
+                why = "not merged yet (merge failed or pending)"
+            missing.append({"clip": c_num, "reason": why})
+        elif info["merge_state"] == "stale_run":
+            missing.append({"clip": c_num, "reason": info["reason"]})
+        elif not info["segment_fresh"]:
+            missing.append({"clip": c_num, "reason": "segment is stale (newer Manim or Mosaic run not yet merged)"})
+        else:
+            seg_paths.append(info["segment_path"])
+            dur_c = info["segment_duration"]
+            if dur_c is None:
+                dur_c = clip_composite_duration(c, ep, dd_hub_root, probe=probe)
+            expected_total += float(dur_c or 0.0)
+
+    if missing:
+        summary = "; ".join(f"Part {m['clip']}: {m['reason']}" for m in missing)
+        err = RuntimeError(
+            f"Assemble Master refused — {len(missing)}/{len(ordered_clips)} clip(s) not merged: {summary}")
+        err.missing_clips = missing
+        raise err
+
+    if on_progress:
+        on_progress(35, f"writing concat list ({len(seg_paths)} segments)")
+
+    work_dir = Path(ddma_dir) / "scratch" / f"{ep}-assemble"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    concat_txt = work_dir / f"concat_{ep}.txt"
+    # Use forward slashes for ffmpeg concat demuxer compatibility across Windows and Linux
+    norm_segs = [str(Path(p).resolve()).replace("\\", "/") for p in seg_paths]
+    write_concat_list(norm_segs, str(concat_txt))
+
+    tmp_master = work_dir / f"{ep}-longform-master.part.mp4"
+    if tmp_master.exists():
+        try:
+            tmp_master.unlink()
+        except OSError:
+            pass
+
+    if on_progress:
+        on_progress(55, "stitching master via ffmpeg concat")
+
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "concat", "-safe", "0",
+        "-i", str(concat_txt),
+        "-c", "copy",
+        str(tmp_master),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(work_dir))
+    if proc.returncode != 0 or not tmp_master.exists() or tmp_master.stat().st_size <= 0:
+        try:
+            if tmp_master.exists():
+                tmp_master.unlink()
+        except OSError:
+            pass
+        err_tail = (proc.stderr or proc.stdout or "")[-500:]
+        raise RuntimeError(f"Assemble Master ffmpeg concat failed: {err_tail}")
+
+    if on_progress:
+        on_progress(85, "finalizing master in longform slot")
+
+    local_master = Path(ddma_dir) / "clips" / f"{ep}-longform-master.mp4"
+    local_master.parent.mkdir(parents=True, exist_ok=True)
+    tmp_master.replace(local_master)
+
+    master_slot = local_master
+    if dd_hub_root is not None and Path(dd_hub_root).exists():
+        hub_video_dir = Path(dd_hub_root) / "video"
+        hub_master = hub_video_dir / f"podcast_{ep}.mp4"
+        try:
+            hub_video_dir.mkdir(parents=True, exist_ok=True)
+            tmp_hub = hub_video_dir / f"podcast_{ep}.part.mp4"
+            shutil.copy2(local_master, tmp_hub)
+            tmp_hub.replace(hub_master)
+            master_slot = hub_master
+        except Exception:
+            pass
+
+    probed_total = probe_run_duration(master_slot, probe=probe) or expected_total
+
+    if on_progress:
+        on_progress(100, "master ready")
+
+    return {
+        "status": "assembled",
+        "ep": ep,
+        "master_path": str(master_slot),
+        "local_master_path": str(local_master),
+        "segments_count": len(seg_paths),
+        "total_duration": round(float(probed_total), 3),
+        "expected_duration": round(float(expected_total), 3),
+    }

@@ -123,7 +123,7 @@ a { color: var(--accent-indigo); }
                                         </div>
                                         <span id="lf-player-hint" style="display:none;font-family:var(--font-mono);font-size:0.66rem;color:var(--accent-amber);"></span>
                                         <span id="lf-studio-playhead-badge" style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-dark-secondary); background: var(--panel-bg-darker); padding: 3px 9px; border-radius: 5px;">00:00 / 00:00</span>
-                                        <button type="button" class="btn-cmd" id="btn-push-longform-ddhub" onclick="pushLongformToDdHub()" style="font-size: 0.7rem; padding: 4px 10px; background: var(--primary); color: #fff; border: 1px solid var(--primary-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Gate the master, then push the movie to dd_hub (Spec H)">⬆ Push movie to dd_hub</button><button type="button" class="btn-cmd" id="btn-design-artifacts" onclick="designArtifacts('episode')" style="font-size: 0.7rem; padding: 4px 10px; background: var(--accent); color: #fff; border: 1px solid var(--accent-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="One deliberate start: design the Manim artifact for every clip, queued in the background (Spec H2 s3)">🎨 Design artifacts</button><button type="button" class="btn-cmd" id="btn-retrigger-manim" onclick="compositeRetrigger('manim')" style="font-size: 0.7rem; padding: 4px 10px; background: var(--accent-indigo); color: #fff; border: 1px solid var(--accent-indigo-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Pause the preview, re-render the Manim left pane only for this clip, re-stitch its segment (Spec H2 s4)">↻ Retrigger Manim-only</button>
+                                        <button type="button" class="btn-cmd" id="btn-push-longform-ddhub" onclick="pushLongformToDdHub()" style="font-size: 0.7rem; padding: 4px 10px; background: var(--primary); color: #fff; border: 1px solid var(--primary-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Gate the master, then push the movie to dd_hub (Spec H)">⬆ Push movie to dd_hub</button><button type="button" class="btn-cmd" id="btn-assemble-master" onclick="assembleEpisodeMaster()" style="font-size: 0.7rem; padding: 4px 10px; background: var(--accent); color: #fff; border: 1px solid var(--accent-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Stitch the merged per-clip segments, in clip order, into the 1920x1080 longform master (Spec H2 XXVII)">🎬 Assemble Master</button><button type="button" class="btn-cmd" id="btn-retrigger-manim" onclick="compositeRetrigger('manim')" style="font-size: 0.7rem; padding: 4px 10px; background: var(--accent-indigo); color: #fff; border: 1px solid var(--accent-indigo-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Pause the preview, re-render the Manim left pane only for this clip, re-stitch its segment (Spec H2 s4)">↻ Retrigger Manim-only</button>
                                     </div>
                                 </div>
 
@@ -210,7 +210,7 @@ a { color: var(--accent-indigo); }
             }
         }
 
-        function applyPlaybackSource() {
+        function applyPlaybackSource(forceReload = false) {
             const cleanId = beatsEpisode();
             const videoEl = document.getElementById('lf-studio-video-player');
             const noMediaEl = document.getElementById('lf-no-media-hint');
@@ -246,22 +246,24 @@ a { color: var(--accent-indigo); }
             if (hasMaster) {
                 if (noMediaEl) noMediaEl.style.display = 'none';
                 videoEl.style.display = 'block';
-                const targetSrc = lfTimelineIndex.video_url || `/api/beats/video?ep=${encodeURIComponent(cleanId)}`;
-                if (stripCacheBuster(videoEl.getAttribute('src')) !== stripCacheBuster(targetSrc)) {
+                const baseSrc = lfTimelineIndex.video_url || `/api/beats/video?ep=${encodeURIComponent(cleanId)}`;
+                const targetSrc = forceReload ? `${baseSrc}${baseSrc.includes('?') ? '&' : '?'}t=${Date.now()}` : baseSrc;
+                if (forceReload || stripCacheBuster(videoEl.getAttribute('src')) !== stripCacheBuster(targetSrc)) {
                     videoEl.src = targetSrc;
                 }
                 if (lfPlaybackMode === 'clip' && chInfo) {
                     seekVideoSafely(videoEl, chInfo.start);
                 }
             } else {
-                const targetSrc = `/api/beats/clip_media?ep=${encodeURIComponent(cleanId)}&clip_num=${lfActiveClipNum}`;
+                const baseSrc = `/api/beats/clip_media?ep=${encodeURIComponent(cleanId)}&clip_num=${lfActiveClipNum}`;
+                const targetSrc = forceReload ? `${baseSrc}&t=${Date.now()}` : baseSrc;
                 if (chInfo && chInfo.openable === false) {
                     videoEl.style.display = 'none';
                     if (noMediaEl) noMediaEl.style.display = 'block';
                 } else {
                     videoEl.style.display = 'block';
                     if (noMediaEl) noMediaEl.style.display = 'none';
-                    if (stripCacheBuster(videoEl.getAttribute('src')) !== stripCacheBuster(targetSrc)) {
+                    if (forceReload || stripCacheBuster(videoEl.getAttribute('src')) !== stripCacheBuster(targetSrc)) {
                         videoEl.src = targetSrc;
                     }
                 }
@@ -411,6 +413,9 @@ a { color: var(--accent-indigo); }
                 lfPlaybackMode = 'clip';
                 await loadCompositeTimeline();
                 await selectLfChapter(targetCh.clip_num, false);
+                if (typeof reattachActiveBackgroundJobs === 'function') {
+                    reattachActiveBackgroundJobs(cleanId);
+                }
                 if (mySeq !== _beatsSwitchSeq) return;
             } catch (err) {
                 console.error("Failed to initialize Longform Beat Studio:", err);
@@ -930,7 +935,10 @@ a { color: var(--accent-indigo); }
             let stageNote = '';
             let outcomeHtml = '';
             let artMtime = null;
+            let segMtime = null;
             let masterMtime = null;
+            let mergeStatus = null;
+            let activeDesignGroup = null;
             let hasManim = Boolean(chInfo && chInfo.has_beats);
             let stagesListHtml = '';
             let previewVideoHtml = '';
@@ -987,7 +995,11 @@ a { color: var(--accent-indigo); }
                     hasManim = true;
                     if (chInfo) chInfo.has_beats = true;
                 }
+                if (typeof data.segment_mtime === 'number') segMtime = data.segment_mtime;
                 if (typeof data.master_mtime === 'number') masterMtime = data.master_mtime;
+                if (data.merge_status && typeof data.merge_status === 'object') mergeStatus = data.merge_status;
+                if (data.active_design_group) activeDesignGroup = data.active_design_group;
+                else if (mergeStatus && mergeStatus.active_group) activeDesignGroup = mergeStatus.active_group;
             } catch (e) {
                 hasManim = false;
             }
@@ -995,9 +1007,29 @@ a { color: var(--accent-indigo); }
                 const mediaSrc = '/api/beats/clip_media?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum + '&source=manim' + (artMtime != null ? ('&t=' + Math.floor(artMtime)) : '');
                 previewVideoHtml = '<div style="margin-top:6px;margin-bottom:10px;"><video id="lf-manim-infographic-video" src="' + escapeHtml(mediaSrc) + '" controls preload="metadata" style="max-width:360px;width:100%;max-height:240px;background:#000;border-radius:6px;border:1px solid var(--border-color);display:block;"></video></div>';
             }
-            const statusLine = hasManim
-                ? ('Manim ready' + (stageNote ? ' - ' + stageNote : '') + ' - ' + escapeHtml(ep + '-' + cNum + '-manim.mp4'))
-                : 'No Manim yet';
+            let statusLine = 'No Manim yet';
+            let mergeBtnHtml = '';
+            if (hasManim) {
+                const mState = mergeStatus ? String(mergeStatus.state || '') : '';
+                const segDurVal = (mergeStatus && typeof mergeStatus.segment_duration === 'number') ? mergeStatus.segment_duration : null;
+                if (mState === 'merged') {
+                    const segDurTxt = (segDurVal != null) ? ('segment ' + segDurVal.toFixed(2) + 's') : 'segment ready';
+                    statusLine = 'Manim ready — merged (' + segDurTxt + (stageNote ? ' · ' + stageNote : '') + ') — ' + escapeHtml(ep + '-' + cNum + '-segment.mp4');
+                } else if (mState === 'waiting_for_mosaic') {
+                    statusLine = 'Manim ready — waiting for Mosaic run' + (stageNote ? ' (' + stageNote + ')' : '') + ' — ' + escapeHtml(ep + '-' + cNum + '-manim.mp4');
+                } else if (mState === 'merging') {
+                    statusLine = 'Manim ready — merging' + (stageNote ? ' (' + stageNote + ')' : '') + '…';
+                } else if (mState === 'needs_merge') {
+                    statusLine = 'Manim ready — Mosaic run available (merge pending)' + (stageNote ? ' (' + stageNote + ')' : '');
+                    mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">⚡ Merge now</button>';
+                } else if (mState === 'failed') {
+                    const errTxt = (mergeStatus && (mergeStatus.error || mergeStatus.reason)) ? String(mergeStatus.error || mergeStatus.reason) : 'merge failed';
+                    statusLine = 'Manim ready — merge failed: ' + escapeHtml(errTxt);
+                    mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">↻ Retry merge</button>';
+                } else {
+                    statusLine = 'Manim ready' + (stageNote ? ' - ' + stageNote : '') + ' - ' + escapeHtml(ep + '-' + cNum + '-manim.mp4');
+                }
+            }
             const headHtml = hasManim
                 ? ('<div style="font-size:1rem;font-weight:800;color:var(--text-main);margin-bottom:4px;">' + escapeHtml(title) + '</div>' +
                    (focusHtml ? '<div style="font-size:0.84rem;color:var(--text-main);">' + focusHtml + '</div>' : ''))
@@ -1005,15 +1037,16 @@ a { color: var(--accent-indigo); }
                    (focusHtml ? '<div style="font-size:0.84rem;color:var(--text-main);margin-bottom:8px;">' + focusHtml + '</div>' : '') +
                    '<div style="font-size:0.84rem;color:var(--text-main);">No Manim yet</div>');
             // Patch gate (stored state, survives reload): enabled when a Manim
-            // artifact exists and is newer than the master (or when no master
-            // exists yet, so a landed design enables the button per Spec H2).
+            // artifact or merged segment exists and is newer than the master
+            // (or when no master exists yet, so a landed design enables the button per Spec H2).
             let patchEnabled = false;
             let patchHintHtml = '';
             let patchTitle = '';
-            if (!hasManim || artMtime == null) {
+            const latestClipMtime = (segMtime != null && artMtime != null) ? Math.max(segMtime, artMtime) : (segMtime != null ? segMtime : artMtime);
+            if (!hasManim || latestClipMtime == null) {
                 patchTitle = 'Run Design this clip first';
                 patchHintHtml = 'Run Design this clip first.';
-            } else if (masterMtime == null || artMtime > masterMtime) {
+            } else if (masterMtime == null || latestClipMtime > masterMtime) {
                 patchEnabled = true;
                 patchTitle = 'Hot-patch ONLY the active chapter into the Master (takes a few minutes)';
                 if (masterMtime == null) patchHintHtml = 'No master to patch into yet.';
@@ -1032,12 +1065,13 @@ a { color: var(--accent-indigo); }
                 headHtml +
                 '</div>' +
                 '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:12px 16px;">' +
-                '<div style="font-size:0.78rem;color:var(--text-dark-secondary);margin-bottom:10px;">' + statusLine + '</div>' +
+                '<div id="lf-manim-status-line" style="font-size:0.78rem;color:var(--text-dark-secondary);margin-bottom:10px;">' + statusLine + '</div>' +
                 (hasManim ? stagesListHtml : '') +
                 (hasManim ? previewVideoHtml : '') +
                 (outcomeHtml ? '<div style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:6px;">' + outcomeHtml + '</div>' : '') +
                 '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">' +
                 '<button type="button" id="btn-design-this-clip" onclick="designArtifacts(' + "'clip'" + ')" style="background:var(--primary);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">Design this clip</button>' +
+                mergeBtnHtml +
                 '</div></div>' +
                 '<div id="lf-manim-patch-bar" style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
                 patchBtnHtml +
@@ -1046,26 +1080,56 @@ a { color: var(--accent-indigo); }
             if (typeof renderManimConfigurator === 'function') {
                 await renderManimConfigurator(cNum, loadedStoryboard, outcomeHtml);
             }
+            if (activeDesignGroup && !lfDesignPoll) {
+                pollDesignStatus(activeDesignGroup);
+            }
         }
 
 
         async function switchClipToManim() {
+            const cleanId = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
-            const switchBody = Object.assign({ ep: beatsEpisode(), clip_num: cNum }, collectConfiguratorPayload());
+            const hasSb = Boolean(lfConfigState && lfConfigState.has_storyboard);
+            const switchBody = Object.assign({
+                ep: cleanId,
+                clip_num: cNum,
+                rerender: hasSb,
+                force_regen: !hasSb
+            }, collectConfiguratorPayload());
+            setClipProgressState(cNum, { status: 'running', progress: 12, stage: 'starting Manim retrigger' });
             try {
-                showToast(`🔄 Switching Part ${cNum} to Manim...`);
-                const res = await fetch('/api/beats/manim_retrigger', {
+                showToast(`🔄 Retriggering Manim + composite merge for Part ${cNum}...`);
+                const res = await fetch('/api/beats/design_artifacts', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(switchBody)
                 });
                 const data = await res.json();
                 if (!res.ok || data.success === false) throw new Error(data.error || 'Manim generation failed');
-                lfChapterLRU.delete(cNum);
-                await selectLfChapter(cNum, false);
-                showToast(`✅ Manim storyboard ready for Part ${cNum}`);
+                pollDesignStatus(data.group);
             } catch (e) {
-                showToast('❌ Switch to Manim failed: ' + e.message);
+                setClipProgressState(cNum, null);
+                showToast('❌ Retrigger Manim failed: ' + e.message);
+            }
+        }
+
+        async function triggerClipMerge(clipNum) {
+            const cleanId = beatsEpisode();
+            const cNum = normClipNum(clipNum != null ? clipNum : lfActiveClipNum);
+            setClipProgressState(cNum, { status: 'running', progress: 80, stage: 'merging' });
+            try {
+                const res = await fetch('/api/beats/merge_clip', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ep: cleanId, clip_num: cNum })
+                });
+                const data = await res.json();
+                if (!res.ok || data.success === false) throw new Error(data.error || `HTTP ${res.status}`);
+                showToast(`Merging composite segment for Part ${cNum}...`);
+                if (data.group) pollDesignStatus(data.group);
+            } catch (e) {
+                setClipProgressState(cNum, null);
+                showToast('Merge failed: ' + e.message);
             }
         }
 
@@ -1129,10 +1193,11 @@ a { color: var(--accent-indigo); }
 
         }
 
-        // ===== Spec H2 sections 3+4: Design artifacts + retrigger + composite timeline =====
+        // ===== Spec H2 sections 3+4 & XXVII: Per-clip Manim+Mosaic merge + Assemble Master + retrigger =====
         // Any episode (generalized from 249-only). The push endpoint and gate below are UNCHANGED.
         let lfComposite = null;
         let lfDesignPoll = null;
+        let lfAssemblePoll = null;
         let lfActiveJobsByClip = {};
 
         function setClipProgressState(clipNum, jobSnap) {
@@ -1150,6 +1215,8 @@ a { color: var(--accent-indigo); }
             const activeJob = lfActiveJobsByClip[c] || null;
             const rerenderBtn = document.getElementById('btn-rerender-manim');
             const designBtn = document.getElementById('btn-design-this-clip');
+            const retriggerBtn = document.getElementById('btn-retrigger-manim');
+            const mergeBtn = document.getElementById('btn-merge-this-clip');
             const statusEl = document.getElementById('lf-rerender-progress-status');
             if (activeJob) {
                 const pct = Math.max(5, Math.min(99, Number(activeJob.progress || 15)));
@@ -1173,6 +1240,26 @@ a { color: var(--accent-indigo); }
                     }
                     designBtn.innerHTML = `⏳ ${pct}% (${escapeHtml(stg)})`;
                     designBtn.disabled = true;
+                }
+                if (retriggerBtn) {
+                    if (typeof retriggerBtn.classList !== 'undefined' && retriggerBtn.classList.add) {
+                        retriggerBtn.classList.add('btn-mosaic-progress');
+                    }
+                    if (retriggerBtn.style && retriggerBtn.style.setProperty) {
+                        retriggerBtn.style.setProperty('--progress', pct + '%');
+                    }
+                    retriggerBtn.innerHTML = `⏳ ${pct}% (${escapeHtml(stg)})`;
+                    retriggerBtn.disabled = true;
+                }
+                if (mergeBtn) {
+                    if (typeof mergeBtn.classList !== 'undefined' && mergeBtn.classList.add) {
+                        mergeBtn.classList.add('btn-mosaic-progress');
+                    }
+                    if (mergeBtn.style && mergeBtn.style.setProperty) {
+                        mergeBtn.style.setProperty('--progress', pct + '%');
+                    }
+                    mergeBtn.innerHTML = `⏳ ${pct}% (${escapeHtml(stg)})`;
+                    mergeBtn.disabled = true;
                 }
                 if (statusEl) {
                     statusEl.style.display = 'block';
@@ -1204,6 +1291,25 @@ a { color: var(--accent-indigo); }
                     designBtn.innerHTML = 'Design this clip';
                     designBtn.disabled = false;
                 }
+                if (retriggerBtn) {
+                    if (typeof retriggerBtn.classList !== 'undefined' && retriggerBtn.classList.remove) {
+                        retriggerBtn.classList.remove('btn-mosaic-progress');
+                    }
+                    if (retriggerBtn.style && retriggerBtn.style.removeProperty) {
+                        retriggerBtn.style.removeProperty('--progress');
+                    }
+                    retriggerBtn.innerHTML = '↻ Retrigger Manim-only';
+                    retriggerBtn.disabled = false;
+                }
+                if (mergeBtn) {
+                    if (typeof mergeBtn.classList !== 'undefined' && mergeBtn.classList.remove) {
+                        mergeBtn.classList.remove('btn-mosaic-progress');
+                    }
+                    if (mergeBtn.style && mergeBtn.style.removeProperty) {
+                        mergeBtn.style.removeProperty('--progress');
+                    }
+                    mergeBtn.disabled = false;
+                }
                 if (statusEl) {
                     statusEl.style.display = 'none';
                     statusEl.textContent = '';
@@ -1228,17 +1334,13 @@ a { color: var(--accent-indigo); }
         }
 
         async function designArtifacts(scope) {
-            // Spec H2 s3: ONE deliberate start; the server fans out one design
-            // call per clip as queued background jobs with per-clip progress.
+            // Spec H2 XXVII Part A/C: Per-clip Manim design + automatic composite
+            // segment merge ONLY. Episode-wide batch is removed.
             const cleanId = beatsEpisode();
-            const body = { ep: cleanId };
-            if (scope === 'clip') {
-                body.clip_num = normClipNum(lfActiveClipNum);
-                Object.assign(body, collectConfiguratorPayload());
-            }
-            const chCount = (lfComposite && lfComposite.chapters) ? lfComposite.chapters.length : null;
-            const what = (scope === 'clip') ? `Part ${body.clip_num}` : (chCount ? `all ${chCount} clips of ep ${cleanId}` : `all clips of ep ${cleanId}`);
-            if (!confirm(`Design the Manim artifact for ${what}? One deliberate start, background queue.`)) return;
+            const cNum = normClipNum(lfActiveClipNum);
+            const body = Object.assign({ ep: cleanId, clip_num: cNum }, collectConfiguratorPayload());
+            if (!confirm(`Design the Manim artifact for Part ${cNum}? Runs in the background and automatically merges the clip segment.`)) return;
+            setClipProgressState(cNum, { status: 'running', progress: 12, stage: 'starting design' });
             try {
                 const res = await fetch('/api/beats/design_artifacts', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1246,9 +1348,12 @@ a { color: var(--accent-indigo); }
                 });
                 const data = await res.json();
                 if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-                showToast(`Design started: ${data.planned} clip(s) queued in the background.`);
+                showToast(`Design started: Part ${cNum} queued in the background.`);
                 pollDesignStatus(data.group);
-            } catch (e) { showToast('Design start failed: ' + e.message); }
+            } catch (e) {
+                setClipProgressState(cNum, null);
+                showToast('Design start failed: ' + e.message);
+            }
         }
 
         async function renderDesignStatus(group) {
@@ -1266,17 +1371,29 @@ a { color: var(--accent-indigo); }
                 if (panel) {
                     panel.style.display = 'block';
                     const epTag = ((String(group).match(/^h2-(\d+)-/) || [])[1]) || beatsEpisode();
-                    let html = `<b>Design ${escapeHtml(group)} (ep ${escapeHtml(epTag)}):</b> ${done}/${data.jobs.length} clips rendered`;
+                    let html = `<b>Design ${escapeHtml(group)} (ep ${escapeHtml(epTag)}):</b> ${done}/${data.jobs.length} clip(s) finished`;
                     const active = data.jobs.filter(j => j.status !== 'done' && j.status !== 'failed');
                     for (const j of active) {
                         const pct = (j.progress === undefined || j.progress === null) ? '' : ` — ${j.progress}%`;
                         const stg = j.stage ? ` (${escapeHtml(String(j.stage))})` : '';
                         html += `<br>Part ${j.clip}: ${escapeHtml(j.status)}${stg}${pct}`;
                     }
+                    for (const j of data.jobs.filter(x => x.status === 'done')) {
+                        if (j.merge_state === 'merged') {
+                            const durStr = (typeof j.segment_duration === 'number') ? ` (${j.segment_duration.toFixed(2)}s)` : '';
+                            html += `<br>Part ${j.clip}: merged${escapeHtml(durStr)}`;
+                        } else if (j.merge_state === 'waiting_for_mosaic') {
+                            html += `<br>Part ${j.clip}: waiting for Mosaic run`;
+                        }
+                    }
                     if (failed.length) {
                         html += `<br>Exceptions only: ${failed.map(j => `Part ${j.clip}: ${escapeHtml(j.error || 'failed')}`).join('; ')}`;
                     } else if (data.finished) {
-                        html += `<br>All clips designed — no exceptions.`;
+                        if (data.reassemble_note) {
+                            html += `<br>${escapeHtml(data.reassemble_note)}`;
+                        } else {
+                            html += `<br>Clip ready — no exceptions.`;
+                        }
                     }
                     panel.innerHTML = html;
                 }
@@ -1292,9 +1409,19 @@ a { color: var(--accent-indigo); }
                         }
                         showToast(`Design failed (${failed.length}): ${errSummary}`);
                     } else {
-                        showToast('Design finished — no exceptions.');
+                        const firstDone = (data.jobs || []).find(j => j.status === 'done');
+                        if (firstDone && firstDone.merge_state === 'waiting_for_mosaic') {
+                            showToast(`Part ${firstDone.clip}: Manim ready — waiting for Mosaic run.`);
+                        } else if (firstDone && firstDone.merge_state === 'merged') {
+                            showToast(`Part ${firstDone.clip}: Manim + Mosaic segment merged.`);
+                        } else {
+                            showToast('Design finished — no exceptions.');
+                        }
                     }
-                    try { await selectLfChapter(lfActiveClipNum, false); } catch (e) {}
+                    try {
+                        await selectLfChapter(lfActiveClipNum, false);
+                        applyPlaybackSource(true);
+                    } catch (e) {}
                     return true;
                 }
                 return false;
@@ -1307,6 +1434,7 @@ a { color: var(--accent-indigo); }
         }
 
         async function pollDesignStatus(group) {
+            if (!group) return;
             if (lfDesignPoll) { clearInterval(lfDesignPoll); lfDesignPoll = null; }
             if (await renderDesignStatus(group)) return;
             lfDesignPoll = setInterval(async () => {
@@ -1314,9 +1442,156 @@ a { color: var(--accent-indigo); }
             }, 1000);
         }
 
+        function setAssembleButtonProgress(jobSnap) {
+            const btn = document.getElementById('btn-assemble-master');
+            if (!btn) return;
+            if (jobSnap && !jobSnap.finished && jobSnap.status !== 'done' && jobSnap.status !== 'failed' && jobSnap.status !== 'idle') {
+                const pct = Math.max(5, Math.min(99, Number(jobSnap.progress || 10)));
+                const stg = jobSnap.stage ? String(jobSnap.stage) : 'assembling';
+                if (typeof btn.classList !== 'undefined' && btn.classList.add) {
+                    btn.classList.add('btn-mosaic-progress');
+                }
+                if (btn.style && btn.style.setProperty) {
+                    btn.style.setProperty('--progress', pct + '%');
+                }
+                btn.innerHTML = `⏳ Assembling… ${pct}% (${escapeHtml(stg)})`;
+                btn.disabled = true;
+            } else {
+                if (typeof btn.classList !== 'undefined' && btn.classList.remove) {
+                    btn.classList.remove('btn-mosaic-progress');
+                }
+                if (btn.style && btn.style.removeProperty) {
+                    btn.style.removeProperty('--progress');
+                }
+                btn.innerHTML = '🎬 Assemble Master';
+                btn.disabled = false;
+            }
+        }
+
+        function renderAssembleRefusalPanel(ep, errorMsg, missingClips) {
+            const panel = document.getElementById('h2-design-panel');
+            if (!panel) return;
+            panel.style.display = 'block';
+            const items = Array.isArray(missingClips) ? missingClips : [];
+            let html = `<b>Assemble Master refused (ep ${escapeHtml(String(ep))}):</b> ${escapeHtml(String(errorMsg || 'One or more clips are not merged yet.'))}`;
+            if (items.length > 0) {
+                html += '<ul style="margin:6px 0 0 18px;padding:0;">' +
+                    items.map(m => `<li><b>Part ${escapeHtml(String(m.clip))} (${escapeHtml(String(m.title || ''))}):</b> ${escapeHtml(String(m.reason || 'not merged yet'))}</li>`).join('') +
+                    '</ul>';
+            }
+            panel.innerHTML = html;
+        }
+
+        async function renderAssembleStatus(jobId) {
+            const panel = document.getElementById('h2-design-panel');
+            try {
+                const res = await fetch(`/api/beats/assemble_status?job=${encodeURIComponent(jobId)}`);
+                const data = await res.json();
+                if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+                setAssembleButtonProgress(data);
+                if (panel && data.status !== 'idle') {
+                    panel.style.display = 'block';
+                    if (data.status === 'failed') {
+                        renderAssembleRefusalPanel(data.ep || beatsEpisode(), data.error, data.missing_clips);
+                    } else if (data.finished && data.status === 'done') {
+                        const det = data.detail || {};
+                        const durTxt = (typeof det.total_duration === 'number') ? ` (${formatDuration(det.total_duration)})` : '';
+                        panel.innerHTML = `<b>Assemble Master (${escapeHtml(String(data.ep || beatsEpisode()))}):</b> Master ready${escapeHtml(durTxt)} — ${escapeHtml(String(det.master_path || ''))}`;
+                    } else {
+                        const pct = (data.progress != null) ? `${data.progress}%` : '';
+                        const stg = data.stage ? ` (${escapeHtml(String(data.stage))})` : '';
+                        panel.innerHTML = `<b>Assemble Master (${escapeHtml(String(data.ep || beatsEpisode()))}):</b> ${escapeHtml(String(data.status || 'running'))}${stg} ${pct}`;
+                    }
+                }
+                if (data.finished) {
+                    setAssembleButtonProgress(null);
+                    if (data.status === 'failed') {
+                        showToast('❌ Assemble Master refused: ' + (data.error || 'missing merged segments'));
+                    } else {
+                        showToast('✅ Longform master assembled! Play Full is now enabled.');
+                        try {
+                            const cleanId = beatsEpisode();
+                            const idxRes = await fetch(`/api/beats/index?ep=${encodeURIComponent(cleanId)}`);
+                            if (idxRes.ok) {
+                                lfTimelineIndex = await idxRes.json();
+                            }
+                            await loadCompositeTimeline();
+                            applyPlaybackSource(true);
+                            await selectLfChapter(lfActiveClipNum, false);
+                        } catch (e) {}
+                    }
+                    return true;
+                }
+                return false;
+            } catch (e) {
+                setAssembleButtonProgress(null);
+                if (panel) { panel.style.display = 'block'; panel.innerText = 'Assemble status: ' + e.message; }
+                return true;
+            }
+        }
+
+        async function pollAssembleStatus(jobId) {
+            if (!jobId) return;
+            if (lfAssemblePoll) { clearInterval(lfAssemblePoll); lfAssemblePoll = null; }
+            if (await renderAssembleStatus(jobId)) return;
+            lfAssemblePoll = setInterval(async () => {
+                if (await renderAssembleStatus(jobId)) { clearInterval(lfAssemblePoll); lfAssemblePoll = null; }
+            }, 800);
+        }
+
+        async function assembleEpisodeMaster() {
+            const cleanId = beatsEpisode();
+            setAssembleButtonProgress({ finished: false, status: 'running', progress: 5, stage: 'checking segments' });
+            try {
+                const res = await fetch('/api/beats/assemble_master', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ep: cleanId })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    setAssembleButtonProgress(null);
+                    renderAssembleRefusalPanel(cleanId, data.error, data.missing_clips);
+                    showToast('❌ ' + (data.error || `HTTP ${res.status}`));
+                    return;
+                }
+                if (data.job_id) {
+                    showToast(`🎬 Assembling longform master for ep ${cleanId}...`);
+                    pollAssembleStatus(data.job_id);
+                } else {
+                    setAssembleButtonProgress(null);
+                }
+            } catch (e) {
+                setAssembleButtonProgress(null);
+                showToast('Assemble Master failed: ' + e.message);
+            }
+        }
+
+        async function reattachActiveBackgroundJobs(ep) {
+            const cleanId = ep || beatsEpisode();
+            try {
+                const dRes = await fetch(`/api/beats/design_status?ep=${encodeURIComponent(cleanId)}`);
+                if (dRes.ok) {
+                    const dData = await dRes.json();
+                    if (dData && dData.active && dData.group) {
+                        pollDesignStatus(dData.group);
+                    }
+                }
+            } catch (e) {}
+            try {
+                const aRes = await fetch(`/api/beats/assemble_status?ep=${encodeURIComponent(cleanId)}`);
+                if (aRes.ok) {
+                    const aData = await aRes.json();
+                    if (aData && aData.active && aData.job_id) {
+                        pollAssembleStatus(aData.job_id);
+                    }
+                }
+            } catch (e) {}
+        }
+
         async function compositeRetrigger(side) {
-            // Spec H2 s4: pause the longform preview, retrigger Manim for
-            // the active clip (left pane only). Mosaic runs happen in Cutroom.
+            // Spec H2 s4 / XXVII Part C: pause the longform preview, retrigger
+            // Manim for the active clip (left pane only) and re-merge its segment.
             const cleanId = beatsEpisode();
             const videoEl = document.getElementById('lf-studio-video-player');
             if (videoEl && !videoEl.paused) videoEl.pause();

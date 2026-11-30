@@ -81,6 +81,27 @@ H2_EPISODE = "249"
 H2_DESIGN_GROUPS = {}
 H2_DESIGN_LOCK = threading.Lock()
 H2_DESIGN_SEQ = [0]
+H2_ASSEMBLE_JOBS = {}
+H2_ASSEMBLE_LOCK = threading.Lock()
+H2_ASSEMBLE_SEQ = [0]
+H2_CLIP_MERGE_LOCK = threading.Lock()
+H2_CLIP_MERGE_ACTIVE = set()
+H2_CLIP_MERGE_OUTCOMES = {}  # (str(ep), int(clip_num)) -> dict
+
+
+def _h2_record_merge_outcome(ep, clip_num, **kw):
+    key = (str(ep), int(clip_num))
+    with H2_CLIP_MERGE_LOCK:
+        cur = dict(H2_CLIP_MERGE_OUTCOMES.get(key) or {})
+        cur.update(kw)
+        cur["updated_at"] = time.time()
+        H2_CLIP_MERGE_OUTCOMES[key] = cur
+
+
+def _h2_get_merge_outcome(ep, clip_num):
+    key = (str(ep), int(clip_num))
+    with H2_CLIP_MERGE_LOCK:
+        return dict(H2_CLIP_MERGE_OUTCOMES.get(key) or {})
 
 
 def _h2_refused(ep):
@@ -174,11 +195,212 @@ def _h2_verify_manim_video_landed(ep, clip_num):
     return existing[0]
 
 
-def _h2_run_design_group(group_id):
-    """Background worker: one design call per clip, sequential queue.
+def _h2_merge_clip_after_manim(ep, clip_num, job=None):
+    """Run the per-clip Manim + Mosaic 1920x1080 composite merge after Manim lands
+    (or when a Mosaic run lands for a clip that already has Manim).
 
-    Forwards each clip to the curator's manual Manim path (the same path as
-    the existing manim_retrigger button). Never touches Mosaic."""
+    Updates `job` progress (80% -> 100%) and stage ('merging' -> 'merged' /
+    'waiting for Mosaic run') when `job` is passed, and records the outcome in
+    H2_CLIP_MERGE_OUTCOMES so GET /api/beats/storyboard can reattach to it if
+    the user navigated away.
+    """
+    import spec_h2_composite_assembler as _h2a
+    ep = str(ep)
+    c_num = int(clip_num)
+    key = (ep, c_num)
+    with H2_CLIP_MERGE_LOCK:
+        H2_CLIP_MERGE_ACTIVE.add(key)
+    try:
+        clips = _h2_load_episode_plan_clips(ep)
+        t_clip = next((c for c in clips if int(c.get("num", -1)) == c_num), None)
+        if t_clip is None:
+            raise RuntimeError(f"clip {c_num} not found in episode_{ep} plan")
+
+        def _on_merge_prog(pct_merge, stg_label):
+            overall_pct = min(99, 80 + int(0.20 * float(pct_merge)))
+            if job is not None:
+                with H2_DESIGN_LOCK:
+                    job["progress"] = overall_pct
+                    job["stage"] = f"merging ({stg_label})" if stg_label != "merged" else "merged"
+            _h2_record_merge_outcome(
+                ep, c_num,
+                merge_state="merging",
+                progress=overall_pct,
+                stage=f"merging ({stg_label})",
+                error="",
+            )
+
+        if job is not None:
+            with H2_DESIGN_LOCK:
+                job["progress"] = 80
+                job["stage"] = "merging"
+        _h2_record_merge_outcome(
+            ep, c_num,
+            merge_state="merging",
+            progress=80,
+            stage="merging",
+            error="",
+        )
+
+        merge_res = _h2a.merge_clip_segment(
+            ep, t_clip, len(clips), DDMA_DIR, DD_HUB_ROOT,
+            on_progress=_on_merge_prog,
+        )
+        m_status = merge_res.get("status")
+        if m_status == "waiting_for_mosaic":
+            if job is not None:
+                with H2_DESIGN_LOCK:
+                    job["progress"] = 100
+                    job["stage"] = "waiting for Mosaic run"
+                    job["merge_state"] = "waiting_for_mosaic"
+            _h2_record_merge_outcome(
+                ep, c_num,
+                merge_state="waiting_for_mosaic",
+                progress=100,
+                stage="waiting for Mosaic run",
+                reason=merge_res.get("reason", "waiting for Mosaic run"),
+                segment_path=None,
+                segment_duration=None,
+                error="",
+            )
+        else:
+            if job is not None:
+                with H2_DESIGN_LOCK:
+                    job["progress"] = 100
+                    job["stage"] = "merged"
+                    job["merge_state"] = "merged"
+                    job["segment_path"] = merge_res.get("segment_path")
+                    job["segment_duration"] = merge_res.get("duration")
+            _h2_record_merge_outcome(
+                ep, c_num,
+                merge_state="merged",
+                progress=100,
+                stage="merged",
+                reason="segment ready",
+                segment_path=merge_res.get("segment_path"),
+                segment_duration=merge_res.get("duration"),
+                error="",
+            )
+        return merge_res
+    except Exception as me:
+        try:
+            _rd = _h2a.inspect_clip_merge_readiness(ep, t_clip if "t_clip" in locals() and t_clip else {"num": c_num}, DDMA_DIR, DD_HUB_ROOT)
+        except Exception:
+            _rd = {}
+        _h2_record_merge_outcome(
+            ep, c_num,
+            status="failed",
+            merge_state="failed",
+            progress=100,
+            stage="merge failed",
+            error=str(me)[:500],
+            manim_mtime=_rd.get("manim_mtime"),
+            run_mtime=_rd.get("run_mtime"),
+        )
+        raise
+    finally:
+        with H2_CLIP_MERGE_LOCK:
+            H2_CLIP_MERGE_ACTIVE.discard(key)
+
+
+def _h2_spawn_auto_merge_if_needed(ep, clip_num):
+    """Spawn a background per-clip merge when a clip has BOTH Manim and a Mosaic run
+    file (e.g. the Mosaic run landed in Cutroom after Manim was designed, A5)
+    and no merge is currently active for that clip."""
+    ep = str(ep)
+    c_num = int(clip_num)
+    key = (ep, c_num)
+    with H2_CLIP_MERGE_LOCK:
+        if key in H2_CLIP_MERGE_ACTIVE:
+            return None
+    with H2_DESIGN_LOCK:
+        H2_DESIGN_SEQ[0] += 1
+        group_id = f"h2-{ep}-{H2_DESIGN_SEQ[0]}"
+        job = {
+            "clip": c_num,
+            "status": "running",
+            "progress": 80,
+            "stage": "merging",
+            "merge_only": True,
+        }
+        H2_DESIGN_GROUPS[group_id] = {
+            "ep": ep,
+            "finished": False,
+            "jobs": [job],
+        }
+
+    def _bg_merge():
+        try:
+            res = _h2_merge_clip_after_manim(ep, c_num, job=job)
+            with H2_DESIGN_LOCK:
+                job["status"] = "done"
+                job["detail"] = {"merge": res}
+        except Exception as e:
+            with H2_DESIGN_LOCK:
+                job["status"] = "failed"
+                job["error"] = str(e)[:500]
+        finally:
+            with H2_DESIGN_LOCK:
+                H2_DESIGN_GROUPS[group_id]["finished"] = True
+
+    threading.Thread(target=_bg_merge, daemon=True).start()
+    return group_id
+
+
+def _h2_run_assemble_job(job_id):
+    """Background worker for Assemble Master (Spec H2 XXVII Part B).
+
+    Stitches the already-merged per-clip segments in clip order into the
+    episode's longform master slot with live percentage completion."""
+    import spec_h2_composite_assembler as _h2a
+    with H2_ASSEMBLE_LOCK:
+        job = H2_ASSEMBLE_JOBS.get(job_id)
+    if not job:
+        return
+    ep = str(job["ep"])
+    try:
+        with H2_ASSEMBLE_LOCK:
+            job["status"] = "running"
+            job["progress"] = 5
+            job["stage"] = "loading episode plan"
+        clips = _h2_load_episode_plan_clips(ep)
+
+        def _on_prog(pct, stg):
+            with H2_ASSEMBLE_LOCK:
+                job["progress"] = int(pct)
+                job["stage"] = str(stg)
+
+        res = _h2a.assemble_episode_master_from_segments(
+            ep, clips, DDMA_DIR, DD_HUB_ROOT, on_progress=_on_prog)
+        try:
+            import archetype_studio
+            archetype_studio._LF_INTERVALS_CACHE.clear()
+        except Exception:
+            pass
+        with H2_ASSEMBLE_LOCK:
+            job["status"] = "done"
+            job["progress"] = 100
+            job["stage"] = "master ready"
+            job["detail"] = res
+    except Exception as e:
+        with H2_ASSEMBLE_LOCK:
+            job["status"] = "failed"
+            job["stage"] = "refused" if getattr(e, "missing_clips", None) else "failed"
+            job["error"] = str(e)[:800]
+            job["missing_clips"] = getattr(e, "missing_clips", None) or []
+    finally:
+        with H2_ASSEMBLE_LOCK:
+            job["finished"] = True
+
+
+def _h2_run_design_group(group_id):
+    """Background worker for per-clip Manim design/render + automatic Manim+Mosaic merge.
+
+    Forwards the clip to the curator's manual Manim path, verifies the Manim
+    video landed, and immediately runs the per-clip 1920x1080 composite merge
+    (Part A) in the same background job so the initiating button shows percentage
+    completion through both Manim render (0-80%) and composite merge (80-100%).
+    Never touches Mosaic."""
     import spec_h_composite_longform as spec_h
     grp = H2_DESIGN_GROUPS.get(group_id)
     if not grp:
@@ -230,7 +452,7 @@ def _h2_run_design_group(group_id):
                 raise RuntimeError(
                     str((accept or {}).get("error", "curator refused async"))[:500])
             with H2_DESIGN_LOCK:
-                job["progress"] = 15
+                job["progress"] = 12
                 job["stage"] = "designed"
                 if isinstance(accept.get("design"), dict):
                     job["detail"] = {"design": accept.get("design"),
@@ -256,7 +478,8 @@ def _h2_run_design_group(group_id):
                     continue
                 with H2_DESIGN_LOCK:
                     try:
-                        job["progress"] = int(st.get("progress", job.get("progress", 0)) or 0)
+                        raw_p = int(st.get("progress", job.get("progress", 0)) or 0)
+                        job["progress"] = min(78, max(12, int(raw_p * 0.78)))
                     except Exception:
                         pass
                     job["stage"] = str(st.get("stage", job.get("stage", "")))
@@ -272,6 +495,11 @@ def _h2_run_design_group(group_id):
             if isinstance(final, dict) and final.get("success") is False:
                 raise RuntimeError(str(final.get("error", "curator refused"))[:500])
             _h2_verify_manim_video_landed(grp["ep"], job["clip"])
+            # Part A (Spec H2 XXVII): Manim is ready -> automatically transition to "merging"
+            merge_info = _h2_merge_clip_after_manim(grp["ep"], job["clip"], job=job)
+            if isinstance(final, dict):
+                final = dict(final)
+                final["merge"] = merge_info
             with H2_DESIGN_LOCK:
                 job["status"] = "done"
                 job["detail"] = final
@@ -311,12 +539,17 @@ def _h2_design_stale_report(grp):
                 out["design_reports"].append({"clip": job.get("clip"), "report": rep})
             if job.get("status") != "done":
                 continue
+            _seg_art = DDMA_DIR / "clips" / f"{ep}-{job.get('clip')}-segment.mp4"
             _local_art = DDMA_DIR / "clips" / ((str(ep) + "-") + (str(job.get("clip")) + "-manim.mp4"))
+            try:
+                _seg_ok = _seg_art.exists() and _seg_art.stat().st_size > 0
+            except Exception:
+                _seg_ok = False
             try:
                 _local_ok = _local_art.exists()
             except Exception:
                 _local_ok = False
-            art = _local_art if _local_ok else find_clip_media(ep, job.get("clip"))
+            art = _seg_art if _seg_ok else (_local_art if _local_ok else find_clip_media(ep, job.get("clip")))
             try:
                 art_mtime = art.stat().st_mtime if art is not None else None
             except Exception:
@@ -327,8 +560,8 @@ def _h2_design_stale_report(grp):
                 j.get("status") == "done" for j in grp.get("jobs", [])) and master_mtime is None):
             out["master_stale"] = True
             out["reassemble_note"] = ("Master is stale: clips " + ",".join(
-                str(c) for c in out["changed_clips"]) + " have fresh Manim. Re-assemble manually "
-                "(Patch / re-assemble path), re-gate, then push manually. Nothing was auto-assembled or pushed.")
+                str(c) for c in out["changed_clips"]) + " have fresh Manim / merged segments. Re-assemble manually "
+                "(Assemble Master / Patch path), re-gate, then push manually. Nothing was auto-assembled or pushed.")
     except Exception:
         pass
     return out
@@ -337,13 +570,12 @@ def _h2_design_stale_report(grp):
 def _h2_patch_clip(ep, clip_num):
     """Manual-trigger H2 segment re-stitch for one clip of episode <ep>.
 
-    Rebuilds ONLY that clip composite segment (fresh Manim
-    infographic + Mosaic run + strip + karaoke, per the H2
-    assembler) and splices it into the <ep> master behind a
-    duration gate. No auto-assemble: runs only on the manual
-    Patch trigger. Returns (ok, message_or_error). Missing
-    inputs are a reported refusal, never a substitution (never
-    another episode's files).
+    Rebuilds ONLY that clip composite segment into the canonical per-clip
+    segment path (fresh Manim infographic + Mosaic run + strip + karaoke,
+    per Spec H2 XXVII Part A) and splices it into the <ep> master behind a
+    duration gate. No auto-assemble: runs only on the manual Patch trigger.
+    Returns (ok, message_or_error). Missing inputs are a reported refusal,
+    never a substitution (never another episode's files).
     """
     try:
         n = int(clip_num)
@@ -357,27 +589,28 @@ def _h2_patch_clip(ep, clip_num):
         t_clip = next((c for c in clips if str(c.get("num")) == str(n)), None)
         if t_clip is None:
             return False, "clip " + str(n) + " not in episode_" + ep + " plan (refused, never substituted)"
-        chrome = DDMA_DIR / "assets" / ("chrome_" + ep + ".png")
-        strip = DDMA_DIR / "assets" / ("strip_" + ep + ".mp4")
-        if not chrome.exists() or not strip.exists():
-            return False, ep + " frame assets missing (refused, never substituted)"
-        art = DDMA_DIR / "clips" / (ep + "-" + str(n) + "-infographic.mp4")
-        if not art.exists() or art.stat().st_size <= 0:
-            return False, "clip " + str(n) + " has no Manim infographic yet (design it first; refused, never substituted)"
-        rid = t_clip.get("mosaic_run_id")
-        inputs = _h2a.resolve_segment_inputs(ep, n, rid, str(art), str(DD_HUB_ROOT), str(chrome), str(strip))
-        dur = _h2a.clip_composite_duration(t_clip, ep, str(DD_HUB_ROOT))
-        words = [(float(w.get("start", 0)), float(w.get("end", 0)), str(w.get("word", ""))) for w in (t_clip.get("_caption_words") or [])]
-        if not words:
-            return False, "clip " + str(n) + " has no caption words (refused, never a silent fallback)"
+        merge_res = _h2a.merge_clip_segment(
+            ep=ep,
+            clip=t_clip,
+            total_clips=len(clips),
+            ddma_dir=DDMA_DIR,
+            dd_hub_root=DD_HUB_ROOT,
+            require_mosaic_run=True,
+        )
+        seg = Path(merge_res["segment_path"])
+        dur = float(merge_res["duration"])
+        _h2_record_merge_outcome(
+            ep, n,
+            status="merged",
+            merge_state="merged",
+            progress=100,
+            stage="merged",
+            segment_path=str(seg),
+            segment_duration=dur,
+            error="",
+        )
         work = DDMA_DIR / "scratch" / (ep + "-patch")
         work.mkdir(parents=True, exist_ok=True)
-        _h2a.write_caption_ass(str(work), n, words, dur)
-        seg = work / ("seg_" + str(n) + ".mp4")
-        cmd = _h2a.build_segment_cmd(ep, n, inputs, dur, str(seg), str(work / ("vf_" + str(n) + ".txt")), total_clips=len(clips))
-        r = subprocess.run(cmd, capture_output=True, text=True, cwd=str(work))
-        if r.returncode != 0 or not seg.exists():
-            return False, "segment render failed: " + (r.stderr or r.stdout)[-500:]
         master = _h2_composite_master(ep)
         if master is None or not master.exists():
             return False, ep + " master missing (refused)"
@@ -444,8 +677,28 @@ def find_master_video(clean_id):
 
 
 def find_clip_media(clean_id, clip_num):
-    """Locate clip-level MP4 or audio segment for middle-pane Clip playback (D3)."""
+    """Locate clip-level MP4 or audio segment for middle-pane Clip playback (D3 / Spec H2 XXVII A4).
+
+    Prefers the merged 1920x1080 composite segment ({ep}-{c}-segment.mp4) when
+    present so 'Play Clip' in the top player serves the merged composite
+    (Manim left, Mosaic right, strip, captions, footer) as soon as the
+    per-clip merge finishes.
+    """
     c = int(clip_num)
+    seg_candidates = []
+    for idx, p in enumerate((
+        DDMA_DIR / "clips" / f"{clean_id}-{c}-segment.mp4",
+        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-segment.mp4",
+    )):
+        try:
+            if p.exists() and p.stat().st_size > 0:
+                seg_candidates.append((round(p.stat().st_mtime, 3), -idx, p))
+        except Exception:
+            pass
+    if seg_candidates:
+        seg_candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return seg_candidates[0][2]
+
     candidates = [
         DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-manim.mp4",
         DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-infographic.mp4",
@@ -864,6 +1117,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             # gate: designed-but-unpatched <=> artifact newer than master).
             art_mtime = None
             master_mtime = None
+            segment_mtime = None
+            merge_status = None
+            active_design_group = None
             try:
                 _mtimes = []
                 for _art in (
@@ -879,12 +1135,73 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 _master = _h2_composite_master(ep)
                 if _master is not None and _master.exists():
                     master_mtime = _master.stat().st_mtime
+                import spec_h2_composite_assembler as _h2a
+                _clips = _h2_load_episode_plan_clips(ep)
+                _t_clip = next((c for c in _clips if int(c.get("num", -1)) == int(clip_num)), {}) or {"num": clip_num}
+                readiness = _h2a.inspect_clip_merge_readiness(ep, _t_clip, DDMA_DIR, DD_HUB_ROOT)
+                segment_mtime = readiness.get("segment_mtime")
+                with H2_DESIGN_LOCK:
+                    for _gid, _grp in reversed(list(H2_DESIGN_GROUPS.items())):
+                        if str(_grp.get("ep")) == str(ep) and not _grp.get("finished"):
+                            if any(int(_j.get("clip", -1)) == int(clip_num)
+                                   and _j.get("status") not in ("done", "failed")
+                                   for _j in _grp.get("jobs", [])):
+                                active_design_group = _gid
+                                break
+                _last_outcome = _h2_get_merge_outcome(ep, clip_num)
+                with H2_CLIP_MERGE_LOCK:
+                    _is_merging = (str(ep), int(clip_num)) in H2_CLIP_MERGE_ACTIVE
+                _m_state = readiness.get("merge_state", "unknown")
+                _m_reason = readiness.get("reason", "")
+                _m_err = None
+                if active_design_group or _is_merging:
+                    _m_state = "merging"
+                    _m_reason = "merging composite segment"
+                elif _m_state == "needs_merge":
+                    # Spec H2 XXVII A5: When Manim already exists and the Mosaic
+                    # run later lands, trigger the per-clip merge automatically
+                    # unless the exact same input mtimes just failed.
+                    _same_failed = (
+                        isinstance(_last_outcome, dict)
+                        and _last_outcome.get("status") == "failed"
+                        and _last_outcome.get("manim_mtime") == readiness.get("manim_mtime")
+                        and _last_outcome.get("run_mtime") == readiness.get("run_mtime")
+                    )
+                    if _same_failed:
+                        _m_state = "failed"
+                        _m_err = str(_last_outcome.get("error") or "merge failed")
+                        _m_reason = f"merge failed: {_m_err}"
+                    elif str(params.get("auto_merge", ["1"])[0]) != "0":
+                        _spawned = _h2_spawn_auto_merge_if_needed(ep, clip_num)
+                        if _spawned:
+                            active_design_group = _spawned
+                            _m_state = "merging"
+                            _m_reason = "merging composite segment"
+                elif isinstance(_last_outcome, dict) and _last_outcome.get("status") == "failed" and not readiness.get("has_segment"):
+                    _m_err = str(_last_outcome.get("error") or "")
+                merge_status = {
+                    "state": _m_state,
+                    "reason": _m_reason,
+                    "ready": bool(readiness.get("ready")),
+                    "has_segment": bool(readiness.get("has_segment")),
+                    "segment_path": readiness.get("segment_path"),
+                    "segment_mtime": segment_mtime,
+                    "segment_duration": readiness.get("segment_duration"),
+                    "has_manim": bool(readiness.get("has_manim")),
+                    "has_mosaic_run": bool(readiness.get("has_mosaic_run")),
+                    "run_id": readiness.get("run_id"),
+                    "error": _m_err,
+                    "active_group": active_design_group,
+                }
             except Exception:
                 pass
             self.send_json({"success": True, "ep": ep, "clip_num": clip_num,
                             "storyboard": storyboard,
                             "manim_artifact_mtime": art_mtime,
-                            "master_mtime": master_mtime})
+                            "segment_mtime": segment_mtime,
+                            "master_mtime": master_mtime,
+                            "active_design_group": active_design_group,
+                            "merge_status": merge_status})
             return
 
         if path == "/api/beats/beat_video":
@@ -964,13 +1281,21 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/beats/design_status":
-            # Spec H2 s3: per-clip progress; only exceptions are reported.
+            # Spec H2 s3 / XXVII: per-clip progress; supports ?group=<id> or ?ep=<ep> (for reattachment).
             group_id = params.get("group", [""])[0]
+            q_ep = clean_ep(params.get("ep", [""])[0] or H2_EPISODE) if "ep" in params else ""
             with H2_DESIGN_LOCK:
-                grp = H2_DESIGN_GROUPS.get(group_id)
+                if not group_id and q_ep:
+                    for _gid, _g in reversed(list(H2_DESIGN_GROUPS.items())):
+                        if str(_g.get("ep")) == str(q_ep) and not _g.get("finished"):
+                            group_id = _gid
+                            break
+                grp = H2_DESIGN_GROUPS.get(group_id) if group_id else None
                 def _job_snap(j):
                     out = {k: j[k] for k in ("clip", "status", "error",
-                                            "progress", "stage")
+                                            "progress", "stage",
+                                            "merge_state", "segment_duration",
+                                            "segment_path")
                            if k in j}
                     out["directive"] = str(j.get("directive") or "")
                     try:
@@ -985,17 +1310,55 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                          "jobs": [_job_snap(j) for j in grp["jobs"]]}
                         if grp else None)
             if not snap:
+                if q_ep and not params.get("group", [""])[0]:
+                    self.send_json({"success": True, "active": False,
+                                    "group": None, "ep": q_ep,
+                                    "finished": True, "jobs": [],
+                                    "exceptions": []})
+                    return
                 self.send_json({"success": False,
                                 "error": "unknown design group"}, status=404)
                 return
             stale_info = _h2_design_stale_report(grp)
-            self.send_json({"success": True, "group": group_id, **snap,
+            self.send_json({"success": True, "active": not bool(snap["finished"]),
+                            "group": group_id, **snap,
                             "exceptions": [x for x in snap["jobs"]
                                            if x["status"] == "failed"],
                             "design_reports": stale_info["design_reports"],
                             "changed_clips": stale_info["changed_clips"],
                             "master_stale": stale_info["master_stale"],
                             "reassemble_note": stale_info["reassemble_note"]})
+            return
+
+        if path == "/api/beats/assemble_status":
+            # Spec H2 XXVII B2: async Assemble Master progress (?job=<id> or ?ep=<ep>).
+            job_id = params.get("job", [""])[0]
+            q_ep = clean_ep(params.get("ep", [""])[0] or H2_EPISODE) if "ep" in params else ""
+            with H2_ASSEMBLE_LOCK:
+                if not job_id and q_ep:
+                    for _jid, _j in reversed(list(H2_ASSEMBLE_JOBS.items())):
+                        if str(_j.get("ep")) == str(q_ep) and not _j.get("finished"):
+                            job_id = _jid
+                            break
+                    if not job_id:
+                        for _jid, _j in reversed(list(H2_ASSEMBLE_JOBS.items())):
+                            if str(_j.get("ep")) == str(q_ep):
+                                job_id = _jid
+                                break
+                job = dict(H2_ASSEMBLE_JOBS[job_id]) if (job_id and job_id in H2_ASSEMBLE_JOBS) else None
+            if not job:
+                if q_ep and not params.get("job", [""])[0]:
+                    self.send_json({"success": True, "active": False,
+                                    "job_id": None, "ep": q_ep,
+                                    "finished": True, "status": "idle",
+                                    "progress": 0, "stage": ""})
+                    return
+                self.send_json({"success": False,
+                                "error": "unknown assemble job"}, status=404)
+                return
+            self.send_json({"success": True,
+                            "active": not bool(job.get("finished")),
+                            **job})
             return
 
         if path == "/api/beats/mosaic_status":
@@ -1145,6 +1508,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/beats/manim_retrigger":
             # Production action only — never writes visual_source (Spec C §7).
+            # Spec H2 XXVII Part C: shares the unified per-clip merge implementation.
             ep = clean_ep(data.get("ep") or H2_EPISODE)
             try:
                 clip_num = int(data.get("clip_num", 1))
@@ -1170,7 +1534,14 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 headers={"Content-Type": "application/json"}, method="POST")
             try:
                 with urllib.request.urlopen(req, timeout=120) as r:
-                    self.send_json(json.loads(r.read().decode("utf-8")))
+                    resp_obj = json.loads(r.read().decode("utf-8"))
+                if isinstance(resp_obj, dict) and resp_obj.get("success") is not False:
+                    try:
+                        _merge_res = _h2_merge_clip_after_manim(ep, clip_num)
+                        resp_obj["merge"] = _merge_res
+                    except Exception as _me:
+                        resp_obj["merge"] = {"status": "failed", "error": str(_me)}
+                self.send_json(resp_obj)
             except urllib.error.HTTPError as he:
                 try:
                     detail = he.read().decode("utf-8")[:500]
@@ -1184,13 +1555,27 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/beats/design_artifacts":
-            # Spec H2 s3: ONE deliberate start; fans out one design call per
-            # clip; queued background renders with per-clip progress;
-            # exceptions-only reporting. Never starts Mosaic.
+            # Spec H2 XXVII Part C: Per-clip Manim design + automatic composite
+            # segment merge ONLY. Episode-wide batch fan-out is removed; any
+            # request without clip_num is refused with HTTP 400.
             ep = clean_ep(data.get("ep") or H2_EPISODE)
             refused = _h2_refused(ep)
             if refused:
                 self.send_json(refused, status=400)
+                return
+            only = data.get("clip_num", None)
+            if only is None or str(only).strip() == "":
+                self.send_json(
+                    {"success": False,
+                     "error": ("Episode-wide Design artifacts batch is removed; "
+                               "design Manim per clip and use Assemble Master")},
+                    status=400)
+                return
+            try:
+                target_clip_num = int(only)
+            except ValueError:
+                self.send_json({"success": False, "error": "bad clip_num"},
+                               status=400)
                 return
             try:
                 import spec_h2_composite_assembler as spec_h2
@@ -1199,25 +1584,16 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"success": False,
                                 "error": f"plan unreadable: {e}"}, status=500)
                 return
-            try:
-                only = data.get("clip_num", None)
-                targets = ([c for c in clips if c.get("num") == int(only)]
-                           if only is not None and str(only) != ""
-                           else list(clips))
-            except ValueError:
-                self.send_json({"success": False, "error": "bad clip_num"},
-                               status=400)
-                return
-            _is_clip_scope = (only is not None and str(only) != "")
-            _clip_directive = (str(data.get("directive") or "") if _is_clip_scope else "")
-            _is_rerender = bool(data.get("rerender")) and _is_clip_scope
+            targets = [c for c in clips if int(c.get("num", -1)) == target_clip_num]
+            _clip_directive = str(data.get("directive") or "")
+            _is_rerender = bool(data.get("rerender"))
             _force_regen = (not _is_rerender) if "force_regen" not in data else bool(data.get("force_regen"))
             if _is_rerender:
                 _sb_check = (DDMA_DIR / "projects" / ("episode_" + str(ep)) / "storyboards"
-                             / f"clip_{int(only)}_storyboard.json")
+                             / f"clip_{target_clip_num}_storyboard.json")
                 if not _sb_check.exists():
                     self.send_json({"success": False,
-                                    "error": f"no stored design for clip {int(only)} (run Design this clip first)"},
+                                    "error": f"no stored design for clip {target_clip_num} (run Design this clip first)"},
                                    status=400)
                     return
             if not targets:
@@ -1235,38 +1611,18 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     words = [(float(w.get("start", 0)), float(w.get("end", 0)),
                               str(w.get("word", "")))
                              for w in (c.get("_caption_words") or [])]
-                    j_force_regen = _force_regen
-                    j_rerender = _is_rerender
-                    if not _is_clip_scope and "force_regen" not in data:
-                        _c_sb = (DDMA_DIR / "projects" / ("episode_" + str(ep)) / "storyboards"
-                                 / f"clip_{c_num}_storyboard.json")
-                        _has_stored = False
-                        if _c_sb.exists():
-                            try:
-                                _sb_obj = json.loads(_c_sb.read_text(encoding="utf-8"))
-                                _has_stored = bool(
-                                    isinstance(_sb_obj, dict)
-                                    and isinstance(_sb_obj.get("design"), dict)
-                                    and (_sb_obj.get("stages") or _sb_obj.get("scenes"))
-                                )
-                            except Exception:
-                                _has_stored = False
-                        if _has_stored:
-                            j_force_regen = False
-                            j_rerender = True
                     j_entry = {"clip": c_num, "status": "queued",
                                "transcript_chars": len(_h2_clip_transcript(c)),
                                "body_words": words, "shape": desc["shape"],
-                               "directive": _clip_directive if _is_clip_scope else None,
-                               "episode_scope": (not _is_clip_scope),
-                               "force_regen": j_force_regen,
-                               "rerender": j_rerender,
+                               "directive": _clip_directive,
+                               "episode_scope": False,
+                               "force_regen": _force_regen,
+                               "rerender": _is_rerender,
                                "progress": 0, "stage": "queued"}
-                    if _is_clip_scope:
-                        for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
-                                    "anchor_label", "anchor_hook", "link_platform", "prompt_override"):
-                            if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
-                                j_entry[_sk] = data[_sk]
+                    for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
+                                "anchor_label", "anchor_hook", "link_platform", "prompt_override"):
+                        if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
+                            j_entry[_sk] = data[_sk]
                     jobs.append(j_entry)
                 H2_DESIGN_GROUPS[group_id] = {"ep": ep, "finished": False,
                                               "jobs": jobs}
@@ -1275,9 +1631,153 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"success": True, "group": group_id, "ep": ep,
                             "planned": len(jobs),
                             "kill_status": plan["kill_status"],
-                            "note": "One design call per clip, queued in the "
-                                    "background; poll design_status. Only "
-                                    "exceptions are reported."})
+                            "note": "Per-clip Manim design + composite segment "
+                                    "merge queued in the background; poll "
+                                    "design_status."})
+            return
+
+        if path == "/api/beats/merge_clip":
+            # Spec H2 XXVII A1/A5: Trigger per-clip Manim+Mosaic composite merge
+            # for one clip when both Manim and Mosaic run exist.
+            ep = clean_ep(data.get("ep") or H2_EPISODE)
+            refused = _h2_refused(ep)
+            if refused:
+                self.send_json(refused, status=400)
+                return
+            try:
+                clip_num = int(data.get("clip_num", 1))
+            except (TypeError, ValueError):
+                self.send_json({"success": False, "error": "bad clip_num"},
+                               status=400)
+                return
+            if bool(data.get("sync")):
+                try:
+                    merge_res = _h2_merge_clip_after_manim(ep, clip_num)
+                    self.send_json({"success": True, "ep": ep,
+                                    "clip_num": clip_num, "merge": merge_res})
+                except Exception as e:
+                    self.send_json({"success": False, "ep": ep,
+                                    "clip_num": clip_num, "error": str(e)},
+                                   status=400)
+                return
+            group_id = _h2_spawn_auto_merge_if_needed(ep, clip_num)
+            if not group_id:
+                with H2_DESIGN_LOCK:
+                    H2_DESIGN_SEQ[0] += 1
+                    group_id = f"h2-{ep}-{H2_DESIGN_SEQ[0]}"
+                    H2_DESIGN_GROUPS[group_id] = {
+                        "ep": ep,
+                        "finished": False,
+                        "jobs": [{
+                            "clip": int(clip_num),
+                            "status": "running",
+                            "progress": 80,
+                            "stage": "merging composite segment",
+                            "directive": "",
+                        }],
+                    }
+                def _run_manual_merge():
+                    j = H2_DESIGN_GROUPS[group_id]["jobs"][0]
+                    try:
+                        m_info = _h2_merge_clip_after_manim(ep, clip_num, job=j)
+                        with H2_DESIGN_LOCK:
+                            j["status"] = "done"
+                            j["detail"] = {"merge": m_info}
+                    except Exception as exc:
+                        with H2_DESIGN_LOCK:
+                            j["status"] = "failed"
+                            j["error"] = str(exc)[:500]
+                    finally:
+                        with H2_DESIGN_LOCK:
+                            H2_DESIGN_GROUPS[group_id]["finished"] = True
+                threading.Thread(target=_run_manual_merge, daemon=True).start()
+            self.send_json({"success": True, "group": group_id,
+                            "ep": ep, "clip_num": clip_num})
+            return
+
+        if path == "/api/beats/assemble_master":
+            # Spec H2 XXVII Part B: Stitch the already-merged per-clip segments,
+            # in clip order, into the episode's 1920x1080 longform master.
+            # Refuses (never partial) if any clip has no merged segment yet.
+            ep = clean_ep(data.get("ep") or H2_EPISODE)
+            refused = _h2_refused(ep)
+            if refused:
+                self.send_json(refused, status=400)
+                return
+            try:
+                import spec_h2_composite_assembler as _h2a
+                clips = _h2_load_episode_plan_clips(ep)
+            except Exception as e:
+                self.send_json({"success": False,
+                                "error": f"plan unreadable: {e}"}, status=500)
+                return
+            if not clips:
+                self.send_json({"success": False,
+                                "error": f"episode_{ep} plan has no clips"},
+                               status=400)
+                return
+            ordered = sorted(clips, key=lambda c: int(c.get("num", 0)))
+            missing = []
+            for c in ordered:
+                c_num = int(c.get("num", 0))
+                info = _h2a.inspect_clip_merge_readiness(ep, c, DDMA_DIR, DD_HUB_ROOT)
+                _last = _h2_get_merge_outcome(ep, c_num)
+                if not info.get("ready"):
+                    reason = info.get("reason") or "not merged yet"
+                    if isinstance(_last, dict) and _last.get("status") == "failed" and _last.get("error"):
+                        reason = f"merge failed ({_last.get('error')})"
+                    missing.append({
+                        "clip": c_num,
+                        "title": str(c.get("title") or f"Part {c_num}"),
+                        "merge_state": info.get("merge_state"),
+                        "reason": reason,
+                    })
+            if missing:
+                summary = "; ".join(f"Part {m['clip']}: {m['reason']}" for m in missing)
+                err_msg = (
+                    f"Assemble Master refused for ep {ep} — {len(missing)}/{len(ordered)} "
+                    f"clip(s) not merged yet ({summary})"
+                )
+                self.send_json({
+                    "success": False,
+                    "ep": ep,
+                    "error": err_msg,
+                    "missing_clips": missing,
+                }, status=409)
+                return
+            if bool(data.get("sync")):
+                try:
+                    res = _h2a.assemble_episode_master_from_segments(
+                        ep=ep, clips=ordered, ddma_dir=DDMA_DIR, dd_hub_root=DD_HUB_ROOT)
+                    self.send_json({"success": True, **res})
+                except Exception as e:
+                    self.send_json({
+                        "success": False,
+                        "ep": ep,
+                        "error": str(e),
+                        "missing_clips": getattr(e, "missing_clips", []),
+                    }, status=409)
+                return
+            with H2_ASSEMBLE_LOCK:
+                for _jid, _j in reversed(list(H2_ASSEMBLE_JOBS.items())):
+                    if str(_j.get("ep")) == str(ep) and not _j.get("finished"):
+                        self.send_json({"success": True, "job_id": _jid, "ep": ep})
+                        return
+                H2_ASSEMBLE_SEQ[0] += 1
+                job_id = f"assemble-{ep}-{H2_ASSEMBLE_SEQ[0]}"
+                H2_ASSEMBLE_JOBS[job_id] = {
+                    "job_id": job_id,
+                    "ep": ep,
+                    "status": "queued",
+                    "progress": 5,
+                    "stage": "queued",
+                    "finished": False,
+                    "error": None,
+                    "missing_clips": [],
+                    "detail": None,
+                }
+            threading.Thread(target=_h2_run_assemble_job, args=(job_id,), daemon=True).start()
+            self.send_json({"success": True, "job_id": job_id, "ep": ep})
             return
 
         if path == "/api/beats/composite_retrigger":

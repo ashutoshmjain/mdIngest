@@ -1118,9 +1118,9 @@ for (const fn of [
                     self.assertIn("Ep 250", code)
                     self.assertNotIn("KineticVector", code)
 
-        # V3: Episode-wide Design artifacts run preserves clips that already have a stored design
-        # (re-rendering them via force_regen=False, rerender=True without clobbering kind/diagram/diagram_text),
-        # while clips with NO stored design get a fresh design choice (force_regen=True, rerender=False).
+        # V3 (updated for Spec H2 XXVII Part C / V5):
+        # Episode-wide Design artifacts (no clip_num) is now refused with HTTP 400,
+        # while per-clip Design / Re-render (clip_num present) works and preserves stored designs.
         with tempfile.TemporaryDirectory() as td:
             old_ddma = BS.DDMA_DIR
             old_Load = BS._h2_load_episode_plan_clips
@@ -1152,13 +1152,11 @@ for (const fn of [
                     ],
                 }
                 (sb_dir / "clip_1_storyboard.json").write_text(json.dumps(stored_sb_1), encoding="utf-8")
-                # Clip 2 has NO stored storyboard
                 BS.DDMA_DIR = fake_ddma
                 BS._h2_load_episode_plan_clips = lambda ep: [
                     {"num": 1, "title": "Ultimate Anchor", "_caption_words": [{"start": 0.0, "end": 1.0, "word": "Clip"}]},
                     {"num": 2, "title": "Logic Bomb", "_caption_words": [{"start": 0.0, "end": 1.0, "word": "Logic"}]},
                 ]
-                # Stub threading.Thread so _h2_run_design_group doesn't hit network during planning assertion
                 class _NoopThread:
                     def __init__(self, *a, **kw):
                         pass
@@ -1166,31 +1164,54 @@ for (const fn of [
                         pass
                 threading.Thread = _NoopThread
 
-                raw_body = json.dumps({"ep": "250"}).encode("utf-8")
-                sent = {}
+                # 1) Episode-wide call (no clip_num) is refused with HTTP 400
+                raw_ep_body = json.dumps({"ep": "250"}).encode("utf-8")
+                sent_ep = {}
                 handler = BS.BeatsHandler.__new__(BS.BeatsHandler)
                 handler.path = "/api/beats/design_artifacts"
-                handler.headers = {"Content-Length": str(len(raw_body))}
-                handler.rfile = io.BytesIO(raw_body)
-                handler.send_json = lambda data, status=200, _s=sent: _s.update({"status": status, "data": data})
+                handler.headers = {"Content-Length": str(len(raw_ep_body))}
+                handler.rfile = io.BytesIO(raw_ep_body)
+                handler.send_json = lambda data, status=200, _s=sent_ep: _s.update({"status": status, "data": data})
                 handler.do_POST()
+                self.assertEqual(sent_ep.get("status"), 400)
+                self.assertFalse(sent_ep["data"].get("success"))
+                self.assertIn("Assemble Master", sent_ep["data"].get("error", ""))
 
-                self.assertEqual(sent.get("status"), 200)
-                self.assertTrue(sent["data"].get("success"))
-                grp_id = sent["data"]["group"]
-                grp = BS.H2_DESIGN_GROUPS[grp_id]
-                job1 = next(j for j in grp["jobs"] if j["clip"] == 1)
-                job2 = next(j for j in grp["jobs"] if j["clip"] == 2)
-                # Clip 1 (has stored design): re-renders from stored design (force_regen=False, rerender=True)
+                # 2) Per-clip re-render call on Clip 1 (has stored design): force_regen=False, rerender=True
+                raw_c1_body = json.dumps({"ep": "250", "clip_num": 1, "rerender": True}).encode("utf-8")
+                sent_c1 = {}
+                handler1 = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                handler1.path = "/api/beats/design_artifacts"
+                handler1.headers = {"Content-Length": str(len(raw_c1_body))}
+                handler1.rfile = io.BytesIO(raw_c1_body)
+                handler1.send_json = lambda data, status=200, _s=sent_c1: _s.update({"status": status, "data": data})
+                handler1.do_POST()
+                self.assertEqual(sent_c1.get("status"), 200)
+                self.assertTrue(sent_c1["data"].get("success"))
+                grp1 = BS.H2_DESIGN_GROUPS[sent_c1["data"]["group"]]
+                job1 = grp1["jobs"][0]
+                self.assertEqual(job1["clip"], 1)
                 self.assertFalse(job1["force_regen"])
                 self.assertTrue(job1["rerender"])
-                # Clip 2 (no stored design): fresh design (force_regen=True, rerender=False)
+
+                # 3) Per-clip fresh design call on Clip 2: force_regen=True, rerender=False
+                raw_c2_body = json.dumps({"ep": "250", "clip_num": 2}).encode("utf-8")
+                sent_c2 = {}
+                handler2 = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                handler2.path = "/api/beats/design_artifacts"
+                handler2.headers = {"Content-Length": str(len(raw_c2_body))}
+                handler2.rfile = io.BytesIO(raw_c2_body)
+                handler2.send_json = lambda data, status=200, _s=sent_c2: _s.update({"status": status, "data": data})
+                handler2.do_POST()
+                self.assertEqual(sent_c2.get("status"), 200)
+                self.assertTrue(sent_c2["data"].get("success"))
+                grp2 = BS.H2_DESIGN_GROUPS[sent_c2["data"]["group"]]
+                job2 = grp2["jobs"][0]
+                self.assertEqual(job2["clip"], 2)
                 self.assertTrue(job2["force_regen"])
                 self.assertFalse(job2["rerender"])
 
-                # Verify that when the curator runs apply_configurator_overrides_to_storyboard on Clip 1
-                # with no overriding params (as episode-wide Design artifacts sends), the stored
-                # diagram design + diagram_text come out 100% preserved and byte-identical.
+                # Verify apply_configurator_overrides_to_storyboard preserves stored design when no overrides are sent
                 sb_after, changed = F.apply_configurator_overrides_to_storyboard(
                     stored_sb_1, self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
                     clip_num=1, ep_num="250")
@@ -1202,6 +1223,458 @@ for (const fn of [
                 BS.DDMA_DIR = old_ddma
                 BS._h2_load_episode_plan_clips = old_Load
                 threading.Thread = old_Thread
+
+
+class TestSpecH2XxviiPerClipMergeAndAssembleMaster(unittest.TestCase):
+    """Spec H2 XXVII (Issue 160) verification tests V1–V5:
+    - V1: Per-clip Manim+Mosaic composite merge on Manim arrival + player serves merged segment.
+    - V2: 'waiting for Mosaic run' when Mosaic run is absent + automatic merge when run lands.
+    - V3: Re-render re-merges the canonical segment atomically (temp + rename).
+    - V4: Assemble Master stitches all merged segments in clip order + refuses with clear per-clip list if any clip is unmerged.
+    - V5: 'Design artifacts' batch button/endpoint removed; 'Assemble Master' button + live percentage progress on initiating buttons.
+    """
+
+    @staticmethod
+    def _make_test_media(fake_ddma: Path, fake_hub: Path, ep: str = "250"):
+        import subprocess
+        assets = fake_ddma / "assets"
+        clips_dir = fake_ddma / "clips"
+        sb_dir = fake_ddma / "projects" / f"episode_{ep}" / "storyboards"
+        runs_dir = fake_hub / "episodes" / ep
+        hub_video = fake_hub / "video"
+        for d in (assets, clips_dir, sb_dir, runs_dir, hub_video):
+            d.mkdir(parents=True, exist_ok=True)
+        chrome = assets / f"chrome_{ep}.png"
+        strip = assets / f"strip_{ep}.mp4"
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+             "-i", "color=c=black:s=1920x1080:d=0.1", "-frames:v", "1", str(chrome)],
+            check=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+             "-i", "color=c=0x112233:s=1920x170:r=24:d=1.0",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(strip)],
+            check=True,
+        )
+        return chrome, strip, clips_dir, sb_dir, runs_dir, hub_video
+
+    @staticmethod
+    def _make_manim_mp4(dest: Path, color: str = "0x000000", duration: float = 2.0):
+        import subprocess
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+             "-i", f"color=c={color}:s=740x740:r=24:d={duration:.2f}",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(dest)],
+            check=True,
+        )
+
+    @staticmethod
+    def _make_mosaic_run_mp4(dest: Path, duration: float = 2.40, freq: int = 440):
+        import subprocess
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error",
+             "-f", "lavfi", "-i", f"color=c=0x223344:s=1080x1080:r=24:d={duration:.2f}",
+             "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=44100:duration={duration:.2f}",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-shortest", str(dest)],
+            check=True,
+        )
+
+    @staticmethod
+    def _probe_media(path: Path):
+        import json
+        import subprocess
+        r = subprocess.run(
+            ["ffprobe", "-v", "error",
+             "-show_entries", "format=duration:stream=codec_type,width,height,duration",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, check=True,
+        )
+        info = json.loads(r.stdout or "{}")
+        streams = info.get("streams", [])
+        v_stream = next((s for s in streams if s.get("codec_type") == "video"), {})
+        a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+        dur = float(info.get("format", {}).get("duration") or v_stream.get("duration") or 0.0)
+        return {
+            "width": int(v_stream.get("width") or 0),
+            "height": int(v_stream.get("height") or 0),
+            "has_audio": a_stream is not None,
+            "duration": dur,
+        }
+
+    def test_v1_v2_v3_per_clip_merge_waiting_for_mosaic_and_atomic_rerender(self):
+        import io
+        import json
+        import tempfile
+        import time
+        import urllib.parse
+        import beats_server as BS
+
+        with tempfile.TemporaryDirectory() as td:
+            old_ddma = BS.DDMA_DIR
+            old_hub = BS.DD_HUB_ROOT
+            old_load = BS._h2_load_episode_plan_clips
+            try:
+                fake_ddma = Path(td) / "ddma"
+                fake_hub = Path(td) / "dd_hub"
+                BS.DDMA_DIR = fake_ddma
+                BS.DD_HUB_ROOT = fake_hub
+                _, _, clips_dir, sb_dir, runs_dir, _ = self._make_test_media(fake_ddma, fake_hub, "250")
+
+                # 14-clip plan for ep 250 so clip 5 footer center is "5/14"
+                plan_clips = []
+                for idx in range(1, 15):
+                    entry = {
+                        "num": idx,
+                        "title": "Terminal Boundary" if idx == 5 else f"Part {idx}",
+                        "_caption_words": [
+                            {"start": 0.0, "end": 1.0, "word": "Terminal"},
+                            {"start": 1.0, "end": 2.2, "word": "Boundary."},
+                        ],
+                    }
+                    if idx == 5:
+                        entry["mosaic_run_id"] = "run_clip5_ok"
+                    plan_clips.append(entry)
+                (fake_ddma / "projects" / "episode_250" / "plan.json").write_text(
+                    json.dumps({"clips": plan_clips}), encoding="utf-8"
+                )
+                BS._h2_load_episode_plan_clips = lambda ep: json.loads(
+                    (fake_ddma / "projects" / f"episode_{ep}" / "plan.json").read_text(encoding="utf-8")
+                )["clips"]
+
+                # V1: Clip 5 has BOTH Manim (DIAGRAM) and a Mosaic run (2.40s)
+                manim_5 = clips_dir / "250-5-infographic.mp4"
+                self._make_manim_mp4(manim_5, color="0x000000", duration=2.0)
+                run_5 = runs_dir / "250-5-mosaic-run_clip5_ok.mp4"
+                self._make_mosaic_run_mp4(run_5, duration=2.40, freq=440)
+                run_5_probe = self._probe_media(run_5)
+
+                (sb_dir / "clip_5_storyboard.json").write_text(
+                    json.dumps({
+                        "clip_num": 5,
+                        "clip_title": "Terminal Boundary",
+                        "total_duration": 2.40,
+                        "design": {"kind": "diagram", "diagram": "numberline", "title": "Terminal Boundary"},
+                        "stages": [{"start": 0.0, "end": 2.40, "kind": "diagram", "title": "Terminal Boundary"}],
+                    }),
+                    encoding="utf-8",
+                )
+
+                progress_trace = []
+                job_5 = {"clip": 5, "status": "running", "progress": 78, "stage": "Manim ready"}
+                merge_res_5 = BS._h2_merge_clip_after_manim("250", 5, job=job_5)
+                progress_trace.append((job_5.get("progress"), job_5.get("stage"), job_5.get("merge_state")))
+
+                self.assertEqual(merge_res_5["status"], "merged")
+                seg_5 = H2.canonical_clip_segment_path(fake_ddma, "250", 5)
+                self.assertEqual(seg_5, fake_ddma / "clips" / "250-5-segment.mp4")
+                self.assertTrue(seg_5.exists())
+                self.assertEqual(job_5["merge_state"], "merged")
+                self.assertEqual(job_5["progress"], 100)
+
+                # Probe merged segment: 1920x1080, audio present, duration matches Mosaic run
+                seg_5_probe = self._probe_media(seg_5)
+                self.assertEqual(seg_5_probe["width"], 1920)
+                self.assertEqual(seg_5_probe["height"], 1080)
+                self.assertTrue(seg_5_probe["has_audio"])
+                self.assertAlmostEqual(seg_5_probe["duration"], run_5_probe["duration"], delta=0.12)
+
+                # Check filter sidecar vf_5.txt for footer "5/14", Manim (220,230), Mosaic (960,230)
+                vf_5_txt = (fake_ddma / "scratch" / "250-merge" / "vf_5.txt").read_text(encoding="utf-8")
+                self.assertIn("overlay=220:230", vf_5_txt)
+                self.assertIn("overlay=960:230", vf_5_txt)
+                self.assertIn("text='5/14'", vf_5_txt)
+
+                # Player fallback (find_clip_media) serves the 1920x1080 merged segment,
+                # while find_manim_clip_media continues to serve ONLY the 740x740 Manim video.
+                self.assertEqual(BS.find_clip_media("250", 5), seg_5)
+                self.assertEqual(BS.find_manim_clip_media("250", 5), manim_5)
+
+                # V2: Clip 6 has Manim rendered, but NO Mosaic run yet -> "waiting for Mosaic run" (not an error)
+                manim_6 = clips_dir / "250-6-infographic.mp4"
+                self._make_manim_mp4(manim_6, color="0x000000", duration=2.0)
+                (sb_dir / "clip_6_storyboard.json").write_text(
+                    json.dumps({
+                        "clip_num": 6,
+                        "clip_title": "Part 6",
+                        "total_duration": 2.0,
+                        "design": {"kind": "anchor", "anchor": {"label": "PART 6", "hook": "Hook 6"}},
+                        "stages": [{"start": 0.0, "end": 2.0, "kind": "anchor", "title": "Part 6"}],
+                    }),
+                    encoding="utf-8",
+                )
+                job_6 = {"clip": 6, "status": "running", "progress": 78, "stage": "Manim ready"}
+                merge_res_6 = BS._h2_merge_clip_after_manim("250", 6, job=job_6)
+                self.assertEqual(merge_res_6["status"], "waiting_for_mosaic")
+                self.assertEqual(job_6["merge_state"], "waiting_for_mosaic")
+                self.assertEqual(job_6["stage"], "waiting for Mosaic run")
+                self.assertFalse(H2.canonical_clip_segment_path(fake_ddma, "250", 6).exists())
+
+                # Verify GET /api/beats/storyboard for clip 6 reports waiting_for_mosaic
+                sb_sent_6 = {}
+                h_sb6 = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                h_sb6.path = "/api/beats/storyboard?ep=250&clip_num=6"
+                h_sb6.send_json = lambda data, status=200, _s=sb_sent_6: _s.update({"status": status, "data": data})
+                h_sb6.do_GET()
+                self.assertEqual(sb_sent_6.get("status"), 200)
+                self.assertEqual(sb_sent_6["data"]["merge_status"]["state"], "waiting_for_mosaic")
+                self.assertIn("waiting for Mosaic run", sb_sent_6["data"]["merge_status"]["reason"])
+
+                # Now land a Mosaic run for clip 6 -> auto-merge triggers when storyboard is queried (A5)
+                plan_clips[5]["mosaic_run_id"] = "run_clip6_landed"
+                (fake_ddma / "projects" / "episode_250" / "plan.json").write_text(
+                    json.dumps({"clips": plan_clips}), encoding="utf-8"
+                )
+                run_6 = runs_dir / "250-6-mosaic-run_clip6_landed.mp4"
+                self._make_mosaic_run_mp4(run_6, duration=1.90, freq=520)
+
+                sb_sent_6b = {}
+                h_sb6b = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                h_sb6b.path = "/api/beats/storyboard?ep=250&clip_num=6"
+                h_sb6b.send_json = lambda data, status=200, _s=sb_sent_6b: _s.update({"status": status, "data": data})
+                h_sb6b.do_GET()
+                self.assertEqual(sb_sent_6b.get("status"), 200)
+                auto_grp = sb_sent_6b["data"].get("active_design_group")
+                self.assertTrue(auto_grp)
+                # Wait briefly for background auto-merge thread to finish
+                deadline = time.time() + 15.0
+                while time.time() < deadline:
+                    if BS.H2_DESIGN_GROUPS.get(auto_grp, {}).get("finished"):
+                        break
+                    time.sleep(0.1)
+                self.assertTrue(BS.H2_DESIGN_GROUPS[auto_grp]["finished"])
+                seg_6 = H2.canonical_clip_segment_path(fake_ddma, "250", 6)
+                self.assertTrue(seg_6.exists())
+                self.assertEqual(self._probe_media(seg_6)["width"], 1920)
+
+                # V3: Re-render Manim for clip 5 -> re-merges atomically (temp .part.mp4 + rename)
+                old_seg5_mtime = seg_5.stat().st_mtime
+                time.sleep(0.05)
+                self._make_manim_mp4(manim_5, color="0x101010", duration=2.0)
+                merge_res_5_re = BS._h2_merge_clip_after_manim("250", 5)
+                self.assertEqual(merge_res_5_re["status"], "merged")
+                self.assertTrue(seg_5.exists())
+                self.assertFalse((seg_5.parent / "250-5-segment.part.mp4").exists())
+                self.assertGreater(seg_5.stat().st_mtime, old_seg5_mtime)
+                self.assertAlmostEqual(self._probe_media(seg_5)["duration"], run_5_probe["duration"], delta=0.12)
+            finally:
+                BS.DDMA_DIR = old_ddma
+                BS.DD_HUB_ROOT = old_hub
+                BS._h2_load_episode_plan_clips = old_load
+
+    def test_v4_assemble_master_stitches_ordered_segments_and_refuses_when_missing(self):
+        import io
+        import json
+        import tempfile
+        import time
+        import beats_server as BS
+
+        with tempfile.TemporaryDirectory() as td:
+            old_ddma = BS.DDMA_DIR
+            old_hub = BS.DD_HUB_ROOT
+            old_load = BS._h2_load_episode_plan_clips
+            try:
+                fake_ddma = Path(td) / "ddma"
+                fake_hub = Path(td) / "dd_hub"
+                BS.DDMA_DIR = fake_ddma
+                BS.DD_HUB_ROOT = fake_hub
+                _, _, clips_dir, _, runs_dir, hub_video = self._make_test_media(fake_ddma, fake_hub, "250")
+
+                plan_clips = [
+                    {
+                        "num": 1,
+                        "title": "Ultimate Anchor",
+                        "mosaic_run_id": "run_c1",
+                        "_caption_words": [{"start": 0.0, "end": 1.5, "word": "Anchor."}],
+                    },
+                    {
+                        "num": 2,
+                        "title": "Logic Bomb",
+                        "mosaic_run_id": "run_c2",
+                        "_caption_words": [{"start": 0.0, "end": 1.8, "word": "Logic."}],
+                    },
+                ]
+                (fake_ddma / "projects" / "episode_250" / "plan.json").write_text(
+                    json.dumps({"clips": plan_clips}), encoding="utf-8"
+                )
+                BS._h2_load_episode_plan_clips = lambda ep: plan_clips
+
+                # Build both clips' Manim + Mosaic runs and merge them
+                self._make_manim_mp4(clips_dir / "250-1-infographic.mp4", duration=1.80)
+                self._make_mosaic_run_mp4(runs_dir / "250-1-mosaic-run_c1.mp4", duration=1.80, freq=400)
+                self._make_manim_mp4(clips_dir / "250-2-infographic.mp4", duration=2.20)
+                self._make_mosaic_run_mp4(runs_dir / "250-2-mosaic-run_c2.mp4", duration=2.20, freq=500)
+
+                r1 = BS._h2_merge_clip_after_manim("250", 1)
+                r2 = BS._h2_merge_clip_after_manim("250", 2)
+                self.assertEqual(r1["status"], "merged")
+                self.assertEqual(r2["status"], "merged")
+
+                # Run Assemble Master via POST /api/beats/assemble_master (async background job)
+                raw_body = json.dumps({"ep": "250"}).encode("utf-8")
+                sent = {}
+                h = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                h.path = "/api/beats/assemble_master"
+                h.headers = {"Content-Length": str(len(raw_body))}
+                h.rfile = io.BytesIO(raw_body)
+                h.send_json = lambda data, status=200, _s=sent: _s.update({"status": status, "data": data})
+                h.do_POST()
+                self.assertEqual(sent.get("status"), 200)
+                self.assertTrue(sent["data"].get("success"))
+                job_id = sent["data"]["job_id"]
+
+                # Poll GET /api/beats/assemble_status until finished
+                deadline = time.time() + 15.0
+                final_status = None
+                while time.time() < deadline:
+                    st_sent = {}
+                    hs = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                    hs.path = f"/api/beats/assemble_status?job={job_id}"
+                    hs.send_json = lambda data, status=200, _s=st_sent: _s.update({"status": status, "data": data})
+                    hs.do_GET()
+                    if st_sent["data"].get("finished"):
+                        final_status = st_sent["data"]
+                        break
+                    time.sleep(0.05)
+
+                self.assertIsNotNone(final_status)
+                self.assertEqual(final_status["status"], "done")
+                self.assertEqual(final_status["progress"], 100)
+
+                master_path = BS.find_master_video("250")
+                self.assertIsNotNone(master_path)
+                self.assertTrue(master_path.exists())
+                m_probe = self._probe_media(master_path)
+                self.assertEqual(m_probe["width"], 1920)
+                self.assertEqual(m_probe["height"], 1080)
+                self.assertTrue(m_probe["has_audio"])
+                self.assertAlmostEqual(m_probe["duration"], r1["duration"] + r2["duration"], delta=0.20)
+
+                # Now remove clip 2's merged segment and run Assemble Master again -> must REFUSE (HTTP 409)
+                for _mp in (hub_video / "podcast_250.mp4", clips_dir / "250-longform-master.mp4"):
+                    if _mp.exists():
+                        _mp.unlink()
+                H2.canonical_clip_segment_path(fake_ddma, "250", 2).unlink()
+                sent_refuse = {}
+                hr = BS.BeatsHandler.__new__(BS.BeatsHandler)
+                hr.path = "/api/beats/assemble_master"
+                hr.headers = {"Content-Length": str(len(raw_body))}
+                hr.rfile = io.BytesIO(raw_body)
+                hr.send_json = lambda data, status=200, _s=sent_refuse: _s.update({"status": status, "data": data})
+                hr.do_POST()
+                self.assertEqual(sent_refuse.get("status"), 409)
+                self.assertFalse(sent_refuse["data"].get("success"))
+                missing = sent_refuse["data"].get("missing_clips", [])
+                self.assertEqual(len(missing), 1)
+                self.assertEqual(missing[0]["clip"], 2)
+                self.assertIn("Part 2", sent_refuse["data"].get("error", ""))
+                # No partial master written
+                self.assertIsNone(BS.find_master_video("250"))
+            finally:
+                BS.DDMA_DIR = old_ddma
+                BS.DD_HUB_ROOT = old_hub
+                BS._h2_load_episode_plan_clips = old_load
+
+    def test_v5_design_artifacts_button_removed_and_assemble_master_progress_on_button(self):
+        import json
+        import shutil
+        import subprocess
+        beats_html = (Path(__file__).resolve().parent.parent / "beats.html").read_text(encoding="utf-8")
+        self.assertNotIn('id="btn-design-artifacts"', beats_html)
+        self.assertNotIn("designArtifacts('episode')", beats_html)
+        self.assertIn('id="btn-assemble-master"', beats_html)
+        self.assertIn('onclick="assembleEpisodeMaster()"', beats_html)
+        self.assertIn("🎬 Assemble Master", beats_html)
+
+        if shutil.which("node") is None:
+            return
+        script = r"""
+const fs = require('fs');
+const html = fs.readFileSync(__BEATS_HTML__, 'utf8');
+function extractFn(name) {
+    const start = html.indexOf('function ' + name + '(');
+    const asyncStart = html.indexOf('async function ' + name + '(');
+    const idx = (asyncStart !== -1 && (start === -1 || asyncStart < start)) ? asyncStart : start;
+    if (idx === -1) throw new Error('Missing function ' + name);
+    let depth = 0, i = html.indexOf('{', idx);
+    for (; i < html.length; i++) {
+        if (html[i] === '{') depth++;
+        else if (html[i] === '}') {
+            depth--;
+            if (depth === 0) return html.slice(idx, i + 1);
+        }
+    }
+    throw new Error('Unclosed ' + name);
+}
+const els = {
+    'btn-assemble-master': {
+        innerHTML: '🎬 Assemble Master',
+        disabled: false,
+        style: { props: {}, setProperty(k,v){this.props[k]=v;}, removeProperty(k){delete this.props[k];} },
+        classList: { set: new Set(), add(c){this.set.add(c);}, remove(c){this.set.delete(c);} }
+    },
+    'btn-design-this-clip': {
+        innerHTML: 'Design this clip',
+        disabled: false,
+        style: { props: {}, setProperty(k,v){this.props[k]=v;}, removeProperty(k){delete this.props[k];} },
+        classList: { set: new Set(), add(c){this.set.add(c);}, remove(c){this.set.delete(c);} }
+    },
+    'btn-rerender-manim': {
+        innerHTML: 'Re-render',
+        disabled: false,
+        style: { props: {}, setProperty(k,v){this.props[k]=v;}, removeProperty(k){delete this.props[k];} },
+        classList: { set: new Set(), add(c){this.set.add(c);}, remove(c){this.set.delete(c);} }
+    },
+    'lf-rerender-progress-status': {
+        innerHTML: '',
+        textContent: '',
+        style: { display: 'none' }
+    }
+};
+const document = { getElementById: (id) => els[id] || null };
+let lfActiveClipNum = 5;
+let lfActiveJobsByClip = {};
+let lfConfigState = { has_storyboard: true };
+function normClipNum(n) { return Number(n); }
+function escapeHtml(s) { return String(s || ''); }
+eval(extractFn('setClipProgressState'));
+eval(extractFn('syncActiveClipButtonProgress'));
+eval(extractFn('setAssembleButtonProgress'));
+
+setClipProgressState(5, { status: 'running', progress: 88, stage: 'merging (88%)' });
+const designDuringMerge = els['btn-design-this-clip'].innerHTML;
+const rerenderDuringMerge = els['btn-rerender-manim'].innerHTML;
+setClipProgressState(5, { status: 'done', progress: 100, stage: 'merged' });
+const designAfterMerge = els['btn-design-this-clip'].innerHTML;
+
+setAssembleButtonProgress({ finished: false, status: 'running', progress: 60, stage: 'concatenating 14 segments into master' });
+const assembleDuring = els['btn-assemble-master'].innerHTML;
+const assemblePctProp = els['btn-assemble-master'].style.props['--progress'];
+setAssembleButtonProgress(null);
+const assembleAfter = els['btn-assemble-master'].innerHTML;
+
+console.log(JSON.stringify({
+    designDuringMerge,
+    rerenderDuringMerge,
+    designAfterMerge,
+    assembleDuring,
+    assemblePctProp,
+    assembleAfter
+}));
+""".replace("__BEATS_HTML__", json.dumps(str(Path(__file__).resolve().parent.parent / "beats.html")))
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertIn("88%", out["designDuringMerge"])
+        self.assertIn("merging", out["designDuringMerge"])
+        self.assertIn("88%", out["rerenderDuringMerge"])
+        self.assertEqual(out["designAfterMerge"], "Design this clip")
+        self.assertIn("60%", out["assembleDuring"])
+        self.assertIn("Assembling", out["assembleDuring"])
+        self.assertEqual(out["assemblePctProp"], "60%")
+        self.assertEqual(out["assembleAfter"], "🎬 Assemble Master")
 
 
 if __name__ == "__main__":

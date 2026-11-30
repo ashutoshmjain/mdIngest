@@ -1141,7 +1141,8 @@ def _lf_cache_key(clean_ep: str) -> str:
         for p in sorted(glob.glob(os.path.join(d, "clip_*_gemini_scenes.py")) +
                         glob.glob(os.path.join(d, "clip_*_meta.json"))):
             parts.append(f"{os.path.basename(p)}:{os.path.getmtime(p)}")
-    for p in sorted(glob.glob(os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-*-mosaic*.mp4")) +
+    for p in sorted(glob.glob(os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-*-segment.mp4")) +
+                    glob.glob(os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-*-mosaic*.mp4")) +
                     glob.glob(os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-*-manim.mp4")) +
                     glob.glob(os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-*-infographic.mp4")) +
                     glob.glob(os.path.join(SCRIPT_DIR, "projects", f"episode_{clean_ep}", "storyboards", "clip_*_storyboard.json"))):
@@ -1214,6 +1215,7 @@ def _has_clip_media(clean_ep: str, clip_num: int) -> bool:
     c = int(clip_num)
     hub = _resolve_dd_hub_root()
     cands = [
+        os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-{c}-segment.mp4"),
         os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-{c}-manim.mp4"),
         os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-{c}-mosaic.mp4"),
         os.path.join(SCRIPT_DIR, "clips", f"{clean_ep}-{c}.mp4"),
@@ -1221,6 +1223,7 @@ def _has_clip_media(clean_ep: str, clip_num: int) -> bool:
     ]
     if hub:
         cands.extend([
+            os.path.join(hub, "episodes", clean_ep, f"{clean_ep}-{c}-segment.mp4"),
             os.path.join(hub, "episodes", clean_ep, f"{clean_ep}-{c}-manim.mp4"),
             os.path.join(hub, "episodes", clean_ep, f"{clean_ep}-{c}-mosaic.mp4"),
             os.path.join(hub, "episodes", clean_ep, f"{clean_ep}-{c}.mp4"),
