@@ -98,6 +98,11 @@ a { color: var(--accent-indigo); }
                                 <span id="lf-active-chapter-meta" style="font-family: var(--font-mono); font-size: 0.68rem; color: var(--primary); font-weight: 700;">Part 1</span>
                                 <button type="button" id="btn-collapse-left" onclick="toggleSidePane('left', true)" title="Collapse Clips pane" style="background:transparent;border:none;color:var(--text-muted);cursor:pointer;font-size:0.72rem;padding:2px 4px;">◀</button>
                             </div>
+                            <div style="display: flex; gap: 6px; margin-bottom: 8px;">
+                                <button type="button" id="btn-preview-selection" onclick="startPreview()" disabled style="flex: 1; font-size: 0.72rem; padding: 6px 8px; background: var(--accent-indigo); color: #fff; border: 1px solid var(--accent-indigo-hover); border-radius: 6px; font-weight: 700; cursor: not-allowed; opacity: 0.45;" title="Play the checked clips one after another (client-side playlist, no build)">&#9654; Preview</button>
+                                <button type="button" class="btn-cmd" id="btn-assemble-master" onclick="assembleEpisodeMaster()" style="flex: 1; font-size: 0.72rem; padding: 6px 8px; background: var(--accent); color: #fff; border: 1px solid var(--accent-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Stitch the merged per-clip segments, in clip order, into the 1920x1080 longform master (Spec H2 XXVII)">&#127916; Assemble Master</button>
+                            </div>
+                            <div id="lf-preview-sel-line" style="font-family: var(--font-mono); font-size: 0.66rem; color: var(--text-muted); margin-bottom: 8px;">Check merged clips to preview them in order</div>
                             <div id="lf-chapter-strip" style="display: flex; flex-direction: column; gap: 6px; overflow-y: auto; padding-right: 4px; flex: 1;">
                                 <span style="color: var(--text-muted); font-size: 0.75rem;">Loading chapters...</span>
                             </div>
@@ -123,7 +128,8 @@ a { color: var(--accent-indigo); }
                                         </div>
                                         <span id="lf-player-hint" style="display:none;font-family:var(--font-mono);font-size:0.66rem;color:var(--accent-amber);"></span>
                                         <span id="lf-studio-playhead-badge" style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-dark-secondary); background: var(--panel-bg-darker); padding: 3px 9px; border-radius: 5px;">00:00 / 00:00</span>
-                                        <button type="button" class="btn-cmd" id="btn-push-longform-ddhub" onclick="pushLongformToDdHub()" style="font-size: 0.7rem; padding: 4px 10px; background: var(--primary); color: #fff; border: 1px solid var(--primary-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Gate the master, then push the movie to dd_hub (Spec H)">⬆ Push movie to dd_hub</button><button type="button" class="btn-cmd" id="btn-assemble-master" onclick="assembleEpisodeMaster()" style="font-size: 0.7rem; padding: 4px 10px; background: var(--accent); color: #fff; border: 1px solid var(--accent-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Stitch the merged per-clip segments, in clip order, into the 1920x1080 longform master (Spec H2 XXVII)">🎬 Assemble Master</button><button type="button" class="btn-cmd" id="btn-retrigger-manim" onclick="compositeRetrigger('manim')" style="font-size: 0.7rem; padding: 4px 10px; background: var(--accent-indigo); color: #fff; border: 1px solid var(--accent-indigo-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Pause the preview, re-render the Manim left pane only for this clip, re-stitch its segment (Spec H2 s4)">↻ Retrigger Manim-only</button>
+                                        <span id="lf-preview-status" style="display:none;font-family:var(--font-mono);font-size:0.68rem;color:var(--accent-indigo);font-weight:700;"></span><button type="button" id="btn-stop-preview" onclick="stopPreview()" style="display:none;font-size:0.68rem;padding:4px 10px;background:var(--panel-bg-darker);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;font-weight:700;cursor:pointer;" title="Stop the preview and return to single-clip play (selection is kept)">&#9646; Stop</button>
+                                        <button type="button" class="btn-cmd" id="btn-push-longform-ddhub" onclick="pushLongformToDdHub()" style="font-size: 0.7rem; padding: 4px 10px; background: var(--primary); color: #fff; border: 1px solid var(--primary-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Gate the master, then push the movie to dd_hub (Spec H)">⬆ Push movie to dd_hub</button><button type="button" class="btn-cmd" id="btn-retrigger-manim" onclick="compositeRetrigger('manim')" style="font-size: 0.7rem; padding: 4px 10px; background: var(--accent-indigo); color: #fff; border: 1px solid var(--accent-indigo-hover); border-radius: 6px; font-weight: 700; cursor: pointer;" title="Pause the preview, re-render the Manim left pane only for this clip, re-stitch its segment (Spec H2 s4)">↻ Retrigger Manim-only</button>
                                     </div>
                                 </div>
 
@@ -272,6 +278,7 @@ a { color: var(--accent-indigo); }
         }
 
         function setLfPlaybackMode(mode) {
+            if (mode === 'master') stopPreview();
             const hasMaster = Boolean(lfTimelineIndex && lfTimelineIndex.has_video);
             if (mode === 'master' && !hasMaster) return;
             lfPlaybackMode = (mode === 'master') ? 'master' : 'clip';
@@ -355,6 +362,14 @@ a { color: var(--accent-indigo); }
         async function initLongformBeatStudio() {
             const mySeq = ++_beatsSwitchSeq;
             const cleanId = beatsEpisode();
+            if (lfPreviewEp !== cleanId) {
+                lfPreviewEp = cleanId;
+                lfPreviewSel = new Set();
+                lfMergeState = {};
+                lfPreviewActive = false;
+                lfPreviewQueue = [];
+                lfStripMergeRefresh = null;
+            }
             const videoEl = document.getElementById('lf-studio-video-player');
 
             try {
@@ -402,6 +417,7 @@ a { color: var(--accent-indigo); }
                     videoEl.addEventListener('timeupdate', () => {
                         onLfVideoTimeUpdate(videoEl.currentTime);
                     });
+                    videoEl.addEventListener('ended', onLfPreviewEnded);
                 }
 
                 const gridEl = document.getElementById('beats-workspace-grid');
@@ -413,6 +429,8 @@ a { color: var(--accent-indigo); }
                 lfPlaybackMode = 'clip';
                 await loadCompositeTimeline();
                 await selectLfChapter(targetCh.clip_num, false);
+                updatePreviewButton();
+                refreshStripMergeStates();
                 if (typeof reattachActiveBackgroundJobs === 'function') {
                     reattachActiveBackgroundJobs(cleanId);
                 }
@@ -453,6 +471,7 @@ a { color: var(--accent-indigo); }
             const strip = document.getElementById('lf-chapter-strip');
             if (!strip || !lfTimelineIndex || !lfTimelineIndex.chapters) return;
 
+            const sel164 = lfPreviewSelection();
             strip.innerHTML = lfTimelineIndex.chapters.map(ch => {
                 const isOpenable = ch.openable !== false;
                 const isActive = ch.clip_num === lfActiveClipNum && isOpenable;
@@ -467,9 +486,21 @@ a { color: var(--accent-indigo); }
                     : `Part ${ch.clip_num}: ${escapeHtml(ch.title)} (${formatDuration(ch.start)} - ${formatDuration(ch.end)}) [${isMosaic ? 'Mosaic Master' : 'Manim Master'}]`;
                 const clickAttr = isOpenable ? `onclick="selectLfChapter(${ch.clip_num}, true)"` : 'disabled';
                 const extraStyle = isOpenable ? 'cursor:pointer;' : 'opacity:0.45;cursor:not-allowed;';
-                return `<button type="button" id="lf-ch-btn-${ch.clip_num}" ${clickAttr} style="background:${bg};color:${col};border:1px solid ${border};border-radius:6px;padding:6px 10px;font-size:0.74rem;font-weight:700;${extraStyle}font-family:var(--font-mono);white-space:normal;word-break:break-word;line-height:1.3;text-align:left;transition:all 0.12s;" title="${tip}">
-                    ${prefix}P${ch.clip_num}: ${escapeHtml(ch.title)}${pubBadge}
-                </button>`;
+                const ms164 = lfMergeState[ch.clip_num] || {};
+                const merged164 = ms164.merged === true;
+                const hidden164 = ms164.hidden === true;
+                const checkTitle164 = merged164 ? `Preview selection: check to play Part ${ch.clip_num} in the preview` : 'Not merged yet \u2014 preview unavailable';
+                const checkHtml164 = `<input type="checkbox" data-clip="${ch.clip_num}" ${merged164 && sel164.has(ch.clip_num) ? 'checked' : ''} ${merged164 ? '' : 'disabled'} onchange="togglePreviewSelection(${ch.clip_num}, this.checked)" title="${checkTitle164}" style="width:15px;height:15px;flex:none;accent-color:var(--primary);cursor:${merged164 ? 'pointer' : 'not-allowed'};${merged164 ? '' : 'opacity:0.35;'}">`;
+                const eyeTitle164 = hidden164 ? `Part ${ch.clip_num} is hidden from the master \u2014 click to include it again` : `Hide Part ${ch.clip_num} from the master (still previewable)`;
+                const eyeHtml164 = `<button type="button" onclick="toggleClipHidden(${ch.clip_num}, event)" title="${eyeTitle164}" style="flex:none;background:transparent;border:1px solid var(--border-color);border-radius:6px;padding:4px 6px;font-size:0.74rem;cursor:pointer;line-height:1;">${hidden164 ? '\u0001f6ab' : '\u0001f441'}</button>`;
+                const hiddenTag164 = hidden164 ? '<span style="background:var(--panel-bg-darker);color:var(--text-muted);border:1px solid var(--border-color);padding:1px 5px;border-radius:4px;font-size:0.6rem;margin-left:4px;">Hidden</span>' : '';
+                return `<div style="display:flex;align-items:center;gap:6px;${hidden164 ? 'opacity:0.55;' : ''}">`
+                    + checkHtml164
+                    + `<button type="button" id="lf-ch-btn-${ch.clip_num}" ${clickAttr} style="flex:1;background:${bg};color:${col};border:1px solid ${border};border-radius:6px;padding:6px 10px;font-size:0.74rem;font-weight:700;${extraStyle}font-family:var(--font-mono);white-space:normal;word-break:break-word;line-height:1.3;text-align:left;transition:all 0.12s;" title="${tip}">
+                    ${prefix}P${ch.clip_num}: ${escapeHtml(ch.title)}${pubBadge}${hiddenTag164}
+                    </button>`
+                    + eyeHtml164
+                    + `</div>`;
             }).join('');
         }
 
@@ -999,6 +1030,11 @@ a { color: var(--accent-indigo); }
                 if (typeof data.master_mtime === 'number') masterMtime = data.master_mtime;
                 if (data.merge_status && typeof data.merge_status === 'object') mergeStatus = data.merge_status;
                 if (data.active_design_group) activeDesignGroup = data.active_design_group;
+                if (mergeStatus && typeof mergeStatus.state === 'string') {
+                    lfMergeState[cNum] = { merged: mergeStatus.state === 'merged', hidden: mergeStatus.hidden === true };
+                    renderLfChapterStrip();
+                    updatePreviewButton();
+                }
                 else if (mergeStatus && mergeStatus.active_group) activeDesignGroup = mergeStatus.active_group;
             } catch (e) {
                 hasManim = false;
@@ -1134,7 +1170,8 @@ a { color: var(--accent-indigo); }
             }
         }
 
-        async function selectLfChapter(clipNum, seekVideo = false) {
+        async function selectLfChapter(clipNum, seekVideo = false, keepPreview = false) {
+            if (!keepPreview) stopPreview();
             const cNum = normClipNum(clipNum);
             const chInfo = lfTimelineIndex?.chapters?.find(c => c.clip_num === cNum);
             if (chInfo && chInfo.openable === false) return;
@@ -1167,6 +1204,7 @@ a { color: var(--accent-indigo); }
             }
 
             if (!lfTimelineIndex || !lfTimelineIndex.chapters) return;
+            if (lfPreviewActive) return;
 
             if (lfPlaybackMode === 'clip' && lfTimelineIndex.has_video) {
                 const chSpan = lfTimelineIndex.chapters.find(c => c.clip_num === lfActiveClipNum);
@@ -1194,6 +1232,173 @@ a { color: var(--accent-indigo); }
 
         }
 
+        // ===== Spec H2 XXX (Issue 164): Preview playlist + Hide =====
+        // Client-side only: a player queue over the merged segments (no ffmpeg, no preview file).
+        let lfPreviewEp = null;
+        let lfPreviewSel = new Set();
+        let lfMergeState = {};
+        let lfPreviewActive = false;
+        let lfPreviewQueue = [];
+        let lfPreviewIdx = 0;
+        let lfStripMergeRefresh = null;
+
+        function lfPreviewSelection() {
+            const ep = beatsEpisode();
+            if (lfPreviewEp !== ep) {
+                lfPreviewEp = ep;
+                lfPreviewSel = new Set();
+                lfMergeState = {};
+                lfPreviewActive = false;
+                lfPreviewQueue = [];
+                lfStripMergeRefresh = null;
+            }
+            return lfPreviewSel;
+        }
+        function togglePreviewSelection(cNum, checked) {
+            const sel = lfPreviewSelection();
+            const c = normClipNum(cNum);
+            const ms = lfMergeState[c] || {};
+            if (checked && ms.merged !== true) {
+                showToast('Part ' + c + ' is not merged yet — preview unavailable.');
+                renderLfChapterStrip();
+                return;
+            }
+            if (checked) sel.add(c); else sel.delete(c);
+            updatePreviewButton();
+        }
+        function clearPreviewSelection() {
+            lfPreviewSelection().clear();
+            renderLfChapterStrip();
+            updatePreviewButton();
+        }
+        function previewSelectionSorted() {
+            return Array.from(lfPreviewSelection()).map(normClipNum).sort((a, b) => a - b);
+        }
+        function updatePreviewButton() {
+            const btn = document.getElementById('btn-preview-selection');
+            const line = document.getElementById('lf-preview-sel-line');
+            const n = previewSelectionSorted().length;
+            if (btn) {
+                btn.disabled = (n === 0) || lfPreviewActive;
+                btn.style.opacity = ((n === 0) || lfPreviewActive) ? '0.45' : '1';
+                btn.style.cursor = ((n === 0) || lfPreviewActive) ? 'not-allowed' : 'pointer';
+                btn.innerHTML = n > 0 ? `&#9654; Preview (${n})` : '&#9654; Preview';
+            }
+            if (line) {
+                line.innerHTML = n > 0
+                    ? `&#9989; ${n} selected &middot; <a href="#" onclick="clearPreviewSelection();return false;" style="color:var(--primary);">Clear</a>`
+                    : 'Check merged clips to preview them in order';
+            }
+        }
+        async function startPreview() {
+            const queue = previewSelectionSorted();
+            if (queue.length === 0) {
+                showToast('Check at least one merged clip to preview.');
+                return;
+            }
+            lfPreviewQueue = queue;
+            lfPreviewIdx = 0;
+            lfPreviewActive = true;
+            setLfPlaybackMode('clip');
+            updatePreviewButton();
+            await playPreviewClip(lfPreviewQueue[0]);
+        }
+        async function playPreviewClip(cNum) {
+            const ep = beatsEpisode();
+            await selectLfChapter(cNum, false, true);
+            const videoEl = document.getElementById('lf-studio-video-player');
+            if (videoEl) {
+                videoEl.src = `/api/beats/clip_media?ep=${encodeURIComponent(ep)}&clip_num=${cNum}`;
+                try { await videoEl.play(); } catch (e) {}
+            }
+            renderPreviewStatus();
+        }
+        function renderPreviewStatus() {
+            const st = document.getElementById('lf-preview-status');
+            const stop = document.getElementById('btn-stop-preview');
+            if (!lfPreviewActive || lfPreviewQueue.length === 0) {
+                if (st) st.style.display = 'none';
+                if (stop) stop.style.display = 'none';
+                return;
+            }
+            const c = lfPreviewQueue[Math.min(lfPreviewIdx, lfPreviewQueue.length - 1)];
+            const ch = lfTimelineIndex?.chapters?.find(x => x.clip_num === c);
+            const title = ch ? ch.title : ('Part ' + c);
+            if (st) {
+                st.style.display = 'inline';
+                st.innerText = `Previewing Part ${c}: ${title} (${lfPreviewIdx + 1}/${lfPreviewQueue.length})`;
+            }
+            if (stop) stop.style.display = 'inline';
+        }
+        function stopPreview() {
+            if (!lfPreviewActive && lfPreviewQueue.length === 0) {
+                renderPreviewStatus();
+                return;
+            }
+            lfPreviewActive = false;
+            lfPreviewQueue = [];
+            lfPreviewIdx = 0;
+            renderPreviewStatus();
+            updatePreviewButton();
+        }
+        function onLfPreviewEnded() {
+            if (!lfPreviewActive) return;
+            lfPreviewIdx++;
+            if (lfPreviewIdx < lfPreviewQueue.length) {
+                playPreviewClip(lfPreviewQueue[lfPreviewIdx]);
+            } else {
+                stopPreview();
+                showToast('Preview finished.');
+            }
+        }
+        async function toggleClipHidden(cNum, ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            const c = normClipNum(cNum);
+            const cur = (lfMergeState[c] || {}).hidden === true;
+            try {
+                const res = await fetch('/api/beats/set_clip_hidden', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ep: beatsEpisode(), clip_num: c, hidden: !cur })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) throw new Error((data && data.error) || ('HTTP ' + res.status));
+                lfMergeState[c] = Object.assign({}, lfMergeState[c], { hidden: Boolean(data.hidden) });
+                renderLfChapterStrip();
+                showToast(data.hidden ? `Part ${c} hidden from master (still previewable).` : `Part ${c} included in master again.`);
+            } catch (e) {
+                showToast('Hide toggle failed: ' + e.message);
+            }
+        }
+        async function refreshStripMergeStates() {
+            const ep = beatsEpisode();
+            const chs = (lfTimelineIndex && lfTimelineIndex.chapters) ? lfTimelineIndex.chapters : [];
+            if (chs.length === 0 || lfStripMergeRefresh === ep) return;
+            lfStripMergeRefresh = ep;
+            try {
+                const results = await Promise.all(chs.map(async (ch) => {
+                    try {
+                        const r = await fetch(`/api/beats/storyboard?ep=${encodeURIComponent(ep)}&clip_num=${ch.clip_num}&auto_merge=0`);
+                        if (!r.ok) return null;
+                        const d = await r.json();
+                        const ms = (d && d.merge_status) || {};
+                        return { clip: ch.clip_num, merged: ms.state === 'merged', hidden: ms.hidden === true };
+                    } catch (e) { return null; }
+                }));
+                if (beatsEpisode() !== ep) return;
+                results.forEach((row) => { if (row) lfMergeState[row.clip] = { merged: row.merged, hidden: row.hidden }; });
+                Array.from(lfPreviewSel).forEach((c) => { if ((lfMergeState[c] || {}).merged !== true) lfPreviewSel.delete(c); });
+                renderLfChapterStrip();
+                updatePreviewButton();
+            } catch (e) {}
+        }
+        document.addEventListener('keydown', (ev) => {
+            if (!ev || ev.key !== 'Escape') return;
+            const tag = (document.activeElement && document.activeElement.tagName) || '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            if (lfPreviewActive) stopPreview();
+            else if (lfPreviewSelection().size > 0) clearPreviewSelection();
+        });
         // ===== Spec H2 sections 3+4 & XXVII: Per-clip Manim+Mosaic merge + Assemble Master + retrigger =====
         // Any episode (generalized from 249-only). The push endpoint and gate below are UNCHANGED.
         let lfComposite = null;

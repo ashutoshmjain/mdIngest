@@ -86,6 +86,7 @@ H2_ASSEMBLE_LOCK = threading.Lock()
 H2_ASSEMBLE_SEQ = [0]
 H2_CLIP_MERGE_LOCK = threading.Lock()
 H2_CLIP_MERGE_ACTIVE = set()
+H2_HIDE_LOCK = threading.Lock()
 H2_CLIP_MERGE_OUTCOMES = {}  # (str(ep), int(clip_num)) -> dict
 
 
@@ -1187,6 +1188,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     "segment_path": readiness.get("segment_path"),
                     "segment_mtime": segment_mtime,
                     "segment_duration": readiness.get("segment_duration"),
+                "hidden": _h2a.clip_hidden_from_longform(_t_clip),
                     "has_manim": bool(readiness.get("has_manim")),
                     "has_mosaic_run": bool(readiness.get("has_mosaic_run")),
                     "run_id": readiness.get("run_id"),
@@ -1695,6 +1697,51 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                             "ep": ep, "clip_num": clip_num})
             return
 
+        if path == "/api/beats/set_clip_hidden":
+            # Spec H2 XXX (Issue 164): per-clip Hide flag for Assemble Master.
+            # Toggles "hide_from_longform" on the episode plan clip dict
+            # (projects/episode_<ep>/plan.json). Hidden clips are skipped by
+            # Assemble Master but stay previewable. Refuses unknown clips —
+            # never creates entries, never substitutes another file.
+            ep = clean_ep(data.get("ep") or H2_EPISODE)
+            if _h2_refused(ep):
+                self.send_json(_h2_refused(ep), status=400)
+                return
+            try:
+                clip_num = int(data.get("clip_num", -1))
+            except ValueError:
+                self.send_json({"success": False, "error": "bad clip_num"}, status=400)
+                return
+            hidden = bool(data.get("hidden", False))
+            try:
+                plan_path = DDMA_DIR / "projects" / ("episode_" + str(ep)) / "plan.json"
+                with H2_HIDE_LOCK:
+                    raw = plan_path.read_text(encoding="utf-8")
+                    plan = json.loads(raw)
+                    clips = plan if isinstance(plan, list) else plan.get("clips", [])
+                    target = None
+                    for _c in clips:
+                        try:
+                            if int(_c.get("num", -1)) == clip_num:
+                                target = _c
+                                break
+                        except (ValueError, TypeError):
+                            continue
+                    if target is None:
+                        self.send_json({"success": False, "ep": ep, "clip_num": clip_num,
+                                        "error": f"clip {clip_num} not in episode_{ep} plan (refused, never substituted)"},
+                                       status=404)
+                        return
+                    target["hide_from_longform"] = hidden
+                    unit = 4 if ("\n    {" in raw or "\n    \"" in raw) else 2
+                    tmp = plan_path.with_name(plan_path.name + ".tmp")
+                    tmp.write_text(json.dumps(plan, indent=unit), encoding="utf-8")
+                    tmp.replace(plan_path)
+            except Exception as e:
+                self.send_json({"success": False, "error": f"hide flag write failed: {e}"}, status=500)
+                return
+            self.send_json({"success": True, "ep": ep, "clip_num": clip_num, "hidden": hidden})
+            return
         if path == "/api/beats/assemble_master":
             # Spec H2 XXVII Part B: Stitch the already-merged per-clip segments,
             # in clip order, into the episode's 1920x1080 longform master.
@@ -1717,8 +1764,11 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                                status=400)
                 return
             ordered = sorted(clips, key=lambda c: int(c.get("num", 0)))
+            hidden_skipped = sorted(int(c.get("num", 0)) for c in ordered
+                                    if _h2a.clip_hidden_from_longform(c))
+            visible = [c for c in ordered if not _h2a.clip_hidden_from_longform(c)]
             missing = []
-            for c in ordered:
+            for c in visible:
                 c_num = int(c.get("num", 0))
                 info = _h2a.inspect_clip_merge_readiness(ep, c, DDMA_DIR, DD_HUB_ROOT)
                 _last = _h2_get_merge_outcome(ep, c_num)
@@ -1735,14 +1785,18 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             if missing:
                 summary = "; ".join(f"Part {m['clip']}: {m['reason']}" for m in missing)
                 err_msg = (
-                    f"Assemble Master refused for ep {ep} — {len(missing)}/{len(ordered)} "
+                    f"Assemble Master refused for ep {ep} — {len(missing)}/{len(visible)} "
                     f"clip(s) not merged yet ({summary})"
                 )
+                if hidden_skipped:
+                    hidden_txt = ", ".join("Part %d" % n for n in hidden_skipped)
+                    err_msg += f" [{len(hidden_skipped)} hidden clip(s) skipped: {hidden_txt}]"
                 self.send_json({
                     "success": False,
                     "ep": ep,
                     "error": err_msg,
                     "missing_clips": missing,
+                    "hidden_skipped": hidden_skipped,
                 }, status=409)
                 return
             if bool(data.get("sync")):

@@ -907,12 +907,40 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
     }
 
 
+def clip_hidden_from_longform(clip):
+
+    """Hide flag for Assemble Master (Spec H2 XXX, Issue 164).
+
+
+
+    A hidden clip is skipped when the master is assembled; its segment,
+
+    Manim, and Mosaic run stay untouched. Stored on the plan clip dict as
+
+    "hide_from_longform" (toggled via POST /api/beats/set_clip_hidden).
+
+    Hidden clips can still be previewed. Footer numbering is unchanged
+
+    (segments are baked at merge time; assemble only omits segments).
+
+    """
+
+    try:
+
+        return bool((clip or {}).get("hide_from_longform", False))
+
+    except Exception:
+
+        return False
+
+
+
 def assemble_episode_master_from_segments(ep, clips, ddma_dir, dd_hub_root,
                                           on_progress=None, probe=None):
     """Stitch already-merged per-clip segments, in clip order, into the episode's
     1920x1080 longform master (Spec H2 XXVII Part B).
 
-    Refuses with a clear per-clip list if ANY clip in the plan has no merged
+    Refuses with a clear per-clip list if ANY non-hidden clip in the plan has no merged
     segment yet (or if a clip's merged segment is missing/failed) — never
     stitches a partial master silently (B3).
 
@@ -927,6 +955,13 @@ def assemble_episode_master_from_segments(ep, clips, ddma_dir, dd_hub_root,
     ordered_clips = sorted(list(clips or []), key=lambda c: int(c.get("num", 0)))
     if not ordered_clips:
         raise ValueError(f"episode {ep}: plan has no clips to assemble")
+    hidden_skipped = sorted(int(c.get("num", 0)) for c in ordered_clips if clip_hidden_from_longform(c))
+    visible_clips = [c for c in ordered_clips if not clip_hidden_from_longform(c)]
+    if not visible_clips:
+        err_all_hidden = RuntimeError(
+            f"Assemble Master refused \u2014 all {len(ordered_clips)} clip(s) are hidden (nothing to assemble)")
+        err_all_hidden.missing_clips = []
+        raise err_all_hidden
 
     if on_progress:
         on_progress(10, "verifying merged segments")
@@ -934,7 +969,7 @@ def assemble_episode_master_from_segments(ep, clips, ddma_dir, dd_hub_root,
     missing = []
     seg_paths = []
     expected_total = 0.0
-    for c in ordered_clips:
+    for c in visible_clips:
         c_num = int(c.get("num", 0))
         info = inspect_clip_merge_readiness(ep, c, ddma_dir, dd_hub_root)
         if not info["has_segment"]:
@@ -963,7 +998,9 @@ def assemble_episode_master_from_segments(ep, clips, ddma_dir, dd_hub_root,
     if missing:
         summary = "; ".join(f"Part {m['clip']}: {m['reason']}" for m in missing)
         err = RuntimeError(
-            f"Assemble Master refused — {len(missing)}/{len(ordered_clips)} clip(s) not merged: {summary}")
+            f"Assemble Master refused — {len(missing)}/{len(visible_clips)} clip(s) not merged: {summary}"
+            + (f" [{len(hidden_skipped)} hidden clip(s) skipped: "
+               + ", ".join("Part %d" % n for n in hidden_skipped) + "]" if hidden_skipped else ""))
         err.missing_clips = missing
         raise err
 
@@ -1035,6 +1072,7 @@ def assemble_episode_master_from_segments(ep, clips, ddma_dir, dd_hub_root,
         "master_path": str(master_slot),
         "local_master_path": str(local_master),
         "segments_count": len(seg_paths),
+        "hidden_skipped": hidden_skipped,
         "total_duration": round(float(probed_total), 3),
         "expected_duration": round(float(expected_total), 3),
     }
