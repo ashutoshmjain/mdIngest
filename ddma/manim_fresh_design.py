@@ -1634,6 +1634,14 @@ def split_tex_rows(tex):
                 elif k < n and tex[k] == '.':
                     i = k + 1
                 continue
+            if word in ('begin', 'end'):
+                depth += 1 if word == 'begin' else -1
+                i = k
+                if k < n and tex[k] == '{':
+                    close_b = tex.find('}', k + 1)
+                    if close_b != -1:
+                        i = close_b + 1
+                continue
             i = k if k > j else j + 1
             continue
         if ch in '{([':
@@ -1707,16 +1715,219 @@ def _svg_width_pt(path):
     return float(m.group(1)) if m else 0.0
 
 
+_MATHTEXT_ENV_DELIMS = {
+    'pmatrix': ('(', ')'),
+    'bmatrix': ('[', ']'),
+    'Bmatrix': (r'\{', r'\}'),
+    'vmatrix': ('|', '|'),
+    'Vmatrix': (r'\|', r'\|'),
+    'matrix': ('.', '.'),
+    'smallmatrix': ('(', ')'),
+    'cases': (r'\{', '.'),
+    'dcases': (r'\{', '.'),
+    'rcases': ('.', r'\}'),
+    'aligned': ('.', '.'),
+    'align': ('.', '.'),
+    'align*': ('.', '.'),
+    'array': ('.', '.'),
+    'gathered': ('.', '.'),
+    'split': ('.', '.'),
+}
+
+
+def _install_centered_mathtext_substack():
+    """Patch matplotlib._mathtext.Parser.substack once so multi-row columns
+    (from pmatrix/bmatrix/substack) are vertically centered on the math axis
+    inside \\left(...)\\right) delimiters."""
+    try:
+        import matplotlib._mathtext as _mt
+        if getattr(_mt.Parser, '_dd_centered_substack', False):
+            return
+        _orig_substack = _mt.Parser.substack
+
+        def _centered_substack(self, toks):
+            res = _orig_substack(self, toks)
+            try:
+                state = self.get_state()
+                axis_h = state.fontset.get_axis_height(
+                    state.font, state.fontsize, state.dpi)
+                hlist = res[0]
+                vlt = hlist.children[0]
+                vlt.shift_amount = (vlt.height - vlt.depth) / 2.0 - axis_h
+                hlist.hpack()
+            except Exception:
+                pass
+            return res
+
+        _mt.Parser.substack = _centered_substack
+        _mt.Parser._dd_centered_substack = True
+    except Exception:
+        pass
+
+
+def _split_top_level_tex(s, sep):
+    parts = []
+    depth = 0
+    start = 0
+    i = 0
+    n = len(s)
+    L = len(sep)
+    while i < n:
+        if s[i : i + L] == sep and depth == 0:
+            parts.append(s[start:i])
+            i += L
+            start = i
+            continue
+        ch = s[i]
+        if ch == '\\':
+            i += 2
+            continue
+        if ch in '{([':
+            depth += 1
+        elif ch in '})]':
+            depth = max(0, depth - 1)
+        i += 1
+    parts.append(s[start:])
+    return parts
+
+
+def _convert_env_to_mathtext(env_name, body):
+    ldelim, rdelim = _MATHTEXT_ENV_DELIMS.get(env_name, ('.', '.'))
+    body = str(body or '').strip()
+    if env_name == 'array' and body.startswith('{'):
+        d = 0
+        for idx, ch in enumerate(body):
+            if ch == '{':
+                d += 1
+            elif ch == '}':
+                d -= 1
+                if d == 0:
+                    body = body[idx + 1:].strip()
+                    break
+    raw_rows = [r.strip() for r in _split_top_level_tex(body, r'\\') if r.strip()]
+    if not raw_rows:
+        return ''
+    grid = [[c.strip() or r'\;' for c in _split_top_level_tex(r, '&')]
+            for r in raw_rows]
+    n_cols = max(len(r) for r in grid)
+    for r in grid:
+        while len(r) < n_cols:
+            r.append(r'\;')
+    cols = []
+    for c_idx in range(n_cols):
+        col_cells = [grid[r_idx][c_idx] for r_idx in range(len(grid))]
+        cols.append(r'\substack{' + r' \\ '.join(col_cells) + '}')
+    inner = r' \;\; '.join(cols)
+    if ldelim == '.' and rdelim == '.':
+        return inner
+    return rf'\left{ldelim} {inner} \right{rdelim}'
+
+
+def _normalize_katex_to_mathtext(tex):
+    """Translate KaTeX-valid constructs (matrix environments, sizing macros,
+    command aliases) into matplotlib-mathtext equivalents so the SVG renderer
+    supports the full subset accepted by _katex_validate."""
+    out = str(tex or '').strip()
+    # 1. Convert environments (\begin{pmatrix}...\end{pmatrix}, etc.), innermost first
+    env_pat = re.compile(r'\\begin\{([A-Za-z*]+)\}([\s\S]*?)\\end\{\1\}')
+    while True:
+        m = env_pat.search(out)
+        if not m:
+            break
+        env_name = m.group(1)
+        if env_name not in _MATHTEXT_ENV_DELIMS:
+            raise RuntimeError(
+                f"Manim formula renderer does not support '\\begin{{{env_name}}}' "
+                f"— pick an equation without it.")
+        repl = _convert_env_to_mathtext(env_name, m.group(2))
+        out = out[:m.start()] + repl + out[m.end():]
+    # Check for any remaining unclosed or unsupported \begin{...}
+    m_rem = re.search(r'\\begin\{([^}]+)\}', out)
+    if m_rem:
+        raise RuntimeError(
+            f"Manim formula renderer does not support '\\begin{{{m_rem.group(1)}}}' "
+            f"— pick an equation without it.")
+    # 2. Sizing macros (\Big, \bigg, \big, \Bigg, and l/r/m variants)
+    out = re.sub(
+        r'\\(?:[Bb]igg?[lrm]?)(?![A-Za-z])\s*(\\?[()\[\]|{}]|\\[A-Za-z]+)',
+        r'\1', out)
+    out = re.sub(r'\\(?:[Bb]igg?[lrm]?)(?![A-Za-z])', '', out)
+    # 3. KaTeX command aliases not built into matplotlib mathtext
+    cmd_aliases = [
+        (r'\\implies(?![A-Za-z])', r'\\Rightarrow'),
+        (r'\\iff(?![A-Za-z])', r'\\Leftrightarrow'),
+        (r'\\impliedby(?![A-Za-z])', r'\\Leftarrow'),
+        (r'\\ge(?![A-Za-z])', r'\\geq'),
+        (r'\\le(?![A-Za-z])', r'\\leq'),
+        (r'\\ne(?![A-Za-z])', r'\\neq'),
+        (r'\\land(?![A-Za-z])', r'\\wedge'),
+        (r'\\lor(?![A-Za-z])', r'\\vee'),
+        (r'\\lnot(?![A-Za-z])', r'\\neg'),
+        (r'\\gets(?![A-Za-z])', r'\\leftarrow'),
+        (r'\\empty(?![A-Za-z])', r'\\emptyset'),
+        (r'\\degree(?![A-Za-z])', r'^\\circ'),
+        (r'\\colon(?![A-Za-z])', r':'),
+        (r'\\rvert(?![A-Za-z])', r'|'),
+        (r'\\lvert(?![A-Za-z])', r'|'),
+        (r'\\rVert(?![A-Za-z])', r'\\|'),
+        (r'\\lVert(?![A-Za-z])', r'\\|'),
+        (r'\\textasciitilde(?![A-Za-z])', r'\\sim'),
+        (r'\\ldots(?![A-Za-z])', r'\\dots'),
+    ]
+    for pat, rep in cmd_aliases:
+        out = re.sub(pat, rep, out)
+    return out
+
+
+def _format_clean_tex_render_error(raw_exc, original_tex):
+    """Turn a raw parser/mathtext exception into a plain-language design error
+    naming the unsupported construct, never exposing ParseFatalException or
+    char/line/col coordinates."""
+    msg = str(raw_exc or '')
+    if msg.startswith('Manim formula renderer does not support '):
+        return msg
+    m_env = re.search(r'\\begin\{([^}]+)\}', str(original_tex or ''))
+    if m_env and (r'\begin' in msg or m_env.group(1) in msg):
+        construct = rf'\begin{{{m_env.group(1)}}}'
+        return (f"Manim formula renderer does not support '{construct}' "
+                f"— pick an equation without it.")
+    m_sym = re.search(r'Unknown symbol:\s*(\\[A-Za-z]+)', msg)
+    if m_sym:
+        construct = m_sym.group(1)
+        return (f"Manim formula renderer does not support '{construct}' "
+                f"— pick an equation without it.")
+    m_esc = re.search(r'Undefined control sequence\s*(\\[A-Za-z]+)', msg)
+    if m_esc:
+        construct = m_esc.group(1)
+        return (f"Manim formula renderer does not support '{construct}' "
+                f"— pick an equation without it.")
+    m_cmd = re.findall(r'\\[A-Za-z]+', str(original_tex or ''))
+    construct = m_cmd[0] if m_cmd else str(original_tex or '')[:32].strip()
+    return (f"Manim formula renderer does not support '{construct}' "
+            f"— pick an equation without it.")
+
+
 def _render_one_tex_svg(tex, path, fontsize=22):
     import matplotlib
     matplotlib.use('SVG')
     import matplotlib.pyplot as plt
+    _install_centered_mathtext_substack()
+    norm_tex = _normalize_katex_to_mathtext(tex)
     fig = plt.figure(figsize=(8, 2))
-    fig.patch.set_alpha(0.0)
-    fig.text(0.01, 0.4, '$%s$' % tex, fontsize=fontsize, color='white')
-    fig.savefig(path, format='svg', transparent=True,
-                bbox_inches='tight', pad_inches=0.05)
-    plt.close(fig)
+    try:
+        fig.patch.set_alpha(0.0)
+        fig.text(0.01, 0.4, '$%s$' % norm_tex, fontsize=fontsize, color='white')
+        fig.savefig(path, format='svg', transparent=True,
+                    bbox_inches='tight', pad_inches=0.05)
+    except Exception as exc:
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+        raise RuntimeError(_format_clean_tex_render_error(exc, tex)) from None
+    finally:
+        plt.close(fig)
 
 
 def render_tex_rows_svg(tex, out_dir, tag, fontsize=22):
@@ -1728,7 +1939,10 @@ def render_tex_rows_svg(tex, out_dir, tag, fontsize=22):
     to the pane, so fit is guaranteed twice over.
     """
     import os as _os
-    _katex_validate(tex)
+    try:
+        _katex_validate(tex)
+    except Exception as exc:
+        raise RuntimeError(_format_clean_tex_render_error(exc, tex)) from None
     _os.makedirs(out_dir, exist_ok=True)
     whole = _os.path.join(out_dir, '%s_row0.svg' % tag)
     _render_one_tex_svg(tex, whole, fontsize=fontsize)
@@ -1742,10 +1956,19 @@ def render_tex_rows_svg(tex, out_dir, tag, fontsize=22):
     except OSError:
         pass
     out = []
-    for idx, row in enumerate(rows):
-        path = _os.path.join(out_dir, '%s_row%d.svg' % (tag, idx))
-        _render_one_tex_svg(row, path, fontsize=fontsize)
-        out.append(path.replace('\\', '/'))
+    try:
+        for idx, row in enumerate(rows):
+            path = _os.path.join(out_dir, '%s_row%d.svg' % (tag, idx))
+            _render_one_tex_svg(row, path, fontsize=fontsize)
+            out.append(path.replace('\\', '/'))
+    except Exception:
+        for p in out:
+            try:
+                if _os.path.exists(p):
+                    _os.remove(p)
+            except OSError:
+                pass
+        raise
     return out
 
 
