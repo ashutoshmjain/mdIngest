@@ -1834,58 +1834,6 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"success": True, "job_id": job_id, "ep": ep})
             return
 
-        if path == "/api/beats/composite_retrigger":
-            # Spec H2 s4: pause the preview (client-side), retrigger ONE side
-            # for ONE clip. Planner only: validates the duration lock and
-            # returns the restitch scope. Never starts a Mosaic run; never
-            # touches duration or the hard-coded frame.
-            ep = clean_ep(data.get("ep") or H2_EPISODE)
-            refused = _h2_refused(ep)
-            if refused:
-                self.send_json(refused, status=400)
-                return
-            try:
-                clip_num = int(data.get("clip_num", 1))
-            except ValueError:
-                self.send_json({"success": False, "error": "bad clip_num"},
-                               status=400)
-                return
-            side = str(data.get("side", "")).strip().lower()
-            if side == "mosaic":
-                self.send_json(
-                    {"success": False,
-                     "error": "Mosaic runs happen in Cutroom"},
-                    status=400)
-                return
-            try:
-                import spec_h2_composite_assembler as spec_h2
-                clips = _h2_load_episode_plan_clips(ep)
-                clip = next((c for c in clips if c.get("num") == clip_num),
-                            None)
-                if clip is None:
-                    self.send_json({"success": False,
-                                    "error": f"clip {clip_num} not in plan"},
-                                   status=404)
-                    return
-                dur = spec_h2.clip_composite_duration(
-                    clip, ep, DD_HUB_ROOT)
-                scope = spec_h2.plan_retrigger(ep, clip_num, side, dur, dur)
-            except ValueError as ve:
-                self.send_json({"success": False, "error": str(ve)}, status=400)
-                return
-            except Exception as e:
-                self.send_json({"success": False, "error": str(e)}, status=500)
-                return
-            note = ("Manim re-render runs via the existing manim_retrigger "
-                    "path; this scope re-stitches only this clip's segment."
-                    if side == "manim" else
-                    "Mosaic re-render runs ONLY via the double-confirmed "
-                    "Mosaic retrigger button or your explicit instruction — "
-                    "this endpoint never starts a run.")
-            self.send_json({"success": True, "ep": ep, "clip": clip_num,
-                            "scope": scope, "note": note})
-            return
-
         if path == "/api/beats/longform_push":
             # Spec H section 6/8/9: "Push the movie to dd_hub" button backend.
             # Gate first, then copy to the episode longform slot + meta.

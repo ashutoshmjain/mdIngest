@@ -541,7 +541,7 @@ class TestManimConfiguratorAndMosaicRemoval(unittest.TestCase):
         self.assertEqual(sb_mod["design"]["equation_ref"], 0)
         self.assertEqual(sb_mod["design"]["equation_tex"], self.CATALOG[0]["tex"])
 
-    def test_v6_mosaic_retrigger_removed_from_page_and_refused_by_server(self):
+    def test_v6_mosaic_and_manim_retrigger_removed_from_page_and_refused_by_server(self):
         import io
         import json
         import beats_server as BS
@@ -549,14 +549,20 @@ class TestManimConfiguratorAndMosaicRemoval(unittest.TestCase):
         self.assertNotIn("btn-retrigger-mosaic", beats_html)
         self.assertNotIn("Retrigger Mosaic-only", beats_html)
         self.assertNotIn("beatsMosaicRetrigger", beats_html)
-        self.assertIn("btn-retrigger-manim", beats_html)
-        self.assertIn("Retrigger Manim-only", beats_html)
+        # Spec H2 XXXI (Issue 166): the top-row Retrigger Manim-only button
+        # is gone too (its endpoint went with it); the right-panel Re-render
+        # path (design_artifacts) is untouched.
+        self.assertNotIn("btn-retrigger-manim", beats_html)
+        self.assertNotIn("Retrigger Manim-only", beats_html)
+        self.assertNotIn("compositeRetrigger", beats_html)
+        self.assertNotIn("switchClipToManim", beats_html)
+        self.assertNotIn("/api/beats/composite_retrigger", beats_html)
 
-        # Exercise BeatsHandler POST /api/beats/composite_retrigger with side="mosaic"
-        # and POST /api/beats/mosaic_retry: both must refuse with HTTP 400 and
-        # "Mosaic runs happen in Cutroom" without touching the curator.
+        # Exercise BeatsHandler POST /api/beats/mosaic_retry: must refuse with
+        # HTTP 400 and "Mosaic runs happen in Cutroom" without touching the
+        # curator. (The /api/beats/composite_retrigger endpoint was removed in
+        # Spec H2 XXXI alongside its only caller, the top-row button.)
         for path, payload in (
-            ("/api/beats/composite_retrigger", {"ep": "249", "clip_num": 1, "side": "mosaic"}),
             ("/api/beats/mosaic_retry", {"ep": "249", "clip_num": 1}),
         ):
             raw_body = json.dumps(payload).encode("utf-8")

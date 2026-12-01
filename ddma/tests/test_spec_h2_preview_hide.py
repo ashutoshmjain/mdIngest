@@ -349,8 +349,13 @@ class TestPreviewHideHtml(unittest.TestCase):
         self.assertIn('togglePreviewSelection(', beats_html)
         self.assertIn("addEventListener('ended', onLfPreviewEnded)", beats_html)
         self.assertIn('stopPreview()', beats_html)
-        # Hide eye per row
+        # Hide eye per row: a real inline SVG graphic, never a character or emoji
         self.assertIn('toggleClipHidden(', beats_html)
+        self.assertIn('eyeOpenSvg165', beats_html)
+        self.assertIn('eyeClosedSvg165', beats_html)
+        self.assertIn('<svg width="20" height="14" viewBox="0 0 24 16"', beats_html)
+        self.assertNotIn('u0001f441', beats_html)
+        self.assertNotIn('u0001f6ab', beats_html)
         self.assertIn('set_clip_hidden', beats_html)
         self.assertIn('Hidden</span>', beats_html)
         # Play Clip / Play Full toggle stays in the central pane
