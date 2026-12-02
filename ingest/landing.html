@@ -71,6 +71,7 @@
     <h2>Workspace</h2>
     <div class="kv"><b>Local path:</b> <span id="workspace-local-path">—</span></div>
     <div class="kv"><b>Talking to:</b> <span id="workspace-env">—</span></div>
+    <div class="kv"><b>Effective hub:</b> <span id="workspace-hub-source">—</span></div>
     <div class="row">
       <button id="btn-choose-folder" onclick="openFolderBrowser()">Choose folder…</button>
       <button id="btn-test-workspace" class="secondary" onclick="testWorkspace()">Test</button>
@@ -182,11 +183,32 @@ function renderSyncNudge(pathStr) {
 
 async function loadWorkspace() {
   try {
-    await fetch('/api/settings');
+    const settingsRes = await fetch('/api/settings');
+    const settings = await settingsRes.json();
+    renderHubSource(settings);
     await testWorkspace(true);
   } catch (err) {
     setStatus('workspace-status', 'Could not load settings: ' + err.message, 'err');
   }
+}
+
+function renderHubSource(settings) {
+  const el = document.getElementById('workspace-hub-source');
+  if (!el) return;
+  const hub = settings.effective_hub_root || settings.dd_hub_root || '—';
+  const sourceLabels = {
+    'selection': 'Workspace selection',
+    'legacy': 'Legacy local save',
+    'env-seed': 'DD_HUB_ROOT env seed',
+    'workspace-default': 'Workspace default',
+    'local-default': 'Local default'
+  };
+  const label = sourceLabels[settings.hub_source] || settings.hub_source || 'saved settings';
+  let text = hub + '  (' + label + ')';
+  if (settings.ignored_stale_dd_hub_env) {
+    text += '  — ignored stale DD_HUB_ROOT: ' + settings.ignored_stale_dd_hub_env;
+  }
+  el.textContent = text;
 }
 
 async function testWorkspace(quiet) {

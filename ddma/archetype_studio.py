@@ -22,24 +22,71 @@ def _clean_ep(ep_num: str = "248") -> str:
     return str(ep_num or "248").replace(".md", "").lstrip("_") or "248"
 
 
-def _resolve_dd_hub_root() -> Optional[str]:
-    env = os.environ.get("DD_HUB_ROOT", "").strip()
-    if env and os.path.exists(env):
-        return env
-    # ddma/settings.json first (backward compat), then ingest/settings.json --
-    # the file the Workspace UI actually writes (save_settings). Either may
-    # be absent per clone; a stored path that does not exist on this machine
-    # is skipped, never returned.
-    for _sp in (SETTINGS_PATH,
-                os.path.join(GITHUB_ROOT, "ingest", "settings.json")):
+def _hub_selection():
+    """Saved workspace selection: (path, source).
+
+    Source is "selection" (ingest/settings.json, the file the Workspace UI
+    writes) or "legacy" (ddma/settings.json, backward compat). A saved path
+    that does not exist on this machine is skipped. Returns (None, "")
+    when nothing usable is saved.
+    """
+    for _sp, _src in ((os.path.join(GITHUB_ROOT, "ingest", "settings.json"), "selection"),
+                      (SETTINGS_PATH, "legacy")):
         if os.path.exists(_sp):
             try:
                 with open(_sp, "r", encoding="utf-8") as f:
                     dd = str(json.load(f).get("dd_hub_root", "")).strip()
                 if dd and os.path.exists(dd):
-                    return dd
+                    return (dd, _src)
             except Exception:
                 pass
+    return (None, "")
+
+
+def _reconcile_hub_env(winner, source):
+    """Repair the process env so spawned children inherit the resolved hub.
+
+    Warns once per distinct stale value naming both paths; never edits
+    shell rc files. Returns the ignored stale env value ("" when none).
+    """
+    ignored = ""
+    try:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    except Exception:
+        env = ""
+    if not winner:
+        return ""
+    if env and env != winner:
+        ignored = env
+        try:
+            if os.environ.get("_DD_HUB_STALE_WARNED_FOR") != env:
+                print(f"WARNING: DD_HUB_ROOT env '{env}' differs from saved workspace "
+                      f"{source} '{winner}' -- saved selection wins; process env repaired "
+                      f"so child processes inherit the selection (no shell change made).",
+                      flush=True)
+                os.environ["_DD_HUB_STALE_WARNED_FOR"] = env
+        except Exception:
+            pass
+    try:
+        if os.environ.get("DD_HUB_ROOT") != winner:
+            os.environ["DD_HUB_ROOT"] = winner
+    except Exception:
+        pass
+    return ignored
+
+
+def _resolve_dd_hub_root() -> Optional[str]:
+    """One rule everywhere: saved workspace selection (ingest/settings.json)
+    > legacy local save (ddma/settings.json) > DD_HUB_ROOT env seed > None.
+    A differing env never silently wins (repaired in-process, loud warning).
+    """
+    sel, source = _hub_selection()
+    if sel:
+        _reconcile_hub_env(sel, source)
+        return sel
+    env = os.environ.get("DD_HUB_ROOT", "").strip()
+    if env and os.path.exists(env):
+        return env
     return None
 
 

@@ -30,13 +30,53 @@ LINK_LABELS = {
 }
 
 
+_LINKS_HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _reconcile_hub_env(winner, source):
+    """Warn once per distinct stale env value naming both paths and which won;
+    align the process env with the winner. Never edits shell rc files.
+    """
+    try:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    except Exception:
+        env = ""
+    if not winner:
+        return ""
+    if env and env != winner:
+        try:
+            if os.environ.get("_DD_HUB_STALE_WARNED_FOR") != env:
+                print(f"WARNING: DD_HUB_ROOT env '{env}' differs from saved workspace "
+                      f"{source} '{winner}' -- saved selection wins (no shell change made).",
+                      flush=True)
+                os.environ["_DD_HUB_STALE_WARNED_FOR"] = env
+        except Exception:
+            pass
+    try:
+        if os.environ.get("DD_HUB_ROOT") != winner:
+            os.environ["DD_HUB_ROOT"] = winner
+    except Exception:
+        pass
+    return env if (env and env != winner) else ""
+
+
 def _resolve_hub_root_for_links(hub_root=None):
     if hub_root and os.path.exists(str(hub_root)):
         return str(hub_root)
+    here = _LINKS_HERE
+    try:
+        _sel = os.path.join(here, "..", "ingest", "settings.json")
+        if os.path.exists(_sel):
+            with open(_sel, "r", encoding="utf-8") as fh:
+                _cfg = json.load(fh).get("dd_hub_root")
+            if _cfg and os.path.exists(_cfg):
+                _reconcile_hub_env(_cfg, "selection")
+                return _cfg
+    except Exception:
+        pass
     env_h = os.environ.get("DD_HUB_ROOT")
     if env_h and os.path.exists(env_h):
         return env_h
-    here = os.path.dirname(os.path.abspath(__file__))
     for cand in [
         os.path.join(here, "settings.json"),
         os.path.join(here, "..", "settings.json"),
@@ -46,6 +86,7 @@ def _resolve_hub_root_for_links(hub_root=None):
                 with open(cand, "r", encoding="utf-8") as fh:
                     cfg = json.load(fh).get("dd_hub_root")
                 if cfg and os.path.exists(cfg):
+                    _reconcile_hub_env(cfg, "legacy")
                     return cfg
             except Exception:
                 pass

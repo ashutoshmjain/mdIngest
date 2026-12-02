@@ -27,11 +27,31 @@ DEFAULT_FALLBACKS = {
 }
 
 def resolve_hub_root() -> Path:
+    # One rule everywhere: saved workspace selection (ingest/settings.json)
+    # > DD_HUB_ROOT env seed > existing candidate dirs. A differing env never
+    # silently wins over the selection.
+    try:
+        sel_file = SCRIPT_DIR / "settings.json"
+        if sel_file.exists():
+            cfg = json.loads(sel_file.read_text(encoding="utf-8")).get("dd_hub_root")
+            if cfg and Path(cfg).exists():
+                env_now = (os.environ.get("DD_HUB_ROOT") or "").strip()
+                if env_now and env_now != str(cfg):
+                    print(f"WARNING: DD_HUB_ROOT env '{env_now}' differs from saved workspace "
+                          f"selection '{cfg}' -- saved selection wins (no shell change made).",
+                          flush=True)
+                try:
+                    if os.environ.get("DD_HUB_ROOT") != str(cfg):
+                        os.environ["DD_HUB_ROOT"] = str(cfg)
+                except Exception:
+                    pass
+                return Path(cfg)
+    except Exception:
+        pass
     env_hub = os.environ.get("DD_HUB_ROOT")
     if env_hub and os.path.exists(env_hub):
         return Path(env_hub)
     candidates = [
-        Path("G:/My Drive/dd_hub"),
         Path("/mnt/gdrive/dd_hub"),
         Path("/workspace/dd_hub"),
         Path.home() / "Google Drive" / "dd_hub",
@@ -40,7 +60,7 @@ def resolve_hub_root() -> Path:
     for c in candidates:
         if c.exists():
             return c
-    return Path("G:/My Drive/dd_hub")
+    return Path.home() / "dd_hub"
 
 def generate_button_block(spotify_url: str, apple_url: str, fountain_url: str) -> str:
     btn_style_mid = 'style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px; margin-right: 10px;"'

@@ -470,6 +470,10 @@ def load_settings():
 
     # Overlay defaults with file settings
     merged = {**defaults, **settings}
+    try:
+        merged.update(get_dd_hub_provenance())
+    except Exception:
+        pass
 
     # Environment overrides take priority
     if os.environ.get("GEMINI_API_KEY"):
@@ -507,6 +511,12 @@ def save_settings(settings_data):
     merged.update(settings_data or {})
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(merged, f, indent=2)
+    try:
+        _new_hub = str((merged.get("dd_hub_root") or "")).strip()
+        if _new_hub and Path(_new_hub).exists():
+            _reconcile_hub_env(_new_hub, "selection")
+    except Exception:
+        pass
     if hub_root.exists():
         try:
             vault_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1053,12 +1063,104 @@ def _read_settings_file(path):
     return {}
 
 
+def _read_hub_selection():
+    """Authoritative saved workspace selection.
+
+    Returns (path, source) where source is "selection"
+    (ingest/settings.json, the file the Workspace UI writes) or "legacy"
+    (ddma/settings.json, kept for backward compat with older local setups).
+    A saved path that does not exist on this machine is skipped, never
+    returned. Returns (None, "") when nothing usable is saved.
+    """
+    ddma_settings = PROJECT_ROOT / "ddma" / "settings.json"
+    for sp in (SETTINGS_FILE, ddma_settings):
+        try:
+            if sp.exists():
+                cfg = _read_settings_file(sp).get("dd_hub_root")
+                if cfg and Path(cfg).exists():
+                    return (str(cfg), "selection" if sp == SETTINGS_FILE else "legacy")
+        except Exception:
+            pass
+    return (None, "")
+
+
+def _reconcile_hub_env(winner, source):
+    """Repair the process env so spawned children inherit the resolved hub.
+
+    When a saved selection/legacy file wins over a differing DD_HUB_ROOT env
+    value, the env is replaced in-process (Cutroom, Beats, mdbook, workers
+    inherit it) and a clear warning naming both paths is logged once per
+    distinct stale value. Returns the ignored stale env value ("" when none).
+    Never edits shell rc files.
+    """
+    ignored = ""
+    try:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    except Exception:
+        env = ""
+    if not winner:
+        return ""
+    if env and env != winner:
+        ignored = env
+        try:
+            if os.environ.get("_DD_HUB_STALE_WARNED_FOR") != env:
+                print(f"WARNING: DD_HUB_ROOT env '{env}' differs from saved workspace "
+                      f"{source} '{winner}' -- saved selection wins; process env repaired "
+                      f"so child processes inherit the selection (no shell change made).",
+                      flush=True)
+                os.environ["_DD_HUB_STALE_WARNED_FOR"] = env
+        except Exception:
+            pass
+    try:
+        if os.environ.get("DD_HUB_ROOT") != winner:
+            os.environ["DD_HUB_ROOT"] = winner
+    except Exception:
+        pass
+    return ignored
+
+
+def get_dd_hub_provenance() -> dict:
+    """Effective hub + how it won, for the Workspace UI status.
+
+    Keys: effective_hub_root, hub_source (selection|legacy|env-seed|
+    workspace-default|local-default), ignored_stale_dd_hub_env (""
+    when the env agreed or was unset). Pure computation, no env mutation.
+    """
+    sel, source = _read_hub_selection()
+    if sel:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+        marker = (os.environ.get("_DD_HUB_STALE_WARNED_FOR") or "").strip()
+        if env and env != sel:
+            ignored = env
+        elif marker and marker != sel:
+            ignored = marker
+        else:
+            ignored = ""
+        return {"effective_hub_root": sel, "hub_source": source,
+                "ignored_stale_dd_hub_env": ignored}
+    env_hub = os.environ.get("DD_HUB_ROOT")
+    if env_hub and Path(env_hub).exists():
+        return {"effective_hub_root": str(Path(env_hub)), "hub_source": "env-seed",
+                "ignored_stale_dd_hub_env": ""}
+    if Path("/workspace/dd_hub").exists():
+        return {"effective_hub_root": "/workspace/dd_hub", "hub_source": "workspace-default",
+                "ignored_stale_dd_hub_env": ""}
+    return {"effective_hub_root": str(PROJECT_ROOT / "dd_hub"), "hub_source": "local-default",
+            "ignored_stale_dd_hub_env": ""}
+
+
 def get_dd_hub_root() -> Path:
-    """Resolves the canonical dd_hub root: saved path first, DD_HUB_ROOT fallback if never saved."""
-    settings = _read_settings_file(SETTINGS_FILE)
-    cfg_hub = settings.get("dd_hub_root")
-    if cfg_hub and Path(cfg_hub).exists():
-        return Path(cfg_hub)
+    """Resolves the canonical dd_hub root.
+
+    One rule everywhere: saved workspace selection (ingest/settings.json) >
+    legacy local save (ddma/settings.json) > DD_HUB_ROOT env seed >
+    /workspace/dd_hub > plain local default. A differing env never silently
+    wins over a saved selection (see _reconcile_hub_env).
+    """
+    sel, source = _read_hub_selection()
+    if sel:
+        _reconcile_hub_env(sel, source)
+        return Path(sel)
     env_hub = os.environ.get("DD_HUB_ROOT")
     if env_hub and Path(env_hub).exists():
         return Path(env_hub)
@@ -6121,6 +6223,11 @@ def run_server():
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     VID_DIR.mkdir(parents=True, exist_ok=True)
     settings = load_settings()
+    try:
+        _hub = get_dd_hub_root()
+        print(f"  Hub: {_hub}", flush=True)
+    except Exception:
+        pass
     port = int(os.environ.get("PORT", settings.get("port", 8088)))
     DualStackThreadingHTTPServer.allow_reuse_address = True
     bind_addr = ("::", port) if socket.has_ipv6 else ("", port)

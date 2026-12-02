@@ -92,26 +92,80 @@ def get_project_canonical_audio_path(project_dir: str, project_id: str = None, i
 
     return None
 
+DDMA_HOME = os.path.dirname(os.path.abspath(__file__))
+
+
+def _hub_selection():
+    """Saved workspace selection: (path, source).
+
+    Source is "selection" (ingest/settings.json, the file the Workspace UI
+    writes) or "legacy" (ddma/settings.json, backward compat). A saved path
+    that does not exist on this machine is skipped. Returns (None, "")
+    when nothing usable is saved.
+    """
+    for _sp, _src in ((os.path.join(os.path.dirname(DDMA_HOME), "ingest", "settings.json"), "selection"),
+                      (os.path.join(DDMA_HOME, "settings.json"), "legacy")):
+        try:
+            if os.path.exists(_sp):
+                with open(_sp, "r", encoding="utf-8") as sf:
+                    cfg = json.load(sf).get("dd_hub_root")
+                if cfg and os.path.exists(cfg):
+                    return (cfg, _src)
+        except Exception:
+            pass
+    return (None, "")
+
+
+def _reconcile_hub_env(winner, source):
+    """Warn once per distinct stale env value naming both paths and which
+    won; align the process env with the winner. Never edits shell rc files.
+    Returns the ignored stale env value ("" when none).
+    """
+    ignored = ""
+    try:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    except Exception:
+        env = ""
+    if not winner:
+        return ""
+    if env and env != winner:
+        ignored = env
+        try:
+            if os.environ.get("_DD_HUB_STALE_WARNED_FOR") != env:
+                print(f"WARNING: DD_HUB_ROOT env '{env}' differs from saved workspace "
+                      f"{source} '{winner}' -- saved selection wins (no shell change made).",
+                      flush=True)
+                os.environ["_DD_HUB_STALE_WARNED_FOR"] = env
+        except Exception:
+            pass
+    try:
+        if os.environ.get("DD_HUB_ROOT") != winner:
+            os.environ["DD_HUB_ROOT"] = winner
+    except Exception:
+        pass
+    return ignored
+
+
 def resolve_dd_hub_root():
-    """Single shared resolution: env -> local settings.json dd_hub_root -> candidates -> default with a LOUD warning.
+    """Single shared resolution: saved workspace selection
+    (ingest/settings.json) > legacy local settings.json dd_hub_root >
+    DD_HUB_ROOT env seed -> candidates -> default with a LOUD warning.
+    A differing env never silently wins (loud warning, env aligned).
     (Intentional duplicate of the resolver in scratch/run_curator.py and ingest/server.py; keep the three in sync.)"""
+    sel, source = _hub_selection()
+    if sel:
+        _reconcile_hub_env(sel, source)
+        return sel
     e = os.environ.get("DD_HUB_ROOT")
     if e and os.path.exists(e):
         return e
-    try:
-        with open(os.path.join(os.path.dirname(__file__), "settings.json"), "r", encoding="utf-8") as sf:
-            cfg = json.load(sf).get("dd_hub_root")
-            if cfg and os.path.exists(cfg):
-                return cfg
-    except Exception:
-        pass
     for cand in ["/workspace/dd_hub"]:
         try:
             if os.path.exists(cand):
                 return cand
         except Exception:
             pass
-    local_default = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dd_hub")
+    local_default = os.path.join(os.path.dirname(DDMA_HOME), "dd_hub")
     print(f"WARNING: DD_HUB_ROOT is unset and no dd_hub directory exists at any known location -- defaulting to plain local folder {local_default} (set DD_HUB_ROOT to your workspace to override). Vault/plan reads may fail and hub syncs will be skipped until the folder exists.")
     return local_default
 

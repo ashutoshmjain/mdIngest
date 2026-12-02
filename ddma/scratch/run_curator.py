@@ -138,31 +138,79 @@ def load_settings():
     return settings
 
 
-def resolve_dd_hub_root():
-    """Single shared resolution: env -> local settings.json dd_hub_root ->
-    ingest/settings.json dd_hub_root (the file the Workspace UI writes) ->
-    candidates -> default with a LOUD warning.
-    (Intentional duplicate of the resolver in ddma.py and ingest/server.py; keep the three in sync.)"""
-    e = os.environ.get("DD_HUB_ROOT")
-    if e and os.path.exists(e):
-        return e
-    try:
-        s = safe_load_json("settings.json")
-        if isinstance(s, dict):
-            cfg = s.get("dd_hub_root")
-            if cfg and os.path.exists(cfg):
-                return cfg
-    except Exception:
-        pass
+def _hub_selection():
+    """Saved workspace selection: (path, source).
+
+    Source is "selection" (ingest/settings.json, the file the Workspace UI
+    writes) or "legacy" (the CWD settings.json -- ddma/settings.json when
+    launched with cwd=ddma). A saved path that does not exist on this
+    machine is skipped. Returns (None, "") when nothing usable is saved.
+    """
     try:
         _ingest_settings = os.path.abspath(os.path.join(str(DDMA_DIR), "..", "ingest", "settings.json"))
         si = safe_load_json(_ingest_settings)
         if isinstance(si, dict):
             cfgi = si.get("dd_hub_root")
             if cfgi and os.path.exists(cfgi):
-                return cfgi
+                return (cfgi, "selection")
     except Exception:
         pass
+    try:
+        s = safe_load_json("settings.json")
+        if isinstance(s, dict):
+            cfg = s.get("dd_hub_root")
+            if cfg and os.path.exists(cfg):
+                return (cfg, "legacy")
+    except Exception:
+        pass
+    return (None, "")
+
+
+def _reconcile_hub_env(winner, source):
+    """Repair the process env so spawned children (ddma.py workers, ffmpeg)
+    inherit the resolved hub. Warns once per distinct stale value naming
+    both paths; never edits shell rc files. Returns the ignored stale env
+    value ("" when none).
+    """
+    ignored = ""
+    try:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    except Exception:
+        env = ""
+    if not winner:
+        return ""
+    if env and env != winner:
+        ignored = env
+        try:
+            if os.environ.get("_DD_HUB_STALE_WARNED_FOR") != env:
+                print(f"WARNING: DD_HUB_ROOT env '{env}' differs from saved workspace "
+                      f"{source} '{winner}' -- saved selection wins; process env repaired "
+                      f"so child processes inherit the selection (no shell change made).",
+                      flush=True)
+                os.environ["_DD_HUB_STALE_WARNED_FOR"] = env
+        except Exception:
+            pass
+    try:
+        if os.environ.get("DD_HUB_ROOT") != winner:
+            os.environ["DD_HUB_ROOT"] = winner
+    except Exception:
+        pass
+    return ignored
+
+
+def resolve_dd_hub_root():
+    """Single shared resolution: saved workspace selection
+    (ingest/settings.json) > legacy local settings.json dd_hub_root >
+    DD_HUB_ROOT env seed -> candidates -> default with a LOUD warning.
+    A differing env never silently wins (repaired in-process, loud warning).
+    (Intentional duplicate of the resolver in ddma.py and ingest/server.py; keep the three in sync.)"""
+    sel, source = _hub_selection()
+    if sel:
+        _reconcile_hub_env(sel, source)
+        return sel
+    e = os.environ.get("DD_HUB_ROOT")
+    if e and os.path.exists(e):
+        return e
     for cand in ["/workspace/dd_hub"]:
         try:
             if os.path.exists(cand):
@@ -6584,6 +6632,13 @@ def main():
     print("==================================================")
     print("      Cutroom Clip Curator Launcher v2.0 (Multi-Proj)")
     print("==================================================")
+    try:
+        _sel, _src = _hub_selection()
+        if _sel:
+            _reconcile_hub_env(_sel, _src)
+            print(f"  Hub: {_sel} ({_src})", flush=True)
+    except Exception:
+        pass
     
     # Run legacy data migration to avoid losing 244 progress
     migrate_legacy_files()

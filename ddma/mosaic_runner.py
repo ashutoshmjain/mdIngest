@@ -39,15 +39,74 @@ else:
         file=sys.stderr
     )
 
+def _hub_selection():
+    """Saved workspace selection: (path, source).
+
+    Source is "selection" (ingest/settings.json, the file the Workspace UI
+    writes) or "legacy" (the import-time settings dict from ddma/settings.json).
+    A saved path that does not exist on this machine is skipped. Returns
+    (None, "") when nothing usable is saved.
+    """
+    try:
+        _sp = os.path.join(GITHUB_ROOT, "ingest", "settings.json")
+        if os.path.exists(_sp):
+            with open(_sp, "r", encoding="utf-8") as fh:
+                _cfg = json.load(fh).get("dd_hub_root")
+            if _cfg and os.path.exists(_cfg):
+                return (_cfg, "selection")
+    except Exception:
+        pass
+    try:
+        _leg = settings.get("dd_hub_root") if isinstance(settings, dict) else None
+        if _leg and os.path.exists(_leg):
+            return (_leg, "legacy")
+    except Exception:
+        pass
+    return (None, "")
+
+
+def _reconcile_hub_env(winner, source):
+    """Warn once per distinct stale env value naming both paths and which won;
+    align the process env with the winner. Never edits shell rc files.
+    Returns the ignored stale env value ("" when none).
+    """
+    ignored = ""
+    try:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    except Exception:
+        env = ""
+    if not winner:
+        return ""
+    if env and env != winner:
+        ignored = env
+        try:
+            if os.environ.get("_DD_HUB_STALE_WARNED_FOR") != env:
+                print(f"WARNING: DD_HUB_ROOT env '{env}' differs from saved workspace "
+                      f"{source} '{winner}' -- saved selection wins (no shell change made).",
+                      flush=True)
+                os.environ["_DD_HUB_STALE_WARNED_FOR"] = env
+        except Exception:
+            pass
+    try:
+        if os.environ.get("DD_HUB_ROOT") != winner:
+            os.environ["DD_HUB_ROOT"] = winner
+    except Exception:
+        pass
+    return ignored
+
+
 def resolve_hub_root():
-    """Workspace root, same semantics as the Curator resolver: env DD_HUB_ROOT
-    -> settings.json dd_hub_root -> plain local <repo>/dd_hub default (loud)."""
+    """Workspace root: saved workspace selection (ingest/settings.json) >
+    legacy settings.json dd_hub_root > env DD_HUB_ROOT seed >
+    plain local <repo>/dd_hub default (loud). A differing env never
+    silently wins (loud warning, env aligned)."""
+    sel, source = _hub_selection()
+    if sel:
+        _reconcile_hub_env(sel, source)
+        return sel
     e = os.environ.get("DD_HUB_ROOT")
     if e and os.path.exists(e):
         return e
-    cfg = settings.get("dd_hub_root") if isinstance(settings, dict) else None
-    if cfg and os.path.exists(cfg):
-        return cfg
     local_default = os.path.join(GITHUB_ROOT, "dd_hub")
     print(f"WARNING: DD_HUB_ROOT is unset and no dd_hub directory exists at any known location -- defaulting to plain local folder {local_default} (set DD_HUB_ROOT to your workspace to override).")
     return local_default

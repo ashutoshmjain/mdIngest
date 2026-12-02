@@ -40,27 +40,95 @@ PORT = 8001
 CURATOR_BASE = "http://127.0.0.1:8000"
 
 
-def resolve_dd_hub_root():
-    """env DD_HUB_ROOT -> ddma/settings.json dd_hub_root ->
-    ingest/settings.json dd_hub_root (the file the Workspace UI writes) ->
-    None + LOUD warning. Returns a pathlib.Path or None.
+def _hub_selection():
+    """Saved workspace selection: (path, source).
 
-    No OS-specific fallback: a silent default that cannot exist on the
-    current machine is worse than an explicit unconfigured hub. Callers
-    treat a None hub as missing and say so plainly (Workspace UI door),
-    never pretending another OS's path exists."""
-    env = os.environ.get("DD_HUB_ROOT", "").strip()
-    if env and Path(env).exists():
-        return Path(env)
-    for sp in (DDMA_DIR / "settings.json",
-               DDMA_DIR.parent / "ingest" / "settings.json"):
+    Source is "selection" (ingest/settings.json, the file the Workspace UI
+    writes) or "legacy" (ddma/settings.json, backward compat). A saved path
+    that does not exist on this machine is skipped. Returns (None, "")
+    when nothing usable is saved.
+    """
+    for sp, src_name in ((DDMA_DIR.parent / "ingest" / "settings.json", "selection"),
+                         (DDMA_DIR / "settings.json", "legacy")):
         try:
             if sp.exists():
                 dd = json.loads(sp.read_text(encoding="utf-8")).get("dd_hub_root", "")
                 if dd and Path(dd).exists():
-                    return Path(dd)
+                    return (str(dd), src_name)
         except Exception:
             pass
+    return (None, "")
+
+
+def _reconcile_hub_env(winner, source):
+    """Repair the process env so spawned children inherit the resolved hub.
+
+    When a saved selection wins over a differing DD_HUB_ROOT env value, the
+    env is replaced in-process and a clear warning naming both paths is
+    logged once per distinct stale value. Returns the ignored stale env
+    value ("" when none). Never edits shell rc files.
+    """
+    ignored = ""
+    try:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    except Exception:
+        env = ""
+    if not winner:
+        return ""
+    if env and env != winner:
+        ignored = env
+        try:
+            if os.environ.get("_DD_HUB_STALE_WARNED_FOR") != env:
+                print(f"WARNING: DD_HUB_ROOT env '{env}' differs from saved workspace "
+                      f"{source} '{winner}' -- saved selection wins; process env repaired "
+                      f"so child processes inherit the selection (no shell change made).",
+                      flush=True)
+                os.environ["_DD_HUB_STALE_WARNED_FOR"] = env
+        except Exception:
+            pass
+    try:
+        if os.environ.get("DD_HUB_ROOT") != winner:
+            os.environ["DD_HUB_ROOT"] = winner
+    except Exception:
+        pass
+    return ignored
+
+
+def _hub_provenance():
+    """Effective hub + how it won. Pure computation, no env mutation."""
+    sel, source = _hub_selection()
+    if sel:
+        env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+        marker = (os.environ.get("_DD_HUB_STALE_WARNED_FOR") or "").strip()
+        if env and env != sel:
+            ignored = env
+        elif marker and marker != sel:
+            ignored = marker
+        else:
+            ignored = ""
+        return {"hub_root": sel, "hub_source": source, "hub_ignored_stale_env": ignored}
+    env = (os.environ.get("DD_HUB_ROOT") or "").strip()
+    if env and Path(env).exists():
+        return {"hub_root": str(Path(env)), "hub_source": "env-seed", "hub_ignored_stale_env": ""}
+    return {"hub_root": "", "hub_source": "unconfigured", "hub_ignored_stale_env": ""}
+
+
+def resolve_dd_hub_root():
+    """One rule everywhere: saved workspace selection (ingest/settings.json)
+    > legacy local save (ddma/settings.json) > DD_HUB_ROOT env seed >
+    None + LOUD warning. Returns a pathlib.Path or None.
+
+    A differing env never silently wins: it is repaired in-process (with a
+    loud warning) so child processes inherit the selection. No OS-specific
+    fallback: callers treat a None hub as missing and say so plainly
+    (Workspace UI door), never pretending another OS's path exists."""
+    sel, source = _hub_selection()
+    if sel:
+        _reconcile_hub_env(sel, source)
+        return Path(sel)
+    env = os.environ.get("DD_HUB_ROOT", "").strip()
+    if env and Path(env).exists():
+        return Path(env)
     print("WARNING: DD_HUB_ROOT unresolved -- no hub configured (no DD_HUB_ROOT "
           "env, no dd_hub_root in ddma/settings.json or ingest/settings.json). "
           "Hub-backed Beats features will report missing until the workspace is "
@@ -932,6 +1000,10 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 idx["video_url"] = f"/api/beats/video?ep={ep}" if master else ""
                 idx["hub_configured"] = _hub_configured()
                 idx["hub_root"] = str(DD_HUB_ROOT) if _hub_configured() else ""
+                try:
+                    idx.update(_hub_provenance())
+                except Exception:
+                    pass
                 self.send_json(idx)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=500)
@@ -2025,6 +2097,12 @@ class DualStackThreadingHTTPServer(http.server.ThreadingHTTPServer):
 
 if __name__ == "__main__":
     print(f"[beats] DD_HUB_ROOT = {DD_HUB_ROOT}", flush=True)
+    try:
+        _sel, _src = _hub_selection()
+        if _sel:
+            _reconcile_hub_env(_sel, _src)
+    except Exception:
+        pass
     srv = DualStackThreadingHTTPServer(("127.0.0.1", PORT), BeatsHandler)
     print(f"[beats] Beats Studio on http://127.0.0.1:{PORT}/beats.html", flush=True)
     try:
