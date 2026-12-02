@@ -1307,7 +1307,10 @@ def _has_master_video(clean_ep: str) -> bool:
 # never triggers a run, never writes any plan.
 
 def _h2_manim_artifact_exists(clean_ep: str, clip_num: int) -> bool:
-    """H2 Manim artifact existence: {ep}-{clip}-manim.mp4 or {ep}-{clip}-infographic.mp4, hub or local."""
+    """H2 Manim artifact existence: {ep}-{clip}-manim.mp4 or
+    {ep}-{clip}-infographic.mp4 (local or hub episodes/), or the hub manims/
+    slot (manims/{ep}-{clip}.mp4, same -manim.mp4 bytes the compile syncs).
+    Read-only: never triggers a render."""
     try:
         c = int(clip_num)
     except Exception:
@@ -1321,6 +1324,7 @@ def _h2_manim_artifact_exists(clean_ep: str, clip_num: int) -> bool:
         cands.extend([
             os.path.join(hub, "episodes", clean_ep, f"{clean_ep}-{c}-manim.mp4"),
             os.path.join(hub, "episodes", clean_ep, f"{clean_ep}-{c}-infographic.mp4"),
+            os.path.join(hub, "manims", f"{clean_ep}-{c}.mp4"),
         ])
     for p in cands:
         try:

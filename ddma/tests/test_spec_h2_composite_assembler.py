@@ -232,8 +232,13 @@ class TestIssue143ManimPanelLanding(unittest.TestCase):
         import archetype_studio as AS
         with tempfile.TemporaryDirectory() as td:
             old_script_dir = AS.SCRIPT_DIR
+            old_resolve = AS._resolve_dd_hub_root
             try:
                 AS.SCRIPT_DIR = td
+                # Isolate the hub too: the fixture project must control every
+                # artifact input (Issue 175 added the hub manims/ slot, and
+                # the dev machine's real hub holds renders for these clips).
+                AS._resolve_dd_hub_root = lambda: None
                 AS._LF_INTERVALS_CACHE.clear()
                 proj_dir = Path(td) / "projects" / "episode_250"
                 proj_dir.mkdir(parents=True, exist_ok=True)
@@ -267,6 +272,7 @@ class TestIssue143ManimPanelLanding(unittest.TestCase):
                 self.assertTrue(ch1_after["has_beats"])
             finally:
                 AS.SCRIPT_DIR = old_script_dir
+                AS._resolve_dd_hub_root = old_resolve
                 AS._LF_INTERVALS_CACHE.clear()
 
     def test_panel_lands_completed_250_1_design_in_node_harness(self):

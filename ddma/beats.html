@@ -853,9 +853,13 @@ a { color: var(--accent-indigo); }
             const rerenderTitle = rerenderEnabled
                 ? 'Re-render Manim from stored design + configurator overrides (layers 2+3)'
                 : 'No stored design yet — run Design this clip first';
+            const hubManimNotice = (pData && pData.has_manim_artifact && !hasStoredDesign)
+                ? '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;font-size:0.76rem;color:var(--text-main);">Manim render exists on hub' + (pData.manim_artifact_name ? ' (' + escapeHtml(String(pData.manim_artifact_name)) + ')' : '') + ' — no local design/storyboard. The Kind/fields below are a fresh-design starting point, not the current render.</div>'
+                : '';
 
             cfgContainer.innerHTML =
                 '<div style="display:flex;flex-direction:column;gap:10px;">' +
+                hubManimNotice +
                 '<div>' +
                 '<label for="lf-cfg-kind" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Kind</label>' +
                 '<select id="lf-cfg-kind" onchange="onConfiguratorKindChange()" style="width:100%;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 10px;font-size:0.78rem;font-weight:700;font-family:var(--font-mono);cursor:pointer;">' +
@@ -975,6 +979,7 @@ a { color: var(--accent-indigo); }
             let mergeStatus = null;
             let activeDesignGroup = null;
             let hasManim = Boolean(chInfo && chInfo.has_beats);
+            let designMissing = false;
             let stagesListHtml = '';
             let previewVideoHtml = '';
             let loadedStoryboard = null;
@@ -983,7 +988,8 @@ a { color: var(--accent-indigo); }
                 const data = await res.json();
                 if (!res.ok || !data || data.success === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
                 const sb = data.storyboard || {};
-                loadedStoryboard = sb;
+                loadedStoryboard = (data.has_storyboard !== false) ? sb : null;
+                designMissing = hasManim && !loadedStoryboard;
                 const design = sb.design || {};
                 const stages = Array.isArray(sb.stages) ? sb.stages : (Array.isArray(sb.scenes) ? sb.scenes : []);
                 const dur = (typeof sb.total_duration === 'number') ? sb.total_duration : null;
@@ -1014,6 +1020,7 @@ a { color: var(--accent-indigo); }
                     stageNote = stages.length + ' scenes (legacy board) ' + (dur != null ? ', ' + dur.toFixed(2) + 's' : '');
                 }
                 if (!stageNote) stageNote = stages.length + ' stages' + (dur != null ? ', ' + dur.toFixed(2) + 's' : '');
+                if (designMissing) { focusHtml = ''; stageNote = ''; stagesListHtml = ''; }
                 if (stages.length > 0) {
                     stagesListHtml = '<div id="lf-manim-stages-list" style="margin-top:6px;margin-bottom:10px;display:flex;flex-direction:column;gap:3px;font-size:0.74rem;color:var(--text-dark-secondary);">' +
                         stages.map(function (st, idx) {
@@ -1041,7 +1048,7 @@ a { color: var(--accent-indigo); }
                 }
                 else if (mergeStatus && mergeStatus.active_group) activeDesignGroup = mergeStatus.active_group;
             } catch (e) {
-                hasManim = false;
+                designMissing = hasManim;
             }
             if (hasManim) {
                 const mediaSrc = '/api/beats/clip_media?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum + '&source=manim' + (artMtime != null ? ('&t=' + Math.floor(artMtime)) : '');
@@ -1073,7 +1080,8 @@ a { color: var(--accent-indigo); }
             }
             const headHtml = hasManim
                 ? ('<div style="font-size:1rem;font-weight:800;color:var(--text-main);margin-bottom:4px;">' + escapeHtml(title) + '</div>' +
-                   (focusHtml ? '<div style="font-size:0.84rem;color:var(--text-main);">' + focusHtml + '</div>' : ''))
+                   (focusHtml ? '<div style="font-size:0.84rem;color:var(--text-main);">' + focusHtml + '</div>' : '') +
+                   (designMissing ? '<div style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:2px;">Manim render on hub — design not available locally (no storyboard)</div>' : ''))
                 : ('<div style="font-size:1rem;font-weight:800;color:var(--text-main);margin-bottom:4px;">' + escapeHtml(title) + '</div>' +
                    (focusHtml ? '<div style="font-size:0.84rem;color:var(--text-main);margin-bottom:8px;">' + focusHtml + '</div>' : '') +
                    '<div style="font-size:0.84rem;color:var(--text-main);">No Manim yet</div>');

@@ -842,7 +842,9 @@ def find_manim_clip_media(clean_id, clip_num):
     to Mosaic or plain compiled shorts. Prefers the freshest local render
     in DDMA_DIR/clips (picking the newest mtime when both -manim.mp4 and
     -infographic.mp4 exist, with -manim.mp4 breaking ties), then falls
-    back to DD_HUB_ROOT/episodes/{ep}/.
+    back to DD_HUB_ROOT/episodes/{ep}/, then to the hub manims/ slot
+    (hub manims/{ep}-{c}.mp4 holds the same -manim.mp4 bytes the compile
+    syncs there). Read-only: never triggers a render.
     """
     c = int(clip_num)
     for group in (
@@ -854,6 +856,11 @@ def find_manim_clip_media(clean_id, clip_num):
             p for p in (
                 _hub_path("episodes", clean_id, f"{clean_id}-{c}-manim.mp4"),
                 _hub_path("episodes", clean_id, f"{clean_id}-{c}-infographic.mp4"),
+            ) if p is not None
+        ),
+        tuple(
+            p for p in (
+                _hub_path("manims", f"{clean_id}-{c}.mp4"),
             ) if p is not None
         ),
     ):
@@ -1187,6 +1194,10 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     link_platform=eff_link_platform,
                     link_url=links_map.get(eff_link_platform) or links_map.get("web"),
                     ep_num=ep)
+                try:
+                    _manim_found = find_manim_clip_media(ep, clip_num)
+                except Exception:
+                    _manim_found = None
                 self.send_json({
                     "success": True, "ep": ep, "clip_num": clip_num,
                     "title": title, "transcript": transcript,
@@ -1196,6 +1207,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     "links": links_map,
                     "has_storyboard": has_storyboard,
                     "stored_design": stored_design,
+                    "has_manim_artifact": bool(_manim_found),
+                    "manim_artifact_name": (_manim_found.name if _manim_found else ""),
                     "defaults": {
                         "kind": cur_kind,
                         "equation_ref": cur_eq_ref,
@@ -1228,12 +1241,13 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                        / f"clip_{clip_num}_storyboard.json")
             try:
                 storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
+                has_storyboard = True
             except FileNotFoundError:
-                self.send_json({"success": False, "error": (
-                    f"no storyboard for clip {clip_num} "
-                    "(reported exception, never a silent fallback)")},
-                    status=404)
-                return
+                # No local design -- but a hub Manim render may still exist
+                # (Cutroom-synced manims/ slot). Report, don't 404: the panel
+                # shows the existing render with design-unavailable stated.
+                storyboard = None
+                has_storyboard = False
             except Exception as e:
                 self.send_json({"success": False, "error": str(e)}, status=500)
                 return
@@ -1251,6 +1265,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     DDMA_DIR / "clips" / f"{ep}-{clip_num}-manim.mp4",
                     _hub_path("episodes", str(ep), f"{ep}-{clip_num}-infographic.mp4"),
                     _hub_path("episodes", str(ep), f"{ep}-{clip_num}-manim.mp4"),
+                    _hub_path("manims", f"{ep}-{clip_num}.mp4"),
                 )
                 for _art in tuple(p for p in _art_cands if p is not None):
                     if _art.exists() and _art.stat().st_size > 0:
@@ -1323,6 +1338,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 pass
             self.send_json({"success": True, "ep": ep, "clip_num": clip_num,
                             "storyboard": storyboard,
+                            "has_storyboard": has_storyboard,
                             "manim_artifact_mtime": art_mtime,
                             "segment_mtime": segment_mtime,
                             "master_mtime": master_mtime,

@@ -624,7 +624,10 @@ def resolve_manim_infographic_for_merge(ddma_dir, ep, clip_num, dd_hub_root=None
 
     Note: the 1920x1080 composite left pane takes the 740x740 square Manim render
     ({ep}-{clip}-infographic.mp4), NOT the 1080x1920 vertical short ({ep}-{clip}-manim.mp4).
-    Falls back to {ep}-{clip}-manim.mp4 only if -infographic.mp4 is absent.
+    Falls back to {ep}-{clip}-manim.mp4 only if -infographic.mp4 is absent,
+    then to the hub manims/ slot (manims/{ep}-{clip}.mp4 holds the same
+    -manim.mp4 bytes the compile syncs there). Read-only: never triggers
+    a render, never substitutes another file.
     """
     c = int(clip_num)
     cands = [Path(ddma_dir) / "clips" / f"{ep}-{c}-infographic.mp4"]
@@ -633,6 +636,7 @@ def resolve_manim_infographic_for_merge(ddma_dir, ep, clip_num, dd_hub_root=None
     cands.append(Path(ddma_dir) / "clips" / f"{ep}-{c}-manim.mp4")
     if dd_hub_root is not None:
         cands.append(Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c}-manim.mp4")
+        cands.append(Path(dd_hub_root) / "manims" / f"{ep}-{c}.mp4")
     for p in cands:
         try:
             if p.exists() and p.stat().st_size > 0:
