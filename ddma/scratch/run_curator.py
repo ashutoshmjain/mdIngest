@@ -139,7 +139,9 @@ def load_settings():
 
 
 def resolve_dd_hub_root():
-    """Single shared resolution: env -> local settings.json dd_hub_root -> candidates -> default with a LOUD warning.
+    """Single shared resolution: env -> local settings.json dd_hub_root ->
+    ingest/settings.json dd_hub_root (the file the Workspace UI writes) ->
+    candidates -> default with a LOUD warning.
     (Intentional duplicate of the resolver in ddma.py and ingest/server.py; keep the three in sync.)"""
     e = os.environ.get("DD_HUB_ROOT")
     if e and os.path.exists(e):
@@ -150,6 +152,15 @@ def resolve_dd_hub_root():
             cfg = s.get("dd_hub_root")
             if cfg and os.path.exists(cfg):
                 return cfg
+    except Exception:
+        pass
+    try:
+        _ingest_settings = os.path.abspath(os.path.join(str(DDMA_DIR), "..", "ingest", "settings.json"))
+        si = safe_load_json(_ingest_settings)
+        if isinstance(si, dict):
+            cfgi = si.get("dd_hub_root")
+            if cfgi and os.path.exists(cfgi):
+                return cfgi
     except Exception:
         pass
     for cand in ["/workspace/dd_hub"]:

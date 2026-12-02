@@ -381,6 +381,10 @@ a { color: var(--accent-indigo); }
                 }
                 const nextIndex = await res.json();
                 if (mySeq !== _beatsSwitchSeq) return;
+                if (nextIndex && nextIndex.hub_configured === false) {
+                    showBeatsEmptyState(cleanId, 'Hub not configured on this machine -- point the workspace at the dd_hub folder in the Workspace UI (bottom of the left pane), then restart the servers.');
+                    return;
+                }
                 if (!nextIndex || !Array.isArray(nextIndex.chapters)) {
                     showBeatsEmptyState(cleanId);
                     return;

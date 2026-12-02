@@ -6127,11 +6127,12 @@
                         const activeStyle = isInfographicActive
                             ? 'font-weight: 700; box-shadow: 0 0 0 2px #38bdf8;'
                             : 'font-weight: 600; opacity: 0.78;';
-                        const activeLabel = isInfographicActive ? '🟢 Manim ✓' : '🟢 Manim';
+                        const activeClass = isInfographicActive ? 'btn-status-success' : 'btn-status-blue';
+                        const activeLabel = isInfographicActive ? '🟢 Manim ✓' : 'Manim available';
                         const activeTip = isInfographicActive
                             ? 'ACTIVE MASTER for the published book (synced to dd_hub/manims) • Left-click to play • Right-click for custom instructions / re-render'
                             : 'Click to switch Active Master to Manim (updates clips/' + episodeNum + '-' + clip.num + '.mp4 &amp; dd_hub/manims) • Right-click to re-render';
-                        infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic btn-status-success" id="infographicCardBtn_${index}" style="${activeStyle}" title="${activeTip}">${activeLabel}</button>`;
+                        infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic ${activeClass}" id="infographicCardBtn_${index}" style="${activeStyle}" title="${activeTip}">${activeLabel}</button>`;
                     } else {
                         infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic btn-status-purple" id="infographicCardBtn_${index}" style="font-weight: 600;" title="Left-click: 1-click render Local 740×740 Manim Reel + 1080×1920 Captions ($0 cost, synced to dd_hub/manims) • Right-click: Custom visual instructions">🧮 Manim</button>`;
                     }
@@ -6154,11 +6155,12 @@
                         const activeStyle = isMosaicActive
                             ? 'font-weight: 700; box-shadow: 0 0 0 2px #38bdf8;'
                             : 'font-weight: 600; opacity: 0.78;';
-                        const activeLabel = isMosaicActive ? '🟢 Mosaic ✓' : '🟢 Mosaic';
+                        const activeClassM = isMosaicActive ? 'btn-status-success' : 'btn-status-blue';
+                        const activeLabel = isMosaicActive ? '🟢 Mosaic ✓' : 'Mosaic available';
                         const activeTip = isMosaicActive
                             ? 'ACTIVE MASTER for the published book (synced to dd_hub/mosaics) • Click to preview or re-run Mosaic'
                             : 'Cached locally • Click [OK] to switch Active Master back to Mosaic';
-                        mosaicBtnHtml = `<button class="btn btn-mini btn-card-mosaic btn-status-success" id="mosaicCardBtn_${index}" style="${activeStyle}" title="${activeTip}">${activeLabel}</button>`;
+                        mosaicBtnHtml = `<button class="btn btn-mini btn-card-mosaic ${activeClassM}" id="mosaicCardBtn_${index}" style="${activeStyle}" title="${activeTip}">${activeLabel}</button>`;
                     } else {
                         mosaicBtnHtml = `<button class="btn btn-mini btn-card-mosaic btn-status-purple" id="mosaicCardBtn_${index}" style="font-weight: 600;" title="Send draft video to Mosaic API for AI Motion Graphics (synced to dd_hub/mosaics)">🌌 Mosaic</button>`;
                     }
@@ -6572,9 +6574,9 @@
                                         const liveBtn = document.getElementById(`mosaicCardBtn_${index}`) || btn;
                                         const otherInfoBtn = document.getElementById(`infographicCardBtn_${index}`);
                                         if (liveBtn) {
-                                            liveBtn.classList.remove('btn-status-purple', 'btn-status-gray');
+                                            liveBtn.classList.remove('btn-status-purple', 'btn-status-gray', 'btn-status-blue');
                                             liveBtn.classList.add('btn-status-success');
-                                            liveBtn.innerHTML = (clip.visual_source === 'mosaic') ? '🟢 Mosaic ✓' : '🟢 Mosaic';
+                                            liveBtn.innerHTML = (clip.visual_source === 'mosaic') ? '🟢 Mosaic ✓' : 'Mosaic available';
                                             liveBtn.style.fontWeight = (clip.visual_source === 'mosaic') ? '700' : '600';
                                             liveBtn.style.boxShadow = (clip.visual_source === 'mosaic') ? '0 0 0 2px #38bdf8' : '';
                                             liveBtn.style.opacity = (clip.visual_source === 'mosaic') ? '1' : '0.78';
@@ -6582,7 +6584,9 @@
                                             liveBtn.style.cursor = '';
                                         }
                                         if (otherInfoBtn && clip.visual_source === 'mosaic' && otherInfoBtn.classList.contains('btn-status-success')) {
-                                            otherInfoBtn.innerHTML = '🟢 Manim';
+                                            otherInfoBtn.classList.remove('btn-status-success');
+                                            otherInfoBtn.classList.add('btn-status-blue');
+                                            otherInfoBtn.innerHTML = 'Manim available';
                                             otherInfoBtn.style.fontWeight = '600';
                                             otherInfoBtn.style.boxShadow = '';
                                             otherInfoBtn.style.opacity = '0.78';

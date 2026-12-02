@@ -5,9 +5,10 @@ wraps (archetype_studio, render_longform_parallel). Linked from the landing
 page; the Beat Studio UI moved here OUT of the cockpit podcast tab.
 
 Hub-first: plan + assets resolve via DD_HUB_ROOT (env DD_HUB_ROOT wins, then
-the vault/local settings.json dd_hub_root, then the Windows default with a
-LOUD warning). Outputs (patched masters) land where the engine writes them;
-the longform master resolves from dd_hub/video/ first.
+ddma/settings.json dd_hub_root, then ingest/settings.json dd_hub_root -- the
+file the Workspace UI actually writes -- else None with a LOUD warning).
+Outputs (patched masters) land where the engine writes them; the longform
+master resolves from dd_hub/video/ first.
 
 NOTE — intentional duplicate: the DD_HUB_ROOT resolver below mirrors the one
 in scratch/run_curator.py and ingest/server.py on purpose (each server file
@@ -40,35 +41,71 @@ CURATOR_BASE = "http://127.0.0.1:8000"
 
 
 def resolve_dd_hub_root():
-    """env DD_HUB_ROOT -> settings dd_hub_root -> Windows default + LOUD warning."""
+    """env DD_HUB_ROOT -> ddma/settings.json dd_hub_root ->
+    ingest/settings.json dd_hub_root (the file the Workspace UI writes) ->
+    None + LOUD warning. Returns a pathlib.Path or None.
+
+    No OS-specific fallback: a silent default that cannot exist on the
+    current machine is worse than an explicit unconfigured hub. Callers
+    treat a None hub as missing and say so plainly (Workspace UI door),
+    never pretending another OS's path exists."""
     env = os.environ.get("DD_HUB_ROOT", "").strip()
     if env and Path(env).exists():
         return Path(env)
-    for settings_name in ("settings.json",):
-        sp = DDMA_DIR / settings_name
-        if sp.exists():
-            try:
+    for sp in (DDMA_DIR / "settings.json",
+               DDMA_DIR.parent / "ingest" / "settings.json"):
+        try:
+            if sp.exists():
                 dd = json.loads(sp.read_text(encoding="utf-8")).get("dd_hub_root", "")
                 if dd and Path(dd).exists():
                     return Path(dd)
-            except Exception:
-                pass
-    # Vault copy (private, never in git) as a last structured resort.
-    for v in (Path("G:/My Drive/dd_hub/vault/settings.json"),):
-        if v.exists():
-            try:
-                dd = json.loads(v.read_text(encoding="utf-8")).get("dd_hub_root", "")
-                if dd and Path(dd).exists():
-                    return Path(dd)
-            except Exception:
-                pass
-    fallback = Path(r"G:\My Drive\dd_hub")
-    print(f"WARNING: DD_HUB_ROOT unresolved — falling back to {fallback} (may not exist).",
+        except Exception:
+            pass
+    print("WARNING: DD_HUB_ROOT unresolved -- no hub configured (no DD_HUB_ROOT "
+          "env, no dd_hub_root in ddma/settings.json or ingest/settings.json). "
+          "Hub-backed Beats features will report missing until the workspace is "
+          "pointed at a dd_hub folder in the Workspace UI and the servers restart.",
           flush=True)
-    return fallback
+    return None
 
 
 DD_HUB_ROOT = resolve_dd_hub_root()
+
+
+def _hub_configured():
+    """True when a hub root resolved AND still exists (re-checked per call,
+    not just at import, so a hub deleted mid-session degrades plainly)."""
+    try:
+        return DD_HUB_ROOT is not None and DD_HUB_ROOT.exists()
+    except Exception:
+        return False
+
+
+def _hub_path(*parts):
+    """Join parts onto the hub root; None when no hub is configured.
+
+    Callers treat None as missing (skip the candidate, refuse the job) --
+    never a fabricated path."""
+    if not _hub_configured():
+        return None
+    p = DD_HUB_ROOT
+    for part in parts:
+        p = p / part
+    return p
+
+
+HUB_NOT_CONFIGURED_MSG = (
+    "dd_hub is not configured on this machine (no DD_HUB_ROOT env and no "
+    "dd_hub_root in ddma/settings.json or ingest/settings.json). Point the "
+    "workspace at the dd_hub folder in the Workspace UI (bottom of the left "
+    "pane), then restart the servers.")
+
+
+def _refuse_no_hub(handler):
+    """Send the plain hub-not-configured refusal; returns True (was refused)."""
+    handler.send_json({"success": False, "error": HUB_NOT_CONFIGURED_MSG},
+                      status=409)
+    return True
 
 
 # ---------- Spec H2 sections 3+4: composite wiring (any episode) ----------
@@ -157,13 +194,14 @@ def _h2_composite_master(ep):
     m = find_master_video(ep)
     if m:
         return m
-    try:
-        import spec_h_composite_longform as spec_h
-        dest = spec_h.longform_destination(DD_HUB_ROOT, ep)
-        if dest.exists():
-            return dest
-    except Exception:
-        pass
+    if _hub_configured():
+        try:
+            import spec_h_composite_longform as spec_h
+            dest = spec_h.longform_destination(DD_HUB_ROOT, ep)
+            if dest.exists():
+                return dest
+        except Exception:
+            pass
     return None
 
 
@@ -175,10 +213,12 @@ def _h2_verify_manim_video_landed(ep, clip_num):
     was produced.
     """
     candidates = [
-        DDMA_DIR / "clips" / f"{ep}-{clip_num}-infographic.mp4",
-        DDMA_DIR / "clips" / f"{ep}-{clip_num}-manim.mp4",
-        DD_HUB_ROOT / "episodes" / str(ep) / f"{ep}-{clip_num}-infographic.mp4",
-        DD_HUB_ROOT / "episodes" / str(ep) / f"{ep}-{clip_num}-manim.mp4",
+        p for p in (
+            DDMA_DIR / "clips" / f"{ep}-{clip_num}-infographic.mp4",
+            DDMA_DIR / "clips" / f"{ep}-{clip_num}-manim.mp4",
+            _hub_path("episodes", str(ep), f"{ep}-{clip_num}-infographic.mp4"),
+            _hub_path("episodes", str(ep), f"{ep}-{clip_num}-manim.mp4"),
+        ) if p is not None
     ]
     existing = []
     for p in candidates:
@@ -619,7 +659,8 @@ def _h2_patch_clip(ep, clip_num):
         t0 = 0.0
         for c in clips:
             if int(c.get("num")) < n:
-                t0 += _h2a.clip_composite_duration(c, ep, str(DD_HUB_ROOT))
+                t0 += _h2a.clip_composite_duration(
+                    c, ep, DD_HUB_ROOT if _hub_configured() else None)
         seg_dur = _h2_probe_duration(seg) or dur
         t1 = t0 + seg_dur
         parts = []
@@ -665,8 +706,10 @@ def rewrite_beat_urls(ch_data):
 def find_master_video(clean_id):
     """Locate the longform master MP4, hub-first. Returns Path or None."""
     candidates = [
-        DD_HUB_ROOT / "video" / f"podcast_{clean_id}.mp4",
-        DDMA_DIR / "clips" / f"{clean_id}-longform-master.mp4",
+        p for p in (
+            _hub_path("video", f"podcast_{clean_id}.mp4"),
+            DDMA_DIR / "clips" / f"{clean_id}-longform-master.mp4",
+        ) if p is not None
     ]
     for c in candidates:
         try:
@@ -687,10 +730,11 @@ def find_clip_media(clean_id, clip_num):
     """
     c = int(clip_num)
     seg_candidates = []
-    for idx, p in enumerate((
-        DDMA_DIR / "clips" / f"{clean_id}-{c}-segment.mp4",
-        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-segment.mp4",
-    )):
+    for idx, p in enumerate(
+        tuple(p for p in (
+            DDMA_DIR / "clips" / f"{clean_id}-{c}-segment.mp4",
+            _hub_path("episodes", clean_id, f"{clean_id}-{c}-segment.mp4"),
+        ) if p is not None)):
         try:
             if p.exists() and p.stat().st_size > 0:
                 seg_candidates.append((round(p.stat().st_mtime, 3), -idx, p))
@@ -701,16 +745,18 @@ def find_clip_media(clean_id, clip_num):
         return seg_candidates[0][2]
 
     candidates = [
-        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-manim.mp4",
-        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-infographic.mp4",
-        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-mosaic.mp4",
-        DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}.mp4",
-        DDMA_DIR / "clips" / f"{clean_id}-{c}-manim.mp4",
-        DDMA_DIR / "clips" / f"{clean_id}-{c}-infographic.mp4",
-        DDMA_DIR / "clips" / f"{clean_id}-{c}-mosaic.mp4",
-        DDMA_DIR / "clips" / f"{clean_id}-{c}.mp4",
-        DD_HUB_ROOT / "episodes" / clean_id / f"clip_{c}.mp3",
-        DDMA_DIR / "clips" / f"clip_{c}.mp3",
+        p for p in (
+            _hub_path("episodes", clean_id, f"{clean_id}-{c}-manim.mp4"),
+            _hub_path("episodes", clean_id, f"{clean_id}-{c}-infographic.mp4"),
+            _hub_path("episodes", clean_id, f"{clean_id}-{c}-mosaic.mp4"),
+            _hub_path("episodes", clean_id, f"{clean_id}-{c}.mp4"),
+            DDMA_DIR / "clips" / f"{clean_id}-{c}-manim.mp4",
+            DDMA_DIR / "clips" / f"{clean_id}-{c}-infographic.mp4",
+            DDMA_DIR / "clips" / f"{clean_id}-{c}-mosaic.mp4",
+            DDMA_DIR / "clips" / f"{clean_id}-{c}.mp4",
+            _hub_path("episodes", clean_id, f"clip_{c}.mp3"),
+            DDMA_DIR / "clips" / f"clip_{c}.mp3",
+        ) if p is not None
     ]
     for p in candidates:
         try:
@@ -736,9 +782,11 @@ def find_manim_clip_media(clean_id, clip_num):
             DDMA_DIR / "clips" / f"{clean_id}-{c}-manim.mp4",
             DDMA_DIR / "clips" / f"{clean_id}-{c}-infographic.mp4",
         ),
-        (
-            DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-manim.mp4",
-            DD_HUB_ROOT / "episodes" / clean_id / f"{clean_id}-{c}-infographic.mp4",
+        tuple(
+            p for p in (
+                _hub_path("episodes", clean_id, f"{clean_id}-{c}-manim.mp4"),
+                _hub_path("episodes", clean_id, f"{clean_id}-{c}-infographic.mp4"),
+            ) if p is not None
         ),
     ):
         existing = []
@@ -848,12 +896,13 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/settings":
-            hub_root = resolve_dd_hub_root()
-            vault_file = hub_root / "vault" / "settings.json"
+            hub_root = DD_HUB_ROOT if _hub_configured() else None
+            vault_file = (hub_root / "vault" / "settings.json"
+                          if hub_root is not None else None)
             local_file = DDMA_DIR / "settings.json"
             settings_data = {}
             for p in (local_file, vault_file):
-                if p.exists():
+                if p is not None and p.exists():
                     try:
                         settings_data.update(json.loads(p.read_text(encoding="utf-8")))
                     except Exception:
@@ -881,6 +930,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 master = find_master_video(ep)
                 idx["has_video"] = bool(master)
                 idx["video_url"] = f"/api/beats/video?ep={ep}" if master else ""
+                idx["hub_configured"] = _hub_configured()
+                idx["hub_root"] = str(DD_HUB_ROOT) if _hub_configured() else ""
                 self.send_json(idx)
             except Exception as e:
                 self.send_json({"error": str(e)}, status=500)
@@ -1123,12 +1174,13 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             active_design_group = None
             try:
                 _mtimes = []
-                for _art in (
+                _art_cands = (
                     DDMA_DIR / "clips" / f"{ep}-{clip_num}-infographic.mp4",
                     DDMA_DIR / "clips" / f"{ep}-{clip_num}-manim.mp4",
-                    DD_HUB_ROOT / "episodes" / str(ep) / f"{ep}-{clip_num}-infographic.mp4",
-                    DD_HUB_ROOT / "episodes" / str(ep) / f"{ep}-{clip_num}-manim.mp4",
-                ):
+                    _hub_path("episodes", str(ep), f"{ep}-{clip_num}-infographic.mp4"),
+                    _hub_path("episodes", str(ep), f"{ep}-{clip_num}-manim.mp4"),
+                )
+                for _art in tuple(p for p in _art_cands if p is not None):
                     if _art.exists() and _art.stat().st_size > 0:
                         _mtimes.append(_art.stat().st_mtime)
                 if _mtimes:
@@ -1400,19 +1452,20 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 data = {}
 
         if path == "/api/settings":
-            hub_root = resolve_dd_hub_root()
-            vault_file = hub_root / "vault" / "settings.json"
+            hub_root = DD_HUB_ROOT if _hub_configured() else None
+            vault_file = (hub_root / "vault" / "settings.json"
+                          if hub_root is not None else None)
             local_file = DDMA_DIR / "settings.json"
             merged = {}
             for p in (local_file, vault_file):
-                if p.exists():
+                if p is not None and p.exists():
                     try:
                         merged.update(json.loads(p.read_text(encoding="utf-8")))
                     except Exception:
                         pass
             merged.update(data or {})
             local_file.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-            if hub_root.exists():
+            if hub_root is not None and hub_root.exists():
                 vault_file.parent.mkdir(parents=True, exist_ok=True)
                 vault_file.write_text(json.dumps(merged, indent=2), encoding="utf-8")
             self.send_json({"success": True, "settings": merged})
@@ -1460,6 +1513,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"success": False, "error": "bad clip_num"}, status=400)
                 return
             if str(ep) in ("249", "250"):
+                if not _hub_configured():
+                    self.send_json({"success": False, "error": HUB_NOT_CONFIGURED_MSG}, status=409)
+                    return
                 _ok, _msg = _h2_patch_clip(ep, clip_num)
                 if _ok:
                     self.send_json({"success": True, "message": _msg})
@@ -1751,6 +1807,10 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             if refused:
                 self.send_json(refused, status=400)
                 return
+            if not _hub_configured():
+                self.send_json({"success": False, "ep": ep,
+                                "error": HUB_NOT_CONFIGURED_MSG}, status=409)
+                return
             try:
                 import spec_h2_composite_assembler as _h2a
                 clips = _h2_load_episode_plan_clips(ep)
@@ -1838,6 +1898,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             # Spec H section 6/8/9: "Push the movie to dd_hub" button backend.
             # Gate first, then copy to the episode longform slot + meta.
             ep = clean_ep(data.get("ep", "248"))
+            if not _hub_configured():
+                self.send_json({"success": False, "error": HUB_NOT_CONFIGURED_MSG}, status=409)
+                return
             try:
                 import spec_h_composite_longform as spec_h
                 master = find_master_video(ep)

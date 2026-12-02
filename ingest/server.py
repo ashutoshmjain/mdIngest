@@ -1140,6 +1140,33 @@ def get_episode_podcast_mp3_path(clean_id: str) -> Path:
     """Path to rendered master podcast MP3."""
     return get_episode_podcast_dir(clean_id) / f"podcast_{clean_id}.mp3"
 
+
+def get_episode_podcast_hub_mp3_path(clean_id: str) -> Path:
+    """Hub-outbox copy of the rendered master (the copy the push step writes
+    to dd_hub/audio/, which Spotify picks up via RSS)."""
+    return get_dd_hub_root() / "audio" / f"podcast_{clean_id}.mp3"
+
+
+def resolve_episode_podcast_mp3(clean_id: str) -> Path:
+    """Repo copy preferred, hub-outbox fallback.
+
+    A master rendered on one machine is visible on another via the shared
+    hub (podcast audio is gitignored, so a fresh clone has no repo copy).
+    Returns the repo path when neither exists (the render target)."""
+    repo = get_episode_podcast_mp3_path(clean_id)
+    try:
+        if repo.exists():
+            return repo
+    except Exception:
+        pass
+    try:
+        hub = get_episode_podcast_hub_mp3_path(clean_id)
+        if hub.exists():
+            return hub
+    except Exception:
+        pass
+    return repo
+
 def get_episode_podcast_video_path(clean_id: str) -> Path:
     """Path to rendered master podcast 1080p horizontal MP4."""
     canonical = get_episode_podcast_dir(clean_id) / f"podcast_{clean_id}.mp4"
@@ -4613,7 +4640,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             words, segments, full_text = extract_timed_words_from_transcription(clean_id)
             edit_data = load_podcast_edit(clean_id)
             stings = get_available_stings()
-            mp3_path = get_episode_podcast_mp3_path(clean_id)
+            mp3_path = resolve_episode_podcast_mp3(clean_id)
             audio_path = get_episode_audio_path(clean_id)
             settings = load_settings()
             gdrive_folder = settings.get("gdrive_pickup_path", str(get_dd_hub_root() / "audio"))
@@ -4652,7 +4679,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             params = parse_qs(url.query)
             fn = params.get("filename", [""])[0]
             clean_id = fn.replace(".md", "").lstrip("_")
-            mp3_path = get_episode_podcast_mp3_path(clean_id)
+            mp3_path = resolve_episode_podcast_mp3(clean_id)
             if mp3_path.exists():
                 self.serve_media_file(mp3_path)
             else:

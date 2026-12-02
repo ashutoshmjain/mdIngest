@@ -26,14 +26,20 @@ def _resolve_dd_hub_root() -> Optional[str]:
     env = os.environ.get("DD_HUB_ROOT", "").strip()
     if env and os.path.exists(env):
         return env
-    if os.path.exists(SETTINGS_PATH):
-        try:
-            with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-                dd = str(json.load(f).get("dd_hub_root", "")).strip()
-            if dd and os.path.exists(dd):
-                return dd
-        except Exception:
-            pass
+    # ddma/settings.json first (backward compat), then ingest/settings.json --
+    # the file the Workspace UI actually writes (save_settings). Either may
+    # be absent per clone; a stored path that does not exist on this machine
+    # is skipped, never returned.
+    for _sp in (SETTINGS_PATH,
+                os.path.join(GITHUB_ROOT, "ingest", "settings.json")):
+        if os.path.exists(_sp):
+            try:
+                with open(_sp, "r", encoding="utf-8") as f:
+                    dd = str(json.load(f).get("dd_hub_root", "")).strip()
+                if dd and os.path.exists(dd):
+                    return dd
+            except Exception:
+                pass
     return None
 
 
