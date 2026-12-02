@@ -803,6 +803,35 @@ def _effective_mosaic_clip_status(project_id, ep_num, clip_num, clip, job):
         return {"mosaic_state": "completed", "mosaic_progress": 100, "mosaic_status": "completed"}
     return {}
 
+def _clip_has_beats_manim(project_id, ep_num, clip_num):
+    """Beats Studio Manim availability by provenance (Issues 171).
+
+    True only when a stored Beats design exists -- a storyboard file with
+    scenes -- AND a rendered infographic/manim file sits in the local cache
+    (the file Cutroom previews via /clips/). A library-only render (mp4 with
+    no storyboard) never counts. Read-only; never spawns work, never writes.
+    Returns the preview filename, or "" when unavailable (manim master
+    preferred, infographic mp4 as fallback).
+    """
+    try:
+        sb_path = os.path.join("projects", project_id, "storyboards", f"clip_{int(clip_num)}_storyboard.json")
+        if not os.path.exists(sb_path):
+            return ""
+        try:
+            with open(sb_path, "r", encoding="utf-8") as f:
+                sb = json.load(f)
+            scenes = sb.get("scenes") or sb.get("stages") or []
+            if not isinstance(scenes, list) or len(scenes) == 0:
+                return ""
+        except Exception:
+            return ""
+        for name in (f"{ep_num}-{clip_num}-manim.mp4", f"{ep_num}-{clip_num}-infographic.mp4"):
+            if os.path.exists(os.path.join("clips", name)):
+                return name
+    except Exception:
+        return ""
+    return ""
+
 def download_mosaic_render(project_id, ep_num, clip_num, run_id, video_url):
     """Download an already-completed Mosaic render hub-first.
 
@@ -5016,354 +5045,43 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
         elif parsed_url.path == '/render-local-infographic':
+            # Issues 171: the Cutroom library-Manim path is REMOVED. Creating
+            # Manim happens in Beats Studio; Cutroom only previews existing
+            # Beats renders read-only. Refuse loudly so any accidental caller
+            # fails fast instead of overwriting a Beats design with a library
+            # stitch into the shared infographic filename.
             try:
-                query = parse_qs(parsed_url.query)
-                project_id = query.get('id', [None])[0]
-                clip_num = query.get('num', [None])[0]
-                force_regen = query.get('force', ['false'])[0].lower() in ('true', '1')
-
-                if not project_id or clip_num is None or str(clip_num).strip() == "":
-                    raise Exception("Missing id or num parameter")
-
-                content_len = int(self.headers.get('Content-Length', 0))
-                req_body = {}
-                if content_len > 0:
-                    raw_body = self.rfile.read(content_len).decode('utf-8')
-                    try:
-                        req_body = json.loads(raw_body)
-                    except Exception:
-                        pass
-
-                job_key = (project_id, int(clip_num))
-                existing = infographic_runs.get(job_key, {})
-                if existing.get("status") == "processing":
-                    self.send_response(200)
-                    self.send_header('Content-type', 'application/json')
-                    self.send_header('Access-Control-Allow-Origin', '*')
-                    self.end_headers()
-                    self.wfile.write(json.dumps({
-                        "success": True,
-                        "job_id": existing.get("job_id"),
-                        "status": "processing",
-                        "status_url": f"/get-infographic-status?id={project_id}&num={clip_num}",
-                    }).encode('utf-8'))
-                    return
-
-                job_id = f"info-{project_id}-{clip_num}-{int(time.time())}"
-                infographic_runs[job_key] = {
-                    "job_id": job_id,
-                    "status": "processing",
-                    "stage": "designing",
-                    "progress": 15,
-                    "message": "Designing your infographic…",
-                    "stitched_count": 0,
-                    "designed_count": 0,
-                    "scenes_count": 0,
-                    "has_infographic_file": False,
-                    "video_url": "",
-                    "error": "",
-                }
-
-                def _worker(pid=project_id, cnum=int(clip_num), force=force_regen, body=req_body, jkey=job_key):
-                    try:
-                        custom_instructions = str(body.get("directive") or body.get("instructions") or "").strip()
-                        if os.getcwd() not in sys.path:
-                            sys.path.insert(0, os.getcwd())
-                        import glob
-                        import hashlib
-                        import importlib
-                        import ddma as ddma_mod
-                        import infographic_engine
-                        import manim_infographic_engine
-                        import archetype_studio
-                        importlib.reload(infographic_engine)
-                        importlib.reload(archetype_studio)
-
-                        plan_path = os.path.join("projects", pid, "plan.json")
-                        if not os.path.exists(plan_path):
-                            plan_path = "plan.json"
-                        with open(plan_path, "r", encoding="utf-8") as pf:
-                            plan_data = json.load(pf)
-
-                        t_clip = next((c for c in plan_data if str(c.get("num")) == str(cnum)), None)
-                        if not t_clip:
-                            raise Exception(f"Clip {cnum} not found in {plan_path}")
-
-                        ep_num = pid.replace('episode_', '')
-                        info_path = os.path.join("projects", pid, "project_info.json")
-                        p_info = {}
-                        if os.path.exists(info_path):
-                            with open(info_path, "r", encoding="utf-8") as f_info:
-                                p_info = json.load(f_info)
-                        audio_file = get_project_canonical_audio_path(os.path.join("projects", pid), pid, p_info)
-
-                        curr_audio_sig = hashlib.md5((json.dumps(t_clip.get("segments", []), sort_keys=True) + str(audio_file)).encode("utf-8")).hexdigest()
-                        segs = t_clip.get("segments", [])
-                        expected_dur = sum(float(s.get("duration", 0.0)) for s in segs) - sum(float(s.get("crossfade", 0.0)) for s in segs[:-1]) if segs else 0.0
-
-                        mp3_matches = glob.glob(os.path.join("clips", f"{ep_num}-{cnum}-*.mp3")) + glob.glob(os.path.join("clips", f"{ep_num}-{cnum}.mp3"))
-                        need_audio_cut = force or not mp3_matches or (t_clip.get("_audio_sig") != curr_audio_sig)
-
-                        if not need_audio_cut and mp3_matches:
-                            mp3_matches.sort(key=os.path.getmtime, reverse=True)
-                            try:
-                                p_probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", mp3_matches[0]], capture_output=True, text=True)
-                                if p_probe.returncode == 0 and p_probe.stdout.strip():
-                                    probed_dur = float(p_probe.stdout.strip())
-                                    if expected_dur > 0 and abs(probed_dur - expected_dur) > 1.5:
-                                        need_audio_cut = True
-                            except Exception:
-                                pass
-
-                        if need_audio_cut and audio_file and os.path.exists(audio_file):
-                            for old_m in mp3_matches:
-                                try:
-                                    if os.path.exists(old_m):
-                                        os.remove(old_m)
-                                except Exception:
-                                    pass
-                            old_info_mp4 = os.path.join("clips", f"{ep_num}-{cnum}-infographic.mp4")
-                            if os.path.exists(old_info_mp4):
-                                try:
-                                    os.remove(old_info_mp4)
-                                except Exception:
-                                    pass
-                            subprocess.run([sys.executable, "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(cnum)], capture_output=True, text=True, cwd=".")
-                            mp3_matches = glob.glob(os.path.join("clips", f"{ep_num}-{cnum}-*.mp3")) + glob.glob(os.path.join("clips", f"{ep_num}-{cnum}.mp3"))
-
-                        if not mp3_matches:
-                            raise Exception(f"Could not locate or slice clip MP3 for Clip {cnum}")
-                        mp3_matches.sort(key=os.path.getmtime, reverse=True)
-                        clip_mp3 = mp3_matches[0]
-
-                        body_dur = 0.0
-                        try:
-                            p_dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", clip_mp3], capture_output=True, text=True)
-                            if p_dur.returncode == 0 and p_dur.stdout.strip():
-                                body_dur = float(p_dur.stdout.strip())
-                        except Exception:
-                            pass
-                        if body_dur <= 0:
-                            body_dur = expected_dur if expected_dur > 0 else 60.0
-
-                        sorted_clips = sorted(plan_data, key=lambda x: x.get("num", 0))
-                        is_last = (sorted_clips[-1].get("num") == t_clip.get("num")) if sorted_clips else False
-                        curr_caption_sig = hashlib.md5(json.dumps({
-                            "segments": t_clip.get("segments", []),
-                            "text": t_clip.get("text", ""),
-                            "intro_offset": 1.5,
-                            "has_outro": (not is_last)
-                        }, sort_keys=True).encode("utf-8")).hexdigest()
-
-                        if need_audio_cut or not t_clip.get("caption_chunks") or t_clip.get("_caption_sig") != curr_caption_sig:
-                            ddma_mod.generate_clip_captions(
-                                t_clip, plan_file=plan_path, audio_path=clip_mp3,
-                                intro_offset=1.5, body_duration=body_dur, has_outro=(not is_last),
-                                force_realign=True
-                            )
-                            t_clip["_caption_sig"] = curr_caption_sig
-
-                        INFOGRAPHIC_ENGINE_VERSION = "v4_precompiled_archetypes"
-                        infographic_mp4 = os.path.join("clips", f"{ep_num}-{cnum}-infographic.mp4")
-
-                        stitched_from_library = False
-                        stitched_count = 0
-                        designed_count = 0
-                        scenes = []
-
-                        if not custom_instructions:
-                            stitched_from_library = archetype_studio.stitch_precompiled_archetypes_for_clip(
-                                int(cnum), clip_mp3, infographic_mp4, body_dur, plan_clip=t_clip
-                            )
-
-                        if stitched_from_library:
-                            meta_obj = archetype_studio.ensure_clip_meta(int(cnum), plan_clip=t_clip, body_duration=body_dur)
-                            scenes = meta_obj.get("beats", []) or []
-                            stitched_count = len(scenes)
-                            t_clip["infographic_scenes"] = scenes
-                            print(f"[{pid}][Clip {cnum}] Stitched {stitched_count} pre-compiled archetypes into {infographic_mp4}.")
-                        else:
-                            sb_disk_path = get_storyboard_filepath(pid, cnum)
-                            scenes = body.get("scenes") or []
-                            if not scenes and os.path.exists(sb_disk_path):
-                                try:
-                                    with open(sb_disk_path, "r", encoding="utf-8") as sbf:
-                                        sb_disk_data = json.load(sbf)
-                                        if sb_disk_data.get("scenes"):
-                                            scenes = sb_disk_data["scenes"]
-                                            t_clip["infographic_scenes"] = scenes
-                                except Exception:
-                                    pass
-                            if not scenes:
-                                scenes = t_clip.get("infographic_scenes") or []
-                            if not scenes or (force and not os.path.exists(sb_disk_path) and not body.get("scenes")):
-                                settings = load_settings()
-                                api_key = settings.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY")
-                                g_mod = genai if (HAS_GENAI and configure_gemini(api_key)) else None
-                                scenes = manim_infographic_engine.generate_pedagogical_storyboard(
-                                    t_clip, body_duration=body_dur, intro_offset=1.5,
-                                    custom_instructions=custom_instructions, genai_mod=g_mod,
-                                    force_regenerate=True
-                                ) or []
-                                t_clip["infographic_scenes"] = scenes
-                            designed_count = len(scenes)
-
-                        if not scenes or len(scenes) == 0:
-                            raise Exception("Zero scenes produced (pre-compiled archetypes did not stitch and storyboard/Gemini returned 0 scenes)")
-
-                        infographic_runs[jkey].update({
-                            "stage": "building",
-                            "progress": 65,
-                            "message": "Building the video…",
-                            "stitched_count": stitched_count,
-                            "designed_count": designed_count,
-                            "scenes_count": len(scenes),
-                        })
-
-                        if not stitched_from_library:
-                            manim_infographic_engine.render_manim_infographic_mp4(scenes, clip_mp3, infographic_mp4, duration=body_dur)
-
-                        if not os.path.exists(infographic_mp4) or os.path.getsize(infographic_mp4) <= 0:
-                            raise Exception(f"Infographic video file was not produced at {infographic_mp4}")
-
-                        t_clip["_audio_sig"] = curr_audio_sig
-                        t_clip["audio_duration"] = round(body_dur, 2)
-                        t_clip["infographic_ready"] = True
-                        t_clip["_infographic_version"] = INFOGRAPHIC_ENGINE_VERSION
-                        with open(plan_path, "w", encoding="utf-8") as pf_w:
-                            json.dump(plan_data, pf_w, indent=4)
-
-                        docs_plan_path = os.path.join("docs", "episodes", ep_num, "plan.json")
-                        if os.path.exists(docs_plan_path):
-                            try:
-                                with open(docs_plan_path, "w", encoding="utf-8") as dpf_w:
-                                    json.dump(plan_data, dpf_w, indent=4)
-                            except Exception:
-                                pass
-
-                        cmd_comp = [sys.executable, "ddma.py", "compile-clip", "--num", str(cnum), "--plan-file", plan_path, "--source", "manim"]
-                        proc = subprocess.run(cmd_comp, capture_output=True, text=True, cwd=".")
-                        if proc.returncode != 0:
-                            raise Exception(f"compile-clip failed: {proc.stderr}")
-
-                        print(f"[{pid}][Clip {cnum}] INFOGRAPHIC COMPLETE: stitched={stitched_count}, designed={designed_count}, total={len(scenes)}")
-                        infographic_runs[jkey].update({
-                            "status": "completed",
-                            "stage": "completed",
-                            "progress": 100,
-                            "message": "Ready — your infographic is in the preview.",
-                            "stitched_count": stitched_count,
-                            "designed_count": designed_count,
-                            "scenes_count": len(scenes),
-                            "has_infographic_file": True,
-                            "video_url": f"/clips/{ep_num}-{cnum}-manim.mp4",
-                            "active_master": t_clip.get("visual_source", "mosaic"),
-                            "error": "",
-                        })
-                    except Exception as je:
-                        print(f"[{pid}][Clip {cnum}] INFOGRAPHIC FAILED: {je}")
-                        infographic_runs[jkey].update({
-                            "status": "failed",
-                            "stage": "failed",
-                            "progress": 0,
-                            "error": str(je),
-                            "message": f"Render failed: {je}",
-                            "has_infographic_file": False,
-                        })
-
-                threading.Thread(target=_worker, daemon=True).start()
-
-                self.send_response(200)
+                self.send_response(410)
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
                 self.wfile.write(json.dumps({
-                    "success": True,
-                    "job_id": job_id,
-                    "status": "processing",
-                    "status_url": f"/get-infographic-status?id={project_id}&num={clip_num}",
+                    "success": False,
+                    "error": "Gone: Cutroom library Manim render removed (Issues 171). Create Manim in Beats Studio; Cutroom only previews existing Beats renders.",
                 }).encode('utf-8'))
                 return
             except Exception as e:
-                self.send_response(500)
-                self.send_header('Content-type', 'application/json')
-                self.send_header('Access-Control-Allow-Origin', '*')
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+                self.send_error(500, str(e))
                 return
 
         elif parsed_url.path == '/update-archetype-beat':
+            # Issues 171: retired beat-finesse endpoint. Its recompile_short
+            # branch library-stitched into the shared infographic filename --
+            # the same black-hole overwrite removed above -- and nothing calls
+            # this route anymore. Refuse loudly instead of deleting the shared
+            # archetype library code (still importable for non-HTTP use).
             try:
-                query = parse_qs(parsed_url.query)
-                project_id = query.get('id', [None])[0]
-                clip_num = int(query.get('num', [0])[0])
-                content_len = int(self.headers.get('Content-Length', 0))
-                req_body = json.loads(self.rfile.read(content_len).decode('utf-8')) if content_len > 0 else {}
-
-                class_name = str(req_body.get("class_name", "")).strip()
-                beat_index = int(req_body.get("beat_index", 1))
-                directive = str(req_body.get("directive", "")).strip()
-                spoken_text = str(req_body.get("spoken_text", "")).strip()
-                duration = float(req_body.get("duration", 7.5))
-                custom_code = req_body.get("custom_code")
-                recompile_short = bool(req_body.get("recompile_short", True))
-
-                if os.getcwd() not in sys.path:
-                    sys.path.insert(0, os.getcwd())
-                import importlib
-                import archetype_studio
-                importlib.reload(archetype_studio)
-
-                res_update = archetype_studio.update_single_scene_with_ai(
-                    clip_num=clip_num,
-                    beat_index=beat_index,
-                    class_name=class_name,
-                    user_directive=directive,
-                    spoken_text=spoken_text,
-                    duration=duration,
-                    custom_code=custom_code,
-                )
-
-                ep_num = project_id.replace('episode_', '') if project_id else "248"
-                short_video_url = f"/clips/{ep_num}-{clip_num}-manim.mp4?t={int(time.time())}"
-
-                if recompile_short and project_id:
-                    plan_path = os.path.join("projects", project_id, "plan.json")
-                    if not os.path.exists(plan_path):
-                        plan_path = "plan.json"
-                    with open(plan_path, "r", encoding="utf-8") as pf:
-                        plan_data = json.load(pf)
-                    t_clip = next((c for c in plan_data if str(c.get("num")) == str(clip_num)), None)
-                    import glob as _glob
-                    mp3_matches = _glob.glob(os.path.join("clips", f"{ep_num}-{clip_num}-*.mp3")) + _glob.glob(os.path.join("clips", f"{ep_num}-{clip_num}.mp3"))
-                    if mp3_matches and t_clip:
-                        mp3_matches.sort(key=os.path.getmtime, reverse=True)
-                        clip_mp3 = mp3_matches[0]
-                        body_dur = float(t_clip.get("audio_duration") or t_clip.get("duration") or 120.0)
-                        infographic_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}-infographic.mp4")
-                        archetype_studio.stitch_precompiled_archetypes_for_clip(
-                            clip_num, clip_mp3, infographic_mp4, body_dur, plan_clip=t_clip
-                        )
-                        subprocess.run([sys.executable, "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path, "--source", "manim"], capture_output=True, text=True, cwd=".")
-
-                meta_obj = archetype_studio.ensure_clip_meta(clip_num)
-                res_update["short_video_url"] = short_video_url
-                res_update["meta"] = meta_obj
-
-                self.send_response(200)
+                self.send_response(410)
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
-                self.wfile.write(json.dumps(res_update).encode('utf-8'))
+                self.wfile.write(json.dumps({
+                    "success": False,
+                    "error": "Gone: per-beat archetype endpoint retired (Issues 171). Create Manim in Beats Studio; Cutroom only previews existing Beats renders.",
+                }).encode('utf-8'))
                 return
             except Exception as e:
-                import traceback
-                traceback.print_exc()
-                self.send_response(500)
-                self.send_header('Content-type', 'application/json')
-                self.send_header('Access-Control-Allow-Origin', '*')
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+                self.send_error(500, str(e))
                 return
 
         elif parsed_url.path == '/generate-clip-captions':
@@ -6320,6 +6038,23 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                     else:
                                         clip_statuses[c_num]["video_state"] = "compiled"
                                         clip_statuses[c_num]["has_mosaic_file"] = True
+
+                        # Issues 171: Beats Studio Manim availability by provenance
+                        # (stored Beats design + rendered file), not by any
+                        # infographic file alone. Library-only renders do not count.
+                        for _bc in plan_data:
+                            try:
+                                _bn = _bc.get("num")
+                                if _bn is None:
+                                    continue
+                                _bn = int(_bn)
+                                _bfile = _clip_has_beats_manim(project_id, ep_num, _bn)
+                                if _bn not in clip_statuses:
+                                    clip_statuses[_bn] = {"has_audio": False, "video_state": "none", "has_mosaic_file": False}
+                                clip_statuses[_bn]["has_beats_manim"] = bool(_bfile)
+                                clip_statuses[_bn]["beats_manim_file"] = _bfile
+                            except Exception:
+                                continue
 
                     # Purge stale/auto_compile jobs from mosaic_runs (4 hours / 14400s max)
                     now = time.time()

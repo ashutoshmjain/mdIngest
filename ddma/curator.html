@@ -665,36 +665,6 @@
             color: white !important;
         }
 
-        /* Transcript Dock Modes */
-        .main-container.dock-bottom {
-            flex-direction: column !important;
-        }
-        .main-container.dock-bottom .left-panel {
-            width: 100% !important;
-            flex: 1 1 auto !important;
-            border-right: none !important;
-            border-bottom: 1px solid var(--border-color) !important;
-            min-height: 200px;
-        }
-        .main-container.dock-bottom .panel-resizer {
-            width: 100% !important;
-            height: 6px !important;
-            cursor: row-resize !important;
-            background-color: var(--border-color);
-        }
-        .main-container.dock-bottom .right-panel {
-            width: 100% !important;
-            flex: 0 0 340px !important;
-            max-height: 55vh;
-            border-left: none !important;
-        }
-        .main-container.dock-bottom .right-panel.collapsed {
-            height: 0px !important;
-            flex: 0 0 0px !important;
-            max-height: 0px !important;
-            overflow: hidden !important;
-        }
-
         /* Segment containers inside card */
         .segments-container {
             display: flex;
@@ -1580,7 +1550,6 @@
                     <h2 style="margin: 0; font-size: 0.85rem;">WORD-LEVEL TRANSCRIPT</h2>
                 </div>
                 <div style="display: flex; align-items: center; gap: 0.4rem;">
-                    <button class="btn btn-secondary btn-mini" id="transcriptDockToggleBtn" title="Switch between Bottom Dock (split top/bottom) and Side-by-Side">⊟ Dock Bottom</button>
                     <button class="btn btn-secondary btn-mini" id="toggleUsedBtn">👁 Highlight</button>
                     <div id="segmentCount" style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);">0 words</div>
                 </div>
@@ -2177,9 +2146,6 @@
         const saveSettingsBtn = document.getElementById('saveSettingsBtn');
         const themeSelector = null;
         
-        const importMusicBtn = document.getElementById('importMusicBtn');
-        const musicUploadInput = document.getElementById('musicUploadInput');
-        const settingsMusicList = document.getElementById('settingsMusicList');
 
         // Export Settings Elements
         const exportFormatSelector = document.getElementById('exportFormatSelector');
@@ -2298,12 +2264,18 @@
                         });
                 }
                 
-                setupResizer();
-                setupSidebarCollapse();
-                setupTranscriptCollapse();
-                setupTranscriptDockMode();
-                setupSettingsModal();
-                setupCustomAlertModal();
+                // Issue 169: fault-isolated init -- one optional setup step must
+                // never block the rest (a throwing setup used to trap the custom
+                // System Notice by killing setupCustomAlertModal). The alert
+                // setup runs first so its dismissal controls always attach.
+                // Issue 170: clear any stale dock-bottom mode (side-by-side only now).
+                try { localStorage.removeItem('ddma_transcript_dock_mode'); } catch (e) {}
+                const safeSetup = (name, fn) => { try { fn(); } catch (err) { console.error('[init] ' + name + ' failed (continuing):', err); } };
+                safeSetup('setupCustomAlertModal', setupCustomAlertModal);
+                safeSetup('setupResizer', setupResizer);
+                safeSetup('setupSidebarCollapse', setupSidebarCollapse);
+                safeSetup('setupTranscriptCollapse', setupTranscriptCollapse);
+                safeSetup('setupSettingsModal', setupSettingsModal);
                 // setupHelpChat removed for decluttering
             };
 
@@ -2710,102 +2682,12 @@
 
             // Header theme selector removed for unified style
             
-            // Music Upload triggers
-            importMusicBtn.addEventListener('click', () => {
-                musicUploadInput.click();
-            });
-            
-            musicUploadInput.addEventListener('change', function() {
-                if (this.files.length === 0) return;
-                const file = this.files[0];
-                
-                updateStateBar(`Uploading music: ${file.name}...`);
-                importMusicBtn.disabled = true;
-                importMusicBtn.textContent = '⏳ Uploading...';
-                
-                fetch('/upload-music', {
-                    method: 'POST',
-                    headers: {
-                        'X-Filename': file.name,
-                        'Content-Type': file.type || 'application/octet-stream'
-                    },
-                    body: file
-                })
-                .then(res => {
-                    importMusicBtn.disabled = false;
-                    importMusicBtn.textContent = '🎵 Import New Sting';
-                    if (!res.ok) throw new Error("Upload failed on server");
-                    return res.json();
-                })
-                .then(data => {
-                    showDebug(`Music uploaded successfully: ${data.filename}`, false);
-                    musicUploadInput.value = '';
-                    
-                    // Refresh music and reload UI dropdowns
-                    fetch('/list-music')
-                        .then(r => r.json())
-                        .then(files => {
-                            availableMusicFiles = files;
-                            renderSettingsMusicList();
-                            renderClips();
-                        });
-                })
-                .catch(err => {
-                    importMusicBtn.disabled = false;
-                    importMusicBtn.textContent = '🎵 Import New Sting';
-                    showDebug("Upload failed: " + err.message);
-                });
-            });
+            // Old local-settings music-upload UI was removed with the shared-settings
+            // migration; the shared settings door is the one settings UI (Issues 169).
+            // Clip sting choices keep reading availableMusicFiles (/list-music).
         }
 
-        // Populate dynamic global music list with deletes
-        function renderSettingsMusicList() {
-            settingsMusicList.innerHTML = '';
-            if (availableMusicFiles.length === 0) {
-                settingsMusicList.innerHTML = `<div style="font-size: 0.7rem; color: var(--text-muted); text-align: center; padding: 0.5rem;">No music stings available.</div>`;
-                return;
-            }
-            
-            availableMusicFiles.forEach(file => {
-                const item = document.createElement('div');
-                item.className = 'settings-music-item';
-                
-                item.innerHTML = `
-                    <span class="settings-music-name" title="${file}">🎵 ${file}</span>
-                    <button class="icon-btn icon-btn-danger delete-music-btn" data-file="${file}" title="Delete sting" style="padding: 0.1rem 0.25rem;">🗑</button>
-                `;
-                
-                item.querySelector('.delete-music-btn').addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    const fileName = this.dataset.file;
-                    if (!confirm(`Are you sure you want to delete global music file: "${fileName}"?`)) return;
-                    
-                    updateStateBar(`Deleting music: ${fileName}...`);
-                    fetch(`/delete-music?file=${encodeURIComponent(fileName)}`, { method: 'POST' })
-                        .then(res => {
-                            if (!res.ok) throw new Error("Delete request failed");
-                            return res.json();
-                        })
-                        .then(() => {
-                            showDebug(`Music file deleted: ${fileName}`, false);
-                            fetch('/list-music')
-                                .then(r => r.json())
-                                .then(files => {
-                                    availableMusicFiles = files;
-                                    renderSettingsMusicList();
-                                    renderClips();
-                                });
-                        })
-                        .catch(err => {
-                            showDebug("Failed to delete music: " + err.message);
-                        });
-                });
-                
-                settingsMusicList.appendChild(item);
-            });
-        }
-
-        // Interactive panel resizing logic (supports both Side-by-Side and Bottom Dock)
+        // Interactive panel resizing logic (side-by-side only)
         function setupResizer() {
             let isDragging = false;
             const mainContainer = document.querySelector('.main-container');
@@ -2813,22 +2695,14 @@
             resizer.addEventListener('mousedown', function(e) {
                 isDragging = true;
                 resizer.classList.add('dragging');
-                const isBottom = mainContainer && mainContainer.classList.contains('dock-bottom');
-                document.body.style.cursor = isBottom ? 'row-resize' : 'col-resize';
+                document.body.style.cursor = 'col-resize';
                 document.body.style.userSelect = 'none';
             });
             
             document.addEventListener('mousemove', function(e) {
                 if (!isDragging) return;
                 
-                if (mainContainer && mainContainer.classList.contains('dock-bottom')) {
-                    const containerRect = mainContainer.getBoundingClientRect();
-                    const newHeight = containerRect.bottom - e.clientY;
-                    if (newHeight > 140 && newHeight < containerRect.height - 140) {
-                        rightPanel.style.height = `${newHeight}px`;
-                        rightPanel.style.flex = `0 0 ${newHeight}px`;
-                    }
-                } else {
+                {
                     const sidebarWidth = sidebarPanel ? sidebarPanel.offsetWidth : 0;
                     const newWidth = e.clientX - sidebarWidth;
                     if (newWidth > 320 && newWidth < 1200) {
@@ -2843,57 +2717,6 @@
                     resizer.classList.remove('dragging');
                     document.body.style.cursor = '';
                     document.body.style.userSelect = '';
-                }
-            });
-        }
-
-        // Out-of-the-Box Transcript Docking: Top/Bottom Split vs Side-by-Side
-        function setupTranscriptDockMode() {
-            const mainContainer = document.querySelector('.main-container');
-            const dockToggleBtn = document.getElementById('transcriptDockToggleBtn');
-            
-            function applyDockMode(mode) {
-                if (!mainContainer) return;
-                if (mode === 'bottom') {
-                    mainContainer.classList.add('dock-bottom');
-                    if (dockToggleBtn) dockToggleBtn.innerHTML = '◫ Side-by-Side';
-                    if (resizer) resizer.style.cursor = 'row-resize';
-                    if (leftPanel) {
-                        leftPanel.style.width = '100%';
-                        leftPanel.style.flex = '1 1 auto';
-                    }
-                } else {
-                    mainContainer.classList.remove('dock-bottom');
-                    if (dockToggleBtn) dockToggleBtn.innerHTML = '⊟ Dock Bottom';
-                    if (resizer) resizer.style.cursor = 'col-resize';
-                    if (leftPanel && !curatorPaneState.right) {
-                        leftPanel.style.width = `${lastLeftPanelWidth || 640}px`;
-                        leftPanel.style.flex = 'none';
-                    }
-                }
-                localStorage.setItem('ddma_transcript_dock_mode', mode);
-            }
-
-            const savedMode = localStorage.getItem('ddma_transcript_dock_mode');
-            const initialMode = savedMode || (window.innerWidth < 1100 ? 'bottom' : 'side');
-            applyDockMode(initialMode);
-
-            if (dockToggleBtn) {
-                dockToggleBtn.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    const currentMode = mainContainer.classList.contains('dock-bottom') ? 'bottom' : 'side';
-                    const nextMode = currentMode === 'bottom' ? 'side' : 'bottom';
-                    applyDockMode(nextMode);
-                });
-            }
-
-            window.addEventListener('resize', function() {
-                if (!localStorage.getItem('ddma_transcript_dock_mode')) {
-                    if (window.innerWidth < 1100 && !mainContainer.classList.contains('dock-bottom')) {
-                        applyDockMode('bottom');
-                    } else if (window.innerWidth >= 1100 && mainContainer.classList.contains('dock-bottom')) {
-                        applyDockMode('side');
-                    }
                 }
             });
         }
@@ -6099,6 +5922,8 @@
                 const mosaicErrorText = statusInfo.mosaic_error || statusInfo.error || '';
                 
                 const hasInfographicRender = Boolean(clip.infographic_ready) || Boolean(statusInfo.has_infographic_file);
+                const hasBeatsManim = statusInfo.has_beats_manim === true;
+                const beatsManimFile = statusInfo.beats_manim_file || "";
                 const isCompilingInfographic = Boolean(window.activeCompilingInfographics && window.activeCompilingInfographics[clip.num]);
                 const isCompilingMosaic = Boolean(window.activeCompilingClips && window.activeCompilingClips[clip.num]);
                 const isCompilingDraft = Boolean(window.activeCompilingDrafts && window.activeCompilingDrafts[clip.num]);
@@ -6123,21 +5948,21 @@
                     } else if (infoState === 'failed') {
                         const errTip = (infoStatusObj.infographic_error || 'Infographic render failed').replace(/"/g, '&quot;');
                         infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic btn-status-danger" id="infographicCardBtn_${index}" style="font-weight: 600;" title="${errTip}">⚠️ Failed</button>`;
-                    } else if (hasInfographicRender) {
+                    } else if (hasBeatsManim) {
                         const activeStyle = isInfographicActive
                             ? 'font-weight: 700; box-shadow: 0 0 0 2px #38bdf8;'
                             : 'font-weight: 600; opacity: 0.78;';
                         const activeClass = isInfographicActive ? 'btn-status-success' : 'btn-status-blue';
                         const activeLabel = isInfographicActive ? '🟢 Manim ✓' : 'Manim available';
                         const activeTip = isInfographicActive
-                            ? 'ACTIVE MASTER for the published book (synced to dd_hub/manims) • Left-click to play • Right-click for custom instructions / re-render'
-                            : 'Click to switch Active Master to Manim (updates clips/' + episodeNum + '-' + clip.num + '.mp4 &amp; dd_hub/manims) • Right-click to re-render';
+                            ? 'Beats Studio Manim (active master) • Left-click to preview the existing render (read-only)'
+                            : 'Beats Studio Manim available • Left-click to preview the existing render (read-only — Mosaic stays active)';
                         infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic ${activeClass}" id="infographicCardBtn_${index}" style="${activeStyle}" title="${activeTip}">${activeLabel}</button>`;
                     } else {
-                        infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic btn-status-purple" id="infographicCardBtn_${index}" style="font-weight: 600;" title="Left-click: 1-click render Local 740×740 Manim Reel + 1080×1920 Captions ($0 cost, synced to dd_hub/manims) • Right-click: Custom visual instructions">🧮 Manim</button>`;
+                        infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic btn-status-gray" style="font-weight: 600; opacity: 0.4; cursor: not-allowed;" disabled title="Manim is created in Beats Studio — no Beats render for this clip yet">🧮 Manim</button>`;
                     }
                 } else {
-                    infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic btn-status-gray" style="font-weight: 600; opacity: 0.4; cursor: not-allowed;" disabled title="Lock clip first to enable Manim render">🧮 Manim</button>`;
+                    infographicBtnHtml = `<button class="btn btn-mini btn-card-infographic btn-status-gray" style="font-weight: 600; opacity: 0.4; cursor: not-allowed;" disabled title="Manim is created in Beats Studio — no Beats render for this clip yet">🧮 Manim</button>`;
                 }
 
                 let mosaicBtnHtml = "";
@@ -6354,148 +6179,28 @@
                 if (isLocked) {
                     const infographicBtnEl = card.querySelector(`#infographicCardBtn_${index}`);
                     if (infographicBtnEl) {
-                        const runLocalInfographic = (btn, forceRegen = false, customDirective = "") => {
-                            window.activeCompilingInfographics = window.activeCompilingInfographics || {};
-                            window.activeCompilingInfographics[clip.num] = true;
+                        // Issues 171: preview-only. Cutroom never renders Manim
+                        // (no library stitch, no endpoint call, no file writes);
+                        // the button shows the existing Beats Studio render read-only.
+                        const previewBeatsManim = () => {
                             const epNum = activeProjectId.replace('episode_', '');
-                            const liveStartBtn = document.getElementById(`infographicCardBtn_${index}`) || btn;
-                            if (liveStartBtn) {
-                                liveStartBtn.classList.remove('btn-status-purple', 'btn-status-success', 'btn-status-danger');
-                                liveStartBtn.classList.add('btn-mosaic-progress');
-                                liveStartBtn.style.setProperty('--progress', '15%');
-                                liveStartBtn.innerHTML = '⏳ 15%';
-                                liveStartBtn.disabled = true;
-                            }
-                            const progEl = document.getElementById(`infographicProgress_${index}`);
-                            if (progEl) {
-                                progEl.style.display = 'block';
-                                progEl.style.color = 'var(--text-muted)';
-                                progEl.textContent = 'Designing your infographic…';
-                            }
-                            updateStateBar(`Designing your infographic for Part ${clip.num}…`);
-
-                            fetch(`/render-local-infographic?id=${activeProjectId}&num=${clip.num}&force=${forceRegen ? 'true' : 'false'}`, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ directive: customDirective || "" })
-                            })
-                            .then(res => {
-                                if (!res.ok) return res.json().then(data => { throw new Error(data.error || "Infographic render failed"); });
-                                return res.json();
-                            })
-                            .then(startData => {
-                                const statusUrl = startData.status_url || `/get-infographic-status?id=${activeProjectId}&num=${clip.num}`;
-                                const pollInfoJob = () => {
-                                    fetch(statusUrl)
-                                    .then(r => r.json())
-                                    .then(st => {
-                                        const curBtn = document.getElementById(`infographicCardBtn_${index}`) || btn;
-                                        const curProg = document.getElementById(`infographicProgress_${index}`);
-                                        if (st.status === 'processing') {
-                                            const pct = st.progress || 15;
-                                            if (curBtn) {
-                                                curBtn.classList.add('btn-mosaic-progress');
-                                                curBtn.style.setProperty('--progress', `${pct}%`);
-                                                curBtn.innerHTML = `⏳ ${pct}%`;
-                                                curBtn.disabled = true;
-                                            }
-                                            if (curProg && st.message) {
-                                                curProg.style.display = 'block';
-                                                curProg.style.color = 'var(--text-muted)';
-                                                curProg.textContent = st.message;
-                                            }
-                                            setTimeout(pollInfoJob, 500);
-                                            return;
-                                        }
-                                        if (window.activeCompilingInfographics) delete window.activeCompilingInfographics[clip.num];
-                                        if (st.status === 'completed' && st.has_infographic_file) {
-                                            clip.infographic_ready = true;
-                                            clip.visual_source = "infographic";
-                                            if (window.clipStatusesCache) {
-                                                window.clipStatusesCache[clip.num] = window.clipStatusesCache[clip.num] || {};
-                                                window.clipStatusesCache[clip.num].has_infographic_file = true;
-                                                window.clipStatusesCache[clip.num].video_state = 'compiled';
-                                            }
-                                            if (curBtn) {
-                                                curBtn.classList.remove('btn-mosaic-progress', 'btn-status-purple', 'btn-status-gray', 'btn-status-danger');
-                                                curBtn.classList.add('btn-status-success');
-                                                curBtn.style.removeProperty('--progress');
-                                                curBtn.innerHTML = '🟢 Manim ✓';
-                                                curBtn.style.fontWeight = '700';
-                                                curBtn.style.boxShadow = '0 0 0 2px #38bdf8';
-                                                curBtn.style.opacity = '1';
-                                                curBtn.disabled = false;
-                                                curBtn.style.cursor = '';
-                                            }
-                                            const outcomeText = `Ready — your infographic is in the preview. (${st.stitched_count || 0} stitched, ${st.designed_count || 0} designed)`;
-                                            if (curProg) {
-                                                curProg.style.display = 'block';
-                                                curProg.style.color = 'var(--accent-emerald-dark)';
-                                                curProg.textContent = outcomeText;
-                                            }
-                                            const freshVideoUrl = (st.video_url || `/clips/${epNum}-${clip.num}-manim.mp4`) + '?t=' + Date.now();
-                                            openVideoModal(
-                                                freshVideoUrl,
-                                                `✨ Infographic (${st.stitched_count || 0} stitched, ${st.designed_count || 0} designed) - Part ${clip.num}: ${clip.title}`,
-                                                outcomeText
-                                            );
-                                            updateStateBar(outcomeText);
-                                        } else {
-                                            const errMsg = st.error || st.message || 'Infographic render failed';
-                                            if (curBtn) {
-                                                curBtn.classList.remove('btn-mosaic-progress', 'btn-status-purple', 'btn-status-success');
-                                                curBtn.classList.add('btn-status-danger');
-                                                curBtn.style.removeProperty('--progress');
-                                                curBtn.innerHTML = '⚠️ Failed';
-                                                curBtn.disabled = false;
-                                                curBtn.style.cursor = '';
-                                            }
-                                            if (curProg) {
-                                                curProg.style.display = 'block';
-                                                curProg.style.color = 'var(--danger)';
-                                                curProg.textContent = `FAILED: ${errMsg}`;
-                                            }
-                                            updateStateBar(`Infographic render failed for Part ${clip.num}`);
-                                        }
-                                    })
-                                    .catch(() => setTimeout(pollInfoJob, 800));
-                                };
-                                setTimeout(pollInfoJob, 250);
-                            })
-                            .catch(err => {
-                                if (window.activeCompilingInfographics) delete window.activeCompilingInfographics[clip.num];
-                                const curBtn = document.getElementById(`infographicCardBtn_${index}`) || btn;
-                                const curProg = document.getElementById(`infographicProgress_${index}`);
-                                if (curBtn) {
-                                    curBtn.classList.remove('btn-mosaic-progress');
-                                    curBtn.classList.add('btn-status-danger');
-                                    curBtn.innerHTML = '⚠️ Failed';
-                                    curBtn.disabled = false;
-                                }
-                                if (curProg) {
-                                    curProg.style.display = 'block';
-                                    curProg.style.color = 'var(--danger)';
-                                    curProg.textContent = `FAILED: ${err.message}`;
-                                }
-                                updateStateBar("Ready");
-                            });
+                            const manimFile = beatsManimFile || `${epNum}-${clip.num}-manim.mp4`;
+                            const freshVideoUrl = `/clips/${manimFile}?t=` + Date.now();
+                            openVideoModal(
+                                freshVideoUrl,
+                                `\u2728 Beats Studio Manim - Part ${clip.num}: ${clip.title}`,
+                                'Existing Beats Studio render (read-only preview \u2014 nothing re-rendered, Mosaic stays active).'
+                            );
+                            updateStateBar(`Previewing Beats Studio Manim for Part ${clip.num}`);
                         };
 
                         infographicBtnEl.addEventListener('click', function(e) {
                             e.stopPropagation();
-                            runLocalInfographic(this, false, "");
-                        });
-
-                        infographicBtnEl.addEventListener('contextmenu', function(e) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            const customDir = prompt(
-                                `✨ Re-Render Local Dan Koe Infographic — Part ${clip.num} ("${clip.title}")\n\n` +
-                                `Enter optional custom visual metaphors/instructions (or leave blank to force a fresh storyboard & 740×740 render):`,
-                                ""
-                            );
-                            if (customDir === null) return;
-                            runLocalInfographic(this, true, customDir.trim());
+                            if (hasBeatsManim) {
+                                previewBeatsManim();
+                            } else if (infoState !== 'processing') {
+                                alert('Manim is created in Beats Studio \u2014 no Beats render for this clip yet.');
+                            }
                         });
                     }
 
