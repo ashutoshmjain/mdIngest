@@ -674,6 +674,135 @@ def update_mosaic_job_state(project_id, clip_num, status, progress, error=None, 
         proj_jobs[int(clip_num)] = new_job
         save_mosaic_jobs(project_id, proj_jobs)
 
+def _clip_ground_truth_complete(ep_num, clip):
+    """Published/completed ground truth (Issue 174).
+
+    A clip counts as complete when the user published it, or when its Mosaic
+    source or finished master exists in the hub or the local cache -- regardless
+    of stale failed/processing disk-job records. Read-only: never spawns work,
+    never writes. Callers reconcile stale records instead of obeying them.
+    """
+    try:
+        if not isinstance(clip, dict):
+            return False
+        if clip.get("published"):
+            return True
+        c_num = clip.get("num")
+        if c_num is None:
+            return False
+        run_id = clip.get("mosaic_run_id")
+        if run_id:
+            v = read_working_asset(ep_num, f"{ep_num}-{c_num}-mosaic-{run_id}.mp4", quiet=True)
+            if v and os.path.exists(v):
+                return True
+        o = read_working_asset(ep_num, f"{ep_num}-{c_num}-original.mp4", quiet=True)
+        if o and os.path.exists(o):
+            return True
+        hm = working_asset_hub_path(ep_num, f"{ep_num}-{c_num}.mp4")
+        if hm and os.path.exists(hm):
+            return True
+        if os.path.exists(os.path.join("clips", f"{ep_num}-{c_num}.mp4")):
+            return True
+    except Exception:
+        return False
+    return False
+
+def _hub_mosaic_evidence_complete(ep_num, clip):
+    """Narrow no-compile condition (Issue 174 fix #2): published, or the hub
+    holds the clip's Mosaic source or finished master. Local-only evidence does
+    NOT count: an unpublished local-only render is not safe anywhere, so
+    interrupted local work still heals via the pre-existing Case 1/2 workers.
+    Read-only: never spawns work, never writes."""
+    try:
+        if not isinstance(clip, dict):
+            return False
+        if clip.get("published"):
+            return True
+        c_num = clip.get("num")
+        if c_num is None:
+            return False
+        hub_probe = working_asset_hub_path(ep_num, "x")
+        hub_dir = os.path.dirname(hub_probe) if hub_probe else ""
+        if hub_dir and os.path.isdir(hub_dir):
+            run_id = clip.get("mosaic_run_id")
+            if run_id and os.path.exists(os.path.join(hub_dir, f"{ep_num}-{c_num}-mosaic-{run_id}.mp4")):
+                return True
+            try:
+                for name in os.listdir(hub_dir):
+                    if name.startswith(f"{ep_num}-{c_num}-mosaic-") and name.endswith(".mp4"):
+                        return True
+            except Exception:
+                pass
+        hm = working_asset_hub_path(ep_num, f"{ep_num}-{c_num}.mp4")
+        if hm and os.path.exists(hm):
+            return True
+    except Exception:
+        return False
+    return False
+
+def _mosaic_job_is_live_now(project_id, clip_num):
+    """True when an in-memory job for this clip is active AND started inside the
+    current session window (4h, matching the stale purge). A genuine current run
+    (manual Mosaic/compile) must keep showing progress/failure even when an older
+    completed render exists (Issue 174 fix #4)."""
+    try:
+        j = mosaic_runs.get((project_id, int(clip_num)), {})
+        st = j.get("status")
+        if st in (None, "", "completed", "failed"):
+            return False
+        return (time.time() - (j.get("start_time") or 0)) < 14400
+    except Exception:
+        return False
+
+def _reconcile_mosaic_job_completed(project_id, clip_num, run_id=None):
+    """Mark stale failed/processing records completed when ground truth
+    supersedes them (Issue 174 fix #3). No-op when already completed."""
+    try:
+        key = (project_id, int(clip_num))
+        cur = mosaic_runs.get(key, {})
+        if cur.get("status") == "completed":
+            return False
+        if not cur and load_mosaic_jobs(project_id).get(int(clip_num), {}).get("status") == "completed":
+            return False
+        update_mosaic_job_state(project_id, clip_num, "completed", 100, run_id=run_id)
+        return True
+    except Exception:
+        return False
+
+def _effective_mosaic_clip_status(project_id, ep_num, clip_num, clip, job):
+    """Ground-truth-first per-clip Mosaic status override (Issue 174).
+
+    Published clips, and clips whose Mosaic source/master exists in hub or
+    local cache, report completed -- stale failed/processing records are
+    reconciled to completed, not obeyed. A genuinely live in-memory run keeps
+    showing processing progress; a genuine failure with no superseding render
+    keeps showing failed. Never spawns work (reconcile only writes records).
+    """
+    job = job or {}
+    j_status = job.get("status")
+    j_prog = job.get("progress", 0)
+    j_prog = j_prog if isinstance(j_prog, (int, float)) else 0
+    try:
+        if _clip_ground_truth_complete(ep_num, clip) and not _mosaic_job_is_live_now(project_id, clip_num):
+            if j_status and j_status != "completed":
+                _reconcile_mosaic_job_completed(project_id, clip_num, (clip or {}).get("mosaic_run_id"))
+            return {"mosaic_state": "completed", "mosaic_progress": 100, "mosaic_status": "completed"}
+    except Exception:
+        pass
+    if j_status == "failed":
+        return {"mosaic_state": "failed", "mosaic_progress": 0,
+                "mosaic_status": "failed",
+                "mosaic_error": job.get("error") or "Mosaic render failed"}
+    if j_status and j_status != "completed":
+        # Genuine current run (or stale record with no superseding render):
+        # keep showing progress. File evidence stands on its own -- never clear
+        # has_mosaic_file here (clearing it masked hub renders as violet).
+        return {"mosaic_state": "processing", "mosaic_progress": j_prog,
+                "mosaic_status": j_status}
+    if j_status == "completed":
+        return {"mosaic_state": "completed", "mosaic_progress": 100, "mosaic_status": "completed"}
+    return {}
+
 def download_mosaic_render(project_id, ep_num, clip_num, run_id, video_url):
     """Download an already-completed Mosaic render hub-first.
 
@@ -773,9 +902,15 @@ def heal_mosaic_project_state(project_id, plan_data=None):
     1. If the mosaic file is missing but the plan has a run_id: re-download the
        completed render from Mosaic's cloud using the run_id (free, 0 API cost;
        never starts a new run); if the master is missing/invalid, fall through
-       to the Case 2 compile, else mark completed. Other run states
-       (running/failed/etc.) are left untouched.
-    2. If mosaic file downloaded but master compilation incomplete/broken: auto-resumes compile-clip.
+       to the Case 2 compile, else mark completed -- unless hub-backed ground
+       truth holds (published, or hub master/source present), in which case a
+       view never re-downloads or compiles: stale records are reconciled to
+       completed instead. Other run states (running/failed/etc.) are left
+       untouched.
+    2. If mosaic file downloaded but master compilation incomplete/broken:
+       auto-resumes compile-clip -- except hub-backed ground-truth clips,
+       which reconcile instead of compiling. Unpublished local-only
+       interrupted work still heals.
     3. If master compilation is already valid on disk: ensures mosaic_jobs.json reflects 100% completed.
     """
     ep_num_match = re.search(r'\d+', str(project_id))
@@ -817,7 +952,13 @@ def heal_mosaic_project_state(project_id, plan_data=None):
             # from Mosaic's cloud -- a download, free, 0 API cost for a new run.
             # Runs still in flight (running/starting) wait; failed runs and API
             # errors are left for the user to retry via the button.
-            if run_id:
+            _heal_gt = _hub_mosaic_evidence_complete(ep_num, clip)
+            if _heal_gt and not _mosaic_job_is_live_now(project_id, c_num):
+                # Ground truth already complete (published, or hub master /
+                # source present): a view must never re-download or compile.
+                # Reconcile stale records to completed instead of obeying them.
+                _reconcile_mosaic_job_completed(project_id, int(c_num), run_id)
+            elif run_id:
                 def _heal_redownload(pid=project_id, cn=c_num, rid=run_id, epn=ep_num):
                     if mosaic_runs.get((pid, int(cn)), {}).get("status") == "auto-downloading":
                         print(f"[{pid}][Clip {cn}] Heal re-download already in progress -- skipping duplicate.")
@@ -862,8 +1003,22 @@ def heal_mosaic_project_state(project_id, plan_data=None):
                 t.start()
             # No run_id: nothing to fetch -- leave the job state untouched.
         elif has_mosaic_source and not master_is_valid:
-            # Case 2: Mosaic video downloaded, but master clip compilation was interrupted mid-flight (e.g. at 95%)
-            if job_key not in mosaic_runs or mosaic_runs[job_key].get("status") not in ("compiling", "completed"):
+            # Case 2: mosaic file exists but master missing/invalid - likely compilation interrupted
+            # Issue 174: never auto-compile on view for ground-truth-complete
+            # clips (published, or hub master/source present). A view must never
+            # compile -- heal compiles have overwritten hub primaries. Reconcile
+            # stale records to completed instead. Local-only interrupted work
+            # (unpublished, no hub evidence) still heals below.
+            if _hub_mosaic_evidence_complete(ep_num, clip):
+                # Hub-backed ground truth holds: never spawn a compile on view,
+                # live run or not (a live manual run is already doing the work;
+                # a stale record gets reconciled). Spawning here double-compiles.
+                # Local-only evidence does not count: unpublished local-only
+                # interrupted work still heals via the worker below.
+                if not _mosaic_job_is_live_now(project_id, c_num):
+                    _reconcile_mosaic_job_completed(project_id, int(c_num), run_id)
+            # Check if there's already a compile in progress
+            elif job_key not in mosaic_runs or mosaic_runs[job_key].get("status") not in ("compiling", "completed"):
                 print(f"[{project_id}][Clip {c_num}] Auto-healing interrupted compilation for run_id {run_id}...")
                 update_mosaic_job_state(project_id, c_num, "auto-compiling", 95, run_id=run_id)
                 def _heal_worker(pid=project_id, cn=c_num, rid=run_id):
@@ -6176,6 +6331,15 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         del mosaic_runs[k]
 
                     # Scan active background jobs in mosaic_runs & disk jobs to override status to 'processing' or 'failed'
+                    # Issue 174: plan lookup for ground-truth-first status
+                    # (published / hub-or-local render wins over stale records).
+                    _plan_by_num = {}
+                    try:
+                        for _pc in (plan_data if isinstance(plan_data, list) else []):
+                            if isinstance(_pc, dict) and _pc.get("num") is not None:
+                                _plan_by_num[int(_pc.get("num"))] = _pc
+                    except Exception:
+                        _plan_by_num = {}
                     disk_jobs = load_mosaic_jobs(project_id)
                     for job_key, job in list(mosaic_runs.items()):
                         if job_key[0] == project_id:
@@ -6183,28 +6347,17 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                     for c_num_raw, job in disk_jobs.items():
                         c_num_int = int(c_num_raw)
-                        j_status = job.get("status")
-                        j_prog = job.get("progress", 0)
-                        j_err = job.get("error")
-                        
                         if c_num_int not in clip_statuses:
                             clip_statuses[c_num_int] = {"has_audio": False, "video_state": "none", "has_mosaic_file": False}
-                        
-                        if j_status == "completed":
-                            clip_statuses[c_num_int]["mosaic_state"] = "completed"
-                            clip_statuses[c_num_int]["mosaic_progress"] = 100
-                            clip_statuses[c_num_int]["mosaic_status"] = "completed"
-                        elif j_status == "failed":
-                            clip_statuses[c_num_int]["mosaic_state"] = "failed"
-                            clip_statuses[c_num_int]["mosaic_error"] = j_err or "Mosaic render failed"
-                            clip_statuses[c_num_int]["mosaic_progress"] = 0
-                            clip_statuses[c_num_int]["mosaic_status"] = "failed"
-                        elif j_status:
-                            # Any active in-progress state (starting, muxing draft body, uploading, rendering, downloading)
-                            clip_statuses[c_num_int]["mosaic_state"] = "processing"
-                            clip_statuses[c_num_int]["mosaic_progress"] = j_prog
-                            clip_statuses[c_num_int]["mosaic_status"] = j_status
-                            clip_statuses[c_num_int]["has_mosaic_file"] = False
+
+                        # Issue 174: published/completed ground truth wins over
+                        # stale failed/processing records; genuine current runs
+                        # still show. Never clears has_mosaic_file (file evidence
+                        # stands on its own).
+                        clip_statuses[c_num_int].update(
+                            _effective_mosaic_clip_status(
+                                project_id, ep_num, c_num_int,
+                                _plan_by_num.get(c_num_int), job))
 
                     for job_key, job in list(infographic_runs.items()):
                         if job_key[0] == project_id:
