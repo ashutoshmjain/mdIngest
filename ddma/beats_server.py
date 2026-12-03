@@ -35,6 +35,7 @@ from pathlib import Path
 DDMA_DIR = Path(__file__).resolve().parent
 if str(DDMA_DIR) not in sys.path:
     sys.path.insert(0, str(DDMA_DIR))
+import hub_lease  # hub-first Phase 3 writer lease (soft: warn + read-only)
 
 PORT = 8001
 CURATOR_BASE = "http://127.0.0.1:8000"
@@ -202,12 +203,111 @@ def _h2_record_merge_outcome(ep, clip_num, **kw):
         cur.update(kw)
         cur["updated_at"] = time.time()
         H2_CLIP_MERGE_OUTCOMES[key] = cur
+    # Hub-first Phase 1: shadow terminal outcomes only (merged/failed/
+    # waiting_for_mosaic). Progress ticks stay in-memory, never hit the hub.
+    try:
+        term = str(kw.get("status") or kw.get("merge_state") or "")
+        if term in ("merged", "failed", "waiting_for_mosaic"):
+            _h2_shadow_merge_outcome(ep, int(clip_num), cur)
+    except Exception:
+        pass
 
 
 def _h2_get_merge_outcome(ep, clip_num):
     key = (str(ep), int(clip_num))
     with H2_CLIP_MERGE_LOCK:
-        return dict(H2_CLIP_MERGE_OUTCOMES.get(key) or {})
+        cur = dict(H2_CLIP_MERGE_OUTCOMES.get(key) or {})
+    if cur:
+        return cur
+    # Hub-first Phase 1: a cold process reuses the hub shadow (read-only).
+    try:
+        p = _h2_merge_shadow_path(ep)
+        if p:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            rec = (data or {}).get(str(int(clip_num))) or {}
+            if isinstance(rec, dict) and rec:
+                return dict(rec)
+    except Exception:
+        pass
+    return {}
+
+
+def _h2_merge_outcome_rank(outcome):
+    """completed-wins rank: merged (3) > failed (2) > anything else (1)."""
+    try:
+        st = str((outcome or {}).get("status")
+                 or (outcome or {}).get("merge_state") or "")
+    except Exception:
+        return 0
+    if st == "merged":
+        return 3
+    if st == "failed":
+        return 2
+    return 1
+
+
+def _h2_merge_shadow_path(ep):
+    """Hub shadow file for per-clip merge outcomes; None when no hub."""
+    try:
+        root = resolve_dd_hub_root()
+    except Exception:
+        return None
+    if not root:
+        return None
+    try:
+        return str(Path(root) / "episodes" / str(ep)
+                   / "beats_merge_outcomes.json")
+    except Exception:
+        return None
+
+
+def _h2_shadow_merge_outcome(ep, c_num, outcome):
+    """Shadow one terminal merge outcome to the hub (hub-first Phase 1).
+
+    Completed-wins: a stored 'merged' record is never overwritten by a
+    lesser state; ties keep the newer updated_at. Best-effort, never raises.
+    """
+    # Hub-first Phase 3: read-only processes skip hub shadows (local wins).
+    try:
+        if not hub_lease.writes_allowed():
+            return
+    except Exception:
+        pass
+    try:
+        p = _h2_merge_shadow_path(ep)
+        if not p:
+            return
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        key = str(int(c_num))
+        prev = data.get(key) or {}
+        ro, rp = _h2_merge_outcome_rank(outcome), _h2_merge_outcome_rank(prev)
+        if rp > ro:
+            return
+        try:
+            if rp == ro and float(prev.get("updated_at") or 0) > float(
+                    outcome.get("updated_at") or 0):
+                return
+        except Exception:
+            pass
+        data[key] = dict(outcome)
+        hub_dir = os.path.dirname(p)
+        try:
+            os.makedirs(hub_dir, exist_ok=True)
+        except Exception:
+            pass
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, p)
+    except Exception:
+        pass
 
 
 def _h2_refused(ep):
@@ -405,11 +505,42 @@ def _h2_merge_clip_after_manim(ep, clip_num, job=None):
             error=str(me)[:500],
             manim_mtime=_rd.get("manim_mtime"),
             run_mtime=_rd.get("run_mtime"),
+            inputs_fp=_rd.get("inputs_fp"),
         )
         raise
     finally:
         with H2_CLIP_MERGE_LOCK:
             H2_CLIP_MERGE_ACTIVE.discard(key)
+
+
+def _h2_should_auto_merge(last_outcome, readiness):
+    """Background auto-merge trigger (hub-first Phase 0 + Spec H2 XXVII A5).
+
+    A plain view never re-merges unchanged inputs. Aside from an explicit
+    trigger (?auto_merge=1, "Merge now", design/retrigger flows), a spawn
+    happens only when the mergeable inputs are NEW: no prior outcome, a
+    pre-run waiting outcome with a run present now (the Mosaic run landed
+    in Cutroom after Manim was designed, A5), or a failure whose inputs
+    have since changed. A failure on the SAME inputs never re-spawns from
+    a view (explicit retrigger only).
+    """
+    try:
+        rd = readiness or {}
+        if rd.get("merge_state") != "needs_merge":
+            return False
+        if not (rd.get("has_run_file") and rd.get("has_manim")):
+            return False
+        last = last_outcome or {}
+        last_state = str(last.get("status") or last.get("merge_state") or "")
+        if last_state == "merged":
+            return False
+        if last_state == "failed":
+            cur_fp = rd.get("inputs_fp") or {}
+            last_fp = last.get("inputs_fp") or {}
+            return bool(cur_fp) and cur_fp != last_fp
+        return True
+    except Exception:
+        return False
 
 
 def _h2_spawn_auto_merge_if_needed(ep, clip_num):
@@ -1298,20 +1429,36 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     _m_state = "merging"
                     _m_reason = "merging composite segment"
                 elif _m_state == "needs_merge":
-                    # Spec H2 XXVII A5: When Manim already exists and the Mosaic
-                    # run later lands, trigger the per-clip merge automatically
-                    # unless the exact same input mtimes just failed.
+                    # Hub-first Phase 0: viewing is read-only. A view never
+                    # re-merges unchanged inputs; merges happen through
+                    # explicit action ("Merge now" / design / retrigger
+                    # flows, ?auto_merge=1) or the A5 background trigger
+                    # (run landed after Manim, new inputs -- never a
+                    # same-inputs retry). The same-input guard below
+                    # compares content fingerprints, never mtimes.
                     _same_failed = (
                         isinstance(_last_outcome, dict)
                         and _last_outcome.get("status") == "failed"
-                        and _last_outcome.get("manim_mtime") == readiness.get("manim_mtime")
-                        and _last_outcome.get("run_mtime") == readiness.get("run_mtime")
+                        and (
+                            (
+                                _last_outcome.get("inputs_fp")
+                                and _last_outcome.get("inputs_fp") == readiness.get("inputs_fp")
+                            )
+                            or (
+                                not _last_outcome.get("inputs_fp")
+                                and not readiness.get("inputs_fp")
+                                and _last_outcome.get("manim_mtime") == readiness.get("manim_mtime")
+                                and _last_outcome.get("run_mtime") == readiness.get("run_mtime")
+                            )
+                        )
                     )
                     if _same_failed:
                         _m_state = "failed"
                         _m_err = str(_last_outcome.get("error") or "merge failed")
                         _m_reason = f"merge failed: {_m_err}"
-                    elif str(params.get("auto_merge", ["1"])[0]) != "0":
+                    elif (str(params.get("auto_merge", ["0"])[0]) == "1"
+                            or _h2_should_auto_merge(_last_outcome,
+                                                     readiness)):
                         _spawned = _h2_spawn_auto_merge_if_needed(ep, clip_num)
                         if _spawned:
                             active_design_group = _spawned
@@ -2113,6 +2260,11 @@ class DualStackThreadingHTTPServer(http.server.ThreadingHTTPServer):
 
 if __name__ == "__main__":
     print(f"[beats] DD_HUB_ROOT = {DD_HUB_ROOT}", flush=True)
+    try:
+        hub_lease.start_monitor(DD_HUB_ROOT if 'DD_HUB_ROOT' in dir() else None,
+                                "beats")
+    except Exception as _le:
+        print(f"[beats] lease monitor not started: {_le}", flush=True)
     try:
         _sel, _src = _hub_selection()
         if _sel:

@@ -72,6 +72,11 @@
     <div class="kv"><b>Local path:</b> <span id="workspace-local-path">—</span></div>
     <div class="kv"><b>Talking to:</b> <span id="workspace-env">—</span></div>
     <div class="kv"><b>Effective hub:</b> <span id="workspace-hub-source">—</span></div>
+    <div class="kv"><b>Agreement:</b> <span id="workspace-agreement">—</span></div>
+    <div class="kv"><b>Presence:</b> <span id="workspace-presence">—</span></div>
+    <div class="kv"><b>Hub writer:</b> <span id="workspace-lease">—</span>
+      <button id="btn-takeover" class="secondary" onclick="takeoverHub()"
+        title="Steal the hub writer lease for this machine (explicit takeover)">Take over hub writes</button></div>
     <div class="row">
       <button id="btn-choose-folder" onclick="openFolderBrowser()">Choose folder…</button>
       <button id="btn-test-workspace" class="secondary" onclick="testWorkspace()">Test</button>
@@ -187,6 +192,7 @@ async function loadWorkspace() {
     const settings = await settingsRes.json();
     renderHubSource(settings);
     await testWorkspace(true);
+    await loadAgreement();
   } catch (err) {
     setStatus('workspace-status', 'Could not load settings: ' + err.message, 'err');
   }
@@ -209,6 +215,37 @@ function renderHubSource(settings) {
     text += '  — ignored stale DD_HUB_ROOT: ' + settings.ignored_stale_dd_hub_env;
   }
   el.textContent = text;
+}
+
+async function loadAgreement() {
+  const box = document.getElementById('workspace-agreement');
+  const pres = document.getElementById('workspace-presence');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/workspace/agreement');
+    const data = await res.json();
+    box.textContent = data.agreement_text || '—';
+    if (pres) pres.textContent = data.presence_text || '—';
+    const lease = document.getElementById('workspace-lease');
+    if (lease) {
+      const det = (data.presence && data.presence.lease && data.presence.lease.detail) || '';
+      lease.textContent = det || ((data.presence && data.presence.lease && data.presence.lease.present) ? 'lease file present' : 'no lease — any machine may claim writer by working');
+    }
+  } catch (err) {
+    box.textContent = 'Could not load agreement: ' + err.message;
+  }
+}
+
+async function takeoverHub() {
+  if (!confirm('Take over hub writes for THIS machine? The other machine goes read-only until it takes over.')) return;
+  try {
+    const res = await fetch('/api/workspace/takeover', {method: 'POST'});
+    const data = await res.json();
+    if (data.success) { await loadAgreement(); }
+    else setStatus('workspace-status', '✗ Takeover failed: ' + (data.error || 'unknown'), 'err');
+  } catch (err) {
+    setStatus('workspace-status', '✗ Takeover failed: ' + err.message, 'err');
+  }
 }
 
 async function testWorkspace(quiet) {

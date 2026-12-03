@@ -1119,6 +1119,206 @@ def _reconcile_hub_env(winner, source):
     return ignored
 
 
+_HUB_LEASE_NAME = "lease.json"
+
+
+def _hub_lease_path(hub_root):
+    """Phase 3 owns the lease schema; Phase 2 fixes only the path."""
+    try:
+        if hub_root:
+            return Path(hub_root) / "vault" / _HUB_LEASE_NAME
+    except Exception:
+        pass
+    return None
+
+
+def _read_settings_hub_value(settings_path):
+    try:
+        p = Path(settings_path)
+        if p.exists():
+            cfg = _read_settings_file(p)
+            v = (cfg or {}).get("dd_hub_root")
+            if v:
+                return str(v)
+    except Exception:
+        pass
+    return None
+
+
+def workspace_agreement(hub=None):
+    """Read-only workspace agreement + presence snapshot (hub-first Phase 2).
+
+    Reports which hub the workspace agrees on, whether the settings
+    sources (ingest settings, ddma settings, env) agree, and what
+    presence signals exist on the hub. No writes, no enforcement, no
+    defaults changed: presence without a lease file is reported, never
+    inferred, and the lease schema lands in Phase 3.
+    """
+    try:
+        root = Path(hub) if hub is not None else get_dd_hub_root()
+    except Exception:
+        root = None
+    try:
+        prov = get_dd_hub_provenance()
+    except Exception:
+        prov = {"effective_hub_root": str(root) if root else "",
+                "hub_source": "", "ignored_stale_dd_hub_env": ""}
+    try:
+        ingest_val = _read_settings_hub_value(SETTINGS_FILE)
+    except Exception:
+        ingest_val = None
+    try:
+        ddma_val = _read_settings_hub_value(PROJECT_ROOT / "ddma"
+                                            / "settings.json")
+    except Exception:
+        ddma_val = None
+    try:
+        env_val = (os.environ.get("DD_HUB_ROOT") or "").strip() or None
+    except Exception:
+        env_val = None
+    present = [os.path.normcase(os.path.normpath(v))
+               for v in (ingest_val, ddma_val, env_val) if v]
+    agree = len(set(present)) <= 1
+    try:
+        readable = bool(root) and root.exists() and root.is_dir()
+    except Exception:
+        readable = False
+    try:
+        vault_present = bool(
+            readable and (root / "vault" / "settings.json").exists())
+    except Exception:
+        vault_present = False
+    lease_mod = _hub_lease_mod()
+    lease_p = _hub_lease_path(root if readable else None)
+    try:
+        lease_present = bool(lease_p) and lease_p.exists()
+    except Exception:
+        lease_present = False
+    activity = []
+    try:
+        ep_dir = root / "episodes" if readable else None
+        if ep_dir and ep_dir.is_dir():
+            for ep in sorted(ep_dir.iterdir(), key=lambda p: p.name):
+                try:
+                    if not ep.is_dir():
+                        continue
+                    kinds = []
+                    latest = 0.0
+                    for name, kind in (("beats_merge_outcomes.json", "beats"),
+                                       ("mosaic_jobs.json", "mosaic")):
+                        f = ep / name
+                        if f.exists():
+                            try:
+                                with open(f, "r", encoding="utf-8") as fh:
+                                    data = json.load(fh) or {}
+                                n_done = sum(
+                                    1 for v in (data.values()
+                                                if isinstance(data, dict)
+                                                else [])
+                                    if str((v or {}).get("status") or "")
+                                    in ("merged", "completed"))
+                            except Exception:
+                                n_done = 0
+                            try:
+                                mt = f.stat().st_mtime
+                            except Exception:
+                                mt = 0.0
+                            latest = max(latest, mt)
+                            kinds.append(f"{kind}:{n_done}-done")
+                    if kinds:
+                        activity.append({"ep": ep.name, "kinds": kinds,
+                                         "mtime": latest})
+                except Exception:
+                    continue
+    except Exception:
+        activity = []
+    hub_label = str(root) if root else "-"
+    src_label = prov.get("hub_source") or "saved settings"
+    if agree:
+        agreement_text = (f"hub {hub_label} ({src_label}) - "
+                          f"sources agree ({len(present)} set)")
+    else:
+        bits = []
+        if ingest_val:
+            bits.append(f"ingest={ingest_val}")
+        if ddma_val:
+            bits.append(f"ddma={ddma_val}")
+        if env_val:
+            bits.append(f"env={env_val}")
+        agreement_text = ("SOURCES DIFFER: " + " ".join(bits)
+                          + f" - effective {hub_label} ({src_label})")
+    if lease_present:
+        presence_text = f"lease present ({lease_p.name})"
+        _detail = _hub_lease_detail(root if readable else None)
+        if _detail:
+            presence_text += f" - writer {_detail}"
+    else:
+        presence_text = "no lease yet (Phase 3 pending)"
+    if activity:
+        latest = max(activity, key=lambda a: a["mtime"])
+        presence_text += (" - last hub activity: ep %s %s" %
+                          (latest["ep"], " ".join(latest["kinds"])))
+    else:
+        presence_text += " - no hub job shadows yet"
+    try:
+        if lease_mod is not None and not lease_mod.writes_allowed():
+            presence_text += " - THIS MACHINE READ-ONLY"
+    except Exception:
+        pass
+    return {
+        "hub": str(root) if root else None,
+        "readable": readable,
+        "source": prov,
+        "vault_settings_present": vault_present,
+        "sources": {"ingest_settings": ingest_val,
+                    "ddma_settings": ddma_val,
+                    "env": env_val,
+                    "agree": agree},
+        "presence": {"lease": {"present": lease_present,
+                               "path": str(lease_p) if lease_p else None,
+                               "detail": _hub_lease_detail(
+                                   root if readable else None) if lease_present else ""},
+                     "hub_activity": activity},
+        "agreement_text": agreement_text,
+        "presence_text": presence_text,
+    }
+
+
+def _hub_lease_mod():
+    """hub_lease module or None (ingest stays standalone when absent)."""
+    try:
+        import hub_lease as mod
+        return mod
+    except Exception:
+        pass
+    try:
+        ddma_dir = str(PROJECT_ROOT / "ddma")
+        if ddma_dir not in sys.path:
+            sys.path.insert(0, ddma_dir)
+        import hub_lease as mod
+        return mod
+    except Exception:
+        return None
+
+
+def _hub_lease_detail(hub_root):
+    """One-line writer-lease detail for the agreement panel (read-only)."""
+    try:
+        mod = _hub_lease_mod()
+        if mod is None:
+            return ""
+        lease = mod.read_lease(hub_root if hub_root else None)
+        if not lease:
+            return ""
+        host = str(lease.get("host") or "?")
+        app = str(lease.get("app") or "?")
+        age = mod.heartbeat_age_s(lease)
+        live = "live" if mod.holder_live(lease) else "STALE"
+        return f"{host}/{app} {live} ({age:.0f}s ago)"
+    except Exception:
+        return ""
+
+
 def get_dd_hub_provenance() -> dict:
     """Effective hub + how it won, for the Workspace UI status.
 
@@ -1414,11 +1614,9 @@ def get_episode_transcription_json_path(clean_id: str) -> Path | None:
     for c in candidates:
         try:
             if c.exists() and c.stat().st_size > 0:
-                # Ensure local src copy exists if found in dd_hub
-                local_src = SRC_DIR / "ddma" / "docs" / "episodes" / str(clean_id) / "transcription.json"
-                if c != local_src and not local_src.exists():
-                    local_src.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(str(c), str(local_src))
+                # Hub-first Phase 0: no copy-on-read. Callers use the
+                # returned path directly (hub copy included); the repo copy
+                # is staged explicitly at build time, never on view.
                 return c
         except Exception:
             pass
@@ -4873,6 +5071,10 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json(list_dd_hub_inputs())
             return
 
+        if path == "/api/workspace/agreement":
+            self.send_json(workspace_agreement())
+            return
+
         if path == "/api/workspace/browse":
             params = parse_qs(url.query)
             raw_dir = params.get("path", [""])[0].strip()
@@ -5067,6 +5269,29 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             data = json.loads(body)
         except Exception:
             data = {}
+
+        if path == "/api/workspace/takeover":
+            # Hub-first Phase 3: explicit takeover of the writer lease.
+            # Never automatic: only this endpoint (Workspace UI button)
+            # steals a live foreign lease for this host.
+            try:
+                mod = _hub_lease_mod()
+                if mod is None:
+                    self.send_json({"success": False,
+                                    "error": "hub_lease unavailable"})
+                    return
+                hub = get_dd_hub_root()
+                me = mod.local_holder("workspace")
+                prev = mod.read_lease(hub)
+                if mod.acquire(hub, me, force=True):
+                    self.send_json({"success": True, "holder": me,
+                                    "previous": prev or None})
+                else:
+                    self.send_json({"success": False,
+                                    "error": "takeover refused by lease file"})
+            except Exception as e:
+                self.send_json({"success": False, "error": str(e)[:300]})
+            return
 
         if path == "/api/payload/extract":
             code = data.get("code", "")
@@ -6220,6 +6445,12 @@ class DualStackThreadingHTTPServer(http.server.ThreadingHTTPServer):
         super().server_bind()
 
 def run_server():
+    try:
+        _lm = _hub_lease_mod()
+        if _lm is not None:
+            _lm.start_monitor(get_dd_hub_root(), "workspace")
+    except Exception as _le:
+        print(f"lease monitor not started: {_le}", flush=True)
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     VID_DIR.mkdir(parents=True, exist_ok=True)
     settings = load_settings()

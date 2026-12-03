@@ -88,7 +88,11 @@ def configure_gemini(api_key=None):
     if api_key:
         genai.configure(api_key=api_key)
         return True
-plan_file_lock = threading.Lock()
+# RLock (not Lock): hub-shadow job reconciliation resolves the hub
+# through safe_load_json, which takes this same lock -- a plain Lock
+# would self-deadlock when load/save run under it (e.g.
+# update_mosaic_job_state). Cross-thread exclusion is unchanged.
+plan_file_lock = threading.RLock()
 
 def safe_load_json(file_path, retries=10, delay=0.05):
     if not os.path.exists(file_path):
@@ -631,16 +635,110 @@ def get_mosaic_jobs_file(project_id):
     os.makedirs(proj_dir, exist_ok=True)
     return os.path.join(proj_dir, "mosaic_jobs.json")
 
+def _curator_hub_writes_allowed():
+    """Hub-first Phase 3: lazy hub_lease import (curator runs standalone)."""
+    try:
+        import hub_lease
+        return hub_lease.writes_allowed()
+    except Exception:
+        pass
+    try:
+        import sys as _sys
+        if str(DDMA_DIR) not in _sys.path:
+            _sys.path.insert(0, str(DDMA_DIR))
+        import hub_lease as _hl
+        return _hl.writes_allowed()
+    except Exception:
+        return True
+
+
+def _hub_mosaic_jobs_path(project_id):
+    """Hub shadow of a project's mosaic_jobs.json (hub-first Phase 1)."""
+    try:
+        ep = str(project_id)
+        if ep.startswith("episode_"):
+            ep = ep[len("episode_"):]
+        root = resolve_dd_hub_root()
+        if not root:
+            return None
+        return os.path.join(str(root), "episodes", ep, "mosaic_jobs.json")
+    except Exception:
+        return None
+
+
+def _mosaic_job_rank(job):
+    """completed-wins rank: completed (3) > failed (2) > anything else (1)."""
+    try:
+        st = str((job or {}).get("status") or "")
+    except Exception:
+        return 0
+    if st == "completed":
+        return 3
+    if st == "failed":
+        return 2
+    return 1
+
+
+def _merge_jobs_completed_wins(base, incoming):
+    """Merge two {clip: job} maps; completed wins, ties keep newer."""
+    merged = dict(base or {})
+    for k, job in (incoming or {}).items():
+        try:
+            prev = merged.get(k) or {}
+            jr, pr = _mosaic_job_rank(job), _mosaic_job_rank(prev)
+            if pr > jr:
+                continue
+            if pr == jr:
+                try:
+                    pt = float(prev.get("updated_at") or prev.get("finished_at") or 0)
+                    jt = float((job or {}).get("updated_at") or (job or {}).get("finished_at") or 0)
+                except Exception:
+                    pt, jt = 0, 0
+                if pt > jt:
+                    continue
+            merged[k] = job
+        except Exception:
+            continue
+    return merged
+
+
+def _read_hub_mosaic_jobs(project_id):
+    """Read the hub shadow map {int(clip): job}; {} when absent/unreadable."""
+    hub = {}
+    try:
+        hp = _hub_mosaic_jobs_path(project_id)
+        if hp and os.path.exists(hp):
+            with open(hp, "r", encoding="utf-8") as f:
+                hdata = json.load(f) or {}
+            for k, v in hdata.items():
+                try:
+                    hub[int(k)] = v
+                except Exception:
+                    continue
+    except Exception as e:
+        print(f"Warning reading hub mosaic_jobs for {project_id}: {e}")
+    return hub
+
+
 def load_mosaic_jobs(project_id):
     jobs_file = get_mosaic_jobs_file(project_id)
+    local = {}
     if os.path.exists(jobs_file):
         try:
             with open(jobs_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return {int(k): v for k, v in data.items()}
+                local = {int(k): v for k, v in data.items()}
         except Exception as e:
             print(f"Warning loading mosaic_jobs for {project_id}: {e}")
-    return {}
+    # Hub-first Phase 1: reconcile the hub shadow completed-wins (read-only).
+    # A hub 'completed' beats a stale local 'failed' (and vice versa).
+    try:
+        hub = _read_hub_mosaic_jobs(project_id)
+        if hub:
+            local = _merge_jobs_completed_wins(local, hub)
+    except Exception as e:
+        print(f"Warning reconciling hub mosaic_jobs for {project_id}: {e}")
+    return local
 
 def save_mosaic_jobs(project_id, jobs_dict):
     try:
@@ -650,6 +748,26 @@ def save_mosaic_jobs(project_id, jobs_dict):
             json.dump(serializable, f, indent=2)
     except Exception as e:
         print(f"Warning saving mosaic_jobs for {project_id}: {e}")
+        return
+    # Hub-first Phase 1: shadow to hub episodes/<ep>/ completed-wins
+    # (atomic tmp+rename; best-effort, never fails the local save).
+    try:
+        hp = _hub_mosaic_jobs_path(project_id)
+        if not hp or not _curator_hub_writes_allowed():
+            return
+        try:
+            clean = {int(k): v for k, v in (jobs_dict or {}).items()}
+        except Exception:
+            clean = {}
+        merged = _merge_jobs_completed_wins(_read_hub_mosaic_jobs(project_id), clean)
+        os.makedirs(os.path.dirname(hp), exist_ok=True)
+        serializable = {str(k): v for k, v in merged.items()}
+        tmp = hp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(serializable, f, indent=2)
+        os.replace(tmp, hp)
+    except Exception as e:
+        print(f"Warning shadowing mosaic_jobs for {project_id}: {e}")
 
 def update_mosaic_job_state(project_id, clip_num, status, progress, error=None, run_id=None):
     # Serialize the read-modify-write: concurrent heal/pipeline threads must not
@@ -6517,6 +6635,21 @@ def start_server():
         print(f"Server error: {e}")
 
 def main():
+    try:
+        import hub_lease as _hub_lease_main
+    except Exception:
+        try:
+            import sys as _sys_main
+            if str(DDMA_DIR) not in _sys_main.path:
+                _sys_main.path.insert(0, str(DDMA_DIR))
+            import hub_lease as _hub_lease_main
+        except Exception:
+            _hub_lease_main = None
+    try:
+        if _hub_lease_main is not None:
+            _hub_lease_main.start_monitor(resolve_dd_hub_root(), "cutroom")
+    except Exception as _le:
+        print(f"lease monitor not started: {_le}", flush=True)
     print("==================================================")
     print("      Cutroom Clip Curator Launcher v2.0 (Multi-Proj)")
     print("==================================================")

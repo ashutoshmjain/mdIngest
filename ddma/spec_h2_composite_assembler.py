@@ -45,6 +45,7 @@ What this module does NOT do (guardrails):
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -646,6 +647,145 @@ def resolve_manim_infographic_for_merge(ddma_dir, ep, clip_num, dd_hub_root=None
     return None
 
 
+def _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p):
+    """Content fingerprint of merge inputs (hub-first Phase 0: no mtimes).
+
+    File NAMES + SIZES + design content + plan-duration math -- never absolute
+    paths or mtimes, so rclone copies and cross-machine paths compare equal
+    when the content is equal. All cheap stats except the storyboard bytes
+    hash (KBs) and the plan-scenes fallback hash.
+    """
+    import hashlib as _hl
+    c_num = int((clip or {}).get("num", 0))
+    fp = {"ep": str(ep), "clip": c_num}
+    try:
+        fp["run_name"] = os.path.basename(str(run_p)) if run_p else ""
+        fp["run_size"] = os.path.getsize(str(run_p)) if run_p and os.path.exists(str(run_p)) else 0
+    except Exception:
+        fp["run_name"], fp["run_size"] = "", 0
+    try:
+        fp["manim_name"] = os.path.basename(str(manim_p)) if manim_p else ""
+        fp["manim_size"] = os.path.getsize(str(manim_p)) if manim_p and os.path.exists(str(manim_p)) else 0
+    except Exception:
+        fp["manim_name"], fp["manim_size"] = "", 0
+    design_sha = ""
+    try:
+        sb_path = Path(ddma_dir) / "projects" / f"episode_{ep}" / "storyboards" / f"clip_{c_num}_storyboard.json"
+        if sb_path.exists():
+            design_sha = _hl.sha256(sb_path.read_bytes()).hexdigest()
+        else:
+            scenes = (clip or {}).get("infographic_scenes") or []
+            design_sha = "scenes:" + _hl.sha256(json.dumps(scenes, sort_keys=True).encode("utf-8")).hexdigest()
+    except Exception:
+        design_sha = ""
+    fp["design_sha"] = design_sha
+    try:
+        fp["expected_duration"] = round(float(clip_ground_zero_duration(clip or {})), 2)
+    except Exception:
+        fp["expected_duration"] = 0.0
+    return fp
+
+
+def _segment_sidecar_path(ddma_dir, ep, c_num):
+    return Path(ddma_dir) / "clips" / f"{ep}-{int(c_num)}-segment.json"
+
+
+def _hub_writes_allowed():
+    """Hub-first Phase 3: False when a live foreign lease read-onlys us."""
+    try:
+        import hub_lease
+        return hub_lease.writes_allowed()
+    except Exception:
+        return True
+
+
+def _hub_segment_sidecar_path(dd_hub_root, ep, c_num):
+    """Hub shadow of a clip's segment sidecar (hub-first Phase 1)."""
+    try:
+        if dd_hub_root:
+            return (Path(dd_hub_root) / "episodes" / str(ep)
+                    / f"{ep}-{int(c_num)}-segment.json")
+    except Exception:
+        pass
+    return None
+
+
+def _read_segment_sidecar(ddma_dir, ep, c_num, dd_hub_root=None):
+    """Local sidecar, else the hub shadow. Read-only (view-safe)."""
+    for cand in (_segment_sidecar_path(ddma_dir, ep, c_num),
+                 _hub_segment_sidecar_path(dd_hub_root, ep, c_num)):
+        if cand is None:
+            continue
+        try:
+            with open(str(cand), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and data:
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _write_segment_sidecar(ddma_dir, ep, c_num, segment_path, duration, inputs_fp,
+                           dd_hub_root=None):
+    """Stamp the content fingerprint beside a verified segment.
+
+    Hub-first Phase 1: also shadows the segment bytes + sidecar to
+    hub episodes/<ep>/ (upload on merge). Best-effort: hub failures
+    never fail the local merge.
+    """
+    import hashlib as _hl
+    seg_size, seg_sha = 0, ""
+    try:
+        seg_size = os.path.getsize(str(segment_path))
+        h = _hl.sha256()
+        with open(str(segment_path), "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        seg_sha = h.hexdigest()
+    except Exception:
+        pass
+    sidecar = {"version": 1, "segment_size": seg_size, "segment_sha256": seg_sha,
+               "segment_duration": duration, "inputs": inputs_fp}
+    try:
+        with open(_segment_sidecar_path(ddma_dir, ep, c_num), "w", encoding="utf-8") as f:
+            json.dump(sidecar, f, indent=2)
+    except Exception:
+        return False
+    try:
+        if dd_hub_root and _hub_writes_allowed():
+            hub_dir = Path(dd_hub_root) / "episodes" / str(ep)
+            hub_dir.mkdir(parents=True, exist_ok=True)
+            tmp_sc = hub_dir / f".{ep}-{int(c_num)}-segment.json.tmp"
+            tmp_sc.write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
+            tmp_sc.replace(hub_dir / f"{ep}-{int(c_num)}-segment.json")
+            hub_seg = hub_dir / f"{ep}-{int(c_num)}-segment.mp4"
+            if str(segment_path) != str(hub_seg):
+                tmp_seg = hub_dir / f".{ep}-{int(c_num)}-segment.mp4.tmp"
+                shutil.copy2(str(segment_path), str(tmp_seg))
+                tmp_seg.replace(hub_seg)
+    except Exception:
+        pass
+    return True
+
+
+def _segment_fresh_by_content(local_seg_path, sidecar, inputs_fp):
+    """True only when the sidecar exists, matches current inputs, and the
+    segment file size matches the stamped size. No mtimes involved."""
+    try:
+        if not sidecar or not isinstance(sidecar, dict):
+            return False
+        if sidecar.get("inputs") != inputs_fp:
+            return False
+        if not local_seg_path:
+            return False
+        if os.path.getsize(str(local_seg_path)) != int(sidecar.get("segment_size", -1)):
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
     """Inspect whether a clip has both sides ready, is waiting for a Mosaic run,
     has no Manim yet, or is already merged.
@@ -716,13 +856,24 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         except Exception:
             pass
 
-    segment_fresh = False
-    if has_segment and has_manim and has_run_file and not stale_err and layout_current:
-        segment_fresh = (
-            seg_mtime is not None
-            and (manim_mtime is None or seg_mtime >= manim_mtime - 0.5)
-            and (run_mtime is None or seg_mtime >= run_mtime - 0.5)
-        )
+    local_seg = canonical_clip_segment_path(ddma_dir, ep, c_num)
+    try:
+        local_seg_exists = local_seg.exists() and local_seg.stat().st_size > 0
+    except Exception:
+        local_seg_exists = False
+    try:
+        inputs_fp = _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
+    except Exception:
+        inputs_fp = {}
+    sidecar = (_read_segment_sidecar(ddma_dir, ep, c_num, dd_hub_root)
+               if (local_seg_exists or has_segment) else {})
+    # Hub-first Phase 0: content rule only. mtimes are never consulted: copies
+    # and cross-machine paths must compare equal when the content is equal.
+    # (The vf layout sidecar check for the Issue 163 captionless layout stays.)
+    segment_fresh = bool(
+        has_segment and has_manim and has_run_file and not stale_err and layout_current
+        and _segment_fresh_by_content(seg_p, sidecar, inputs_fp)
+    )
 
     if stale_err:
         merge_state = "stale_run"
@@ -741,7 +892,18 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         reason = "segment ready"
     else:
         merge_state = "needs_merge"
-        reason = "Manim and Mosaic run ready — needs merge"
+        if local_seg_exists and not sidecar:
+            reason = ("local segment present but no content fingerprint "
+                      "-- merge once to adopt (no re-render when duration matches)")
+        elif local_seg_exists:
+            reason = "local segment content changed (inputs differ) -- re-merge"
+        elif has_segment and not sidecar:
+            reason = ("hub segment present but no content fingerprint "
+                      "-- merge once to adopt (no re-render when duration matches)")
+        elif has_segment:
+            reason = "hub segment content changed (inputs differ) -- re-merge"
+        else:
+            reason = "no composite segment (local or hub)"
 
     return {
         "clip_num": c_num,
@@ -761,6 +923,7 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         "ready": bool(merge_state == "merged"),
         "merge_state": merge_state,
         "reason": reason,
+        "inputs_fp": inputs_fp,
     }
 
 
@@ -827,6 +990,27 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
     inputs = resolve_segment_inputs(
         ep, c_num, run_id, str(manim_p), str(eff_hub_root), str(chrome), str(strip))
 
+    # Hub-first Phase 0: adopt, don't re-render. A local segment of the
+    # expected duration with no fingerprint yet gets stamped and treated as
+    # merged. Explicit merge path only -- viewing never adopts (read-only).
+    _adopt_seg = canonical_clip_segment_path(ddma_dir, ep, c_num)
+    if _adopt_seg.exists() and not _read_segment_sidecar(ddma_dir, ep, c_num, dd_hub_root):
+        try:
+            _adopt_fp = _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, inputs["run"])
+        except Exception:
+            _adopt_fp = {}
+        try:
+            _adopt_dur = probe_run_duration(str(_adopt_seg), probe=probe)
+            _adopt_exp = clip_composite_duration(clip, ep, str(eff_hub_root), run_path=inputs["run"], probe=probe)
+            if (_adopt_dur and _adopt_exp and abs(_adopt_dur - _adopt_exp) <= 1.0):
+                _write_segment_sidecar(ddma_dir, ep, c_num, str(_adopt_seg), _adopt_dur, _adopt_fp,
+                                      str(eff_hub_root))
+                return {"status": "merged", "clip_num": c_num, "segment_path": str(_adopt_seg),
+                        "duration": round(float(_adopt_dur), 3), "run_duration": round(float(_adopt_exp), 3),
+                        "run_id": run_id, "manim_path": str(manim_p), "adopted": True}
+        except Exception:
+            pass
+
     # Duration comes from the Mosaic run file via ffprobe (Spec H2 §2 / A3)
     dur = probe_run_duration(inputs["run"], probe=probe)
     if dur is None or dur <= 0:
@@ -834,6 +1018,14 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
                                       run_path=inputs["run"], probe=probe)
     if dur is None or dur <= 0:
         raise RuntimeError(f"clip {c_num}: could not probe positive duration from run {inputs['run']}")
+
+    # Hub-first Phase 1 (corrected): NO reuse shortcut inside merge. An
+    # explicit merge always rebuilds -- retrigger flows re-render the
+    # Manim first and same-byte-size outputs must still produce a new
+    # segment. Hub-segment reuse by content rule lives in the read path
+    # (inspect_clip_merge_readiness + resolve_existing_clip_segment_path):
+    # callers that see "merged" never invoke merge, so a cold clone
+    # serves the hub copy without rebuilding and without copying it down.
 
     # Spec H2 XXIX (Issue 163): No karaoke ASS captions in the longform.
     # Do not write or apply caps_{c_num}.ass; remove any stale file if present.
@@ -896,6 +1088,12 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
     # Atomic replace into canonical per-clip segment path
     tmp_seg.replace(dest_seg)
     seg_dur = probe_run_duration(dest_seg, probe=probe) or dur
+    try:
+        _stamp_fp = _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, inputs["run"])
+    except Exception:
+        _stamp_fp = {}
+    _write_segment_sidecar(ddma_dir, ep, c_num, str(dest_seg), seg_dur, _stamp_fp,
+                           str(eff_hub_root))
 
     if on_progress:
         on_progress(100, "merged")

@@ -3102,6 +3102,8 @@ def compile_clip(
             typer.echo(f"Successfully compiled clip: {out_path}")
             
             # Sync compiled reel to Google Drive dd_hub/{mosaics,manims}/<episode>-<num>.mp4 for mobile review & manual uploads
+            # Hub-first Phase 1: this slot is a derived EXPORT copy only -- never read as
+            # source. Episode truth lives in dd_hub/episodes/<ep>/ (masters, runs, segments).
             try:
                 hub_root = resolve_dd_hub_root()
                 if os.path.exists(hub_root) and episode:

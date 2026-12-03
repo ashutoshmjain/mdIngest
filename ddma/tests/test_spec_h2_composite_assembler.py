@@ -1573,6 +1573,21 @@ class TestSpecH2XxviiPerClipMergeAndAssembleMaster(unittest.TestCase):
                     if _mp.exists():
                         _mp.unlink()
                 H2.canonical_clip_segment_path(fake_ddma, "250", 2).unlink()
+                # Hub-first: the merge also uploaded clip 2's
+                # segment+sidecar to the hub, so "unmerged" means gone
+                # from BOTH homes (local cache + hub episodes/).
+                for _hp in (
+                    fake_hub / "episodes" / "250" / "250-2-segment.mp4",
+                    fake_hub / "episodes" / "250" / "250-2-segment.json",
+                    runs_dir / "250-2-segment.mp4",
+                    runs_dir / "250-2-segment.json",
+                ):
+                    try:
+                        if _hp.exists():
+                            _hp.unlink()
+                    except OSError:
+                        pass
+
                 sent_refuse = {}
                 hr = BS.BeatsHandler.__new__(BS.BeatsHandler)
                 hr.path = "/api/beats/assemble_master"

@@ -1068,7 +1068,8 @@ a { color: var(--accent-indigo); }
                 } else if (mState === 'merging') {
                     statusLine = 'Manim ready — merging' + (stageNote ? ' (' + stageNote + ')' : '') + '…';
                 } else if (mState === 'needs_merge') {
-                    statusLine = 'Manim ready — Mosaic run available (merge pending)' + (stageNote ? ' (' + stageNote + ')' : '');
+                    const needReason = (mergeStatus && mergeStatus.reason) ? String(mergeStatus.reason) : '';
+                    statusLine = 'Manim ready — Mosaic run available (merge pending)' + (stageNote ? ' (' + stageNote + ')' : '') + (needReason ? ' — ' + escapeHtml(needReason) : '');
                     mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">⚡ Merge now</button>';
                 } else if (mState === 'failed') {
                     const errTxt = (mergeStatus && (mergeStatus.error || mergeStatus.reason)) ? String(mergeStatus.error || mergeStatus.reason) : 'merge failed';
