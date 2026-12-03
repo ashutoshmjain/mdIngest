@@ -365,6 +365,10 @@
             font-size: 0.7rem;
             font-weight: 700;
             color: var(--accent-amber-dark);
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .ep-card-title-row {
@@ -2373,8 +2377,8 @@ if __name__ == '__main__':
                     html += `
                     <div class="ep-card ${activeClass}" id="card-${escapeId(item.filename)}" onclick="if(!event.target.closest('.inline-title-editor-wrap') && !event.target.closest('.btn-edit-title-icon')) loadEpisode('${item.filename}')">
                         <div class="ep-card-meta">
-                            <span class="ep-card-num" style="color: #92400e;">_${item.slug}</span>
-                            <div style="display: flex; align-items: center; gap: 0.25rem;">
+                            <span class="ep-card-num" style="color: #92400e;" title="_${item.slug}">_${item.slug}</span>
+                            <div style="display: flex; align-items: center; gap: 0.25rem; flex-shrink: 0;">
                                 <button class="btn-edit-title-icon" onclick="event.stopPropagation(); startInlineEdit('${item.filename}', false)" title="Edit Summary Title">✏️</button>
                                 <button class="btn-edit-title-icon" onclick="event.stopPropagation(); deleteMempoolDraft('${item.filename}')" title="Delete Draft">🗑️</button>
                             </div>
@@ -2412,8 +2416,8 @@ if __name__ == '__main__':
                     html += `
                     <div class="ep-card ${activeClass}" id="card-${escapeId(item.filename)}" onclick="if(!event.target.closest('.inline-title-editor-wrap') && !event.target.closest('.btn-edit-title-icon')) loadEpisode('${item.filename}')">
                         <div class="ep-card-meta">
-                            <span class="ep-card-num"># ${item.number || item.slug}</span>
-                            <div style="display: flex; align-items: center; gap: 0.3rem;">
+                            <span class="ep-card-num" title="# ${item.number || item.slug}"># ${item.number || item.slug}</span>
+                            <div style="display: flex; align-items: center; gap: 0.3rem; flex-shrink: 0;">
                                 <span style="font-size: 0.62rem; color: var(--accent-indigo); font-family: var(--font-mono);">Mined</span>
                                 <button class="btn-edit-title-icon" onclick="event.stopPropagation(); startInlineEdit('${item.filename}', true)" title="Edit Summary Title">✏️</button>
                                 <button class="btn-edit-title-icon" onclick="event.stopPropagation(); demoteTemplateToMempool('${item.filename}', '${escapeHtml(item.title)}')" title="Demote episode back to Mempool">↩</button>
