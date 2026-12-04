@@ -15,7 +15,10 @@
   }
 
   function cutroomBaseUrl() {
-    return 'http://' + window.location.hostname + ':8000';
+    var raw = (window.location.hostname || '').trim();
+    var h = raw.toLowerCase();
+    var host = (!h || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h === 'localhost') ? 'localhost' : raw;
+    return 'http://' + host + ':8000';
   }
 
   function ensureModalDom() {

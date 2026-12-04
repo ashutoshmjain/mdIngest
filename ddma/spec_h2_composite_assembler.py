@@ -382,7 +382,35 @@ CHROME_LABEL_COLOR = "0x888888"
 CHROME_LABEL_Y = 1013
 
 
-def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0):
+def probe_video_dimensions(video_path):
+    """Probe (width, height) of a video file via ffprobe, or None on error."""
+    try:
+        if not video_path or not os.path.exists(str(video_path)):
+            return None
+        if shutil.which("ffprobe") is None:
+            return None
+        p = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height",
+             "-of", "csv=s=x:p=0", str(video_path)],
+            capture_output=True, text=True, timeout=15)
+        if p.returncode == 0 and "x" in p.stdout.strip():
+            w_s, h_s = p.stdout.strip().splitlines()[0].split("x", 1)
+            return int(w_s), int(h_s)
+    except Exception:
+        pass
+    return None
+
+
+def is_vertical_manim_video(video_path):
+    """True when video_path is a portrait 9:16 compiled Manim reel (e.g. 1080x1920)
+    rather than a square 740x740 infographic."""
+    dims = probe_video_dimensions(video_path)
+    return bool(dims and dims[1] > dims[0])
+
+
+def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
+                   art_is_vertical=False):
     """Filter graph for clip n (Spec H2 XXIX / Issue 163: no karaoke ASS
     captions in the longform; the two 740x740 boxes sit at y=130, 10px
     below the 1920x120 host strip).
@@ -392,6 +420,12 @@ def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0):
     here since it varies (clip 0, the intro, shows no center text).
     total_clips comes from the episode plan via the caller
     -- never hardcoded.
+
+    When art_is_vertical=True (Issue 179: Manim input is a 1080x1920
+    compiled 9:16 short from dd_hub/manims/ rather than the 740x740
+    -infographic.mp4), crops the exact 740x740 square pane at (170, 590)
+    where ddma.py pads it, stripping the vertical short's own host strip
+    and captions so the left pane is never displaced.
     """
     total = int(total_clips)
     if total <= 0:
@@ -403,10 +437,11 @@ def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0):
     n = int(clip_num)
     center = "" if n == 0 else f"{n}/{total}"
     mask_h = int(mask_legacy_stage_text_px or 0)
+    art_src = f"[1:v]crop={PANEL_SIZE}:{PANEL_SIZE}:170:590,setsar=1" if art_is_vertical else "[1:v]setsar=1"
     art_chain = (
-        f"[1:v]setsar=1,drawbox=x=0:y=0:w={PANEL_SIZE}:h={mask_h}:color=black:t=fill[art];"
+        f"{art_src},drawbox=x=0:y=0:w={PANEL_SIZE}:h={mask_h}:color=black:t=fill[art];"
         if mask_h > 0 else
-        "[1:v]setsar=1[art];"
+        f"{art_src}[art];"
     )
     return (art_chain +
             f"[2:v]scale={PANEL_SIZE}:{PANEL_SIZE},setsar=1[mos];"
@@ -452,7 +487,7 @@ def resolve_segment_inputs(ep, clip_num, run_id, manim_artifact_path,
 
 def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
                       filter_sidecar_path=None, total_clips=None,
-                      mask_legacy_stage_text_px=0):
+                      mask_legacy_stage_text_px=0, art_is_vertical=False):
     """Describe the per-clip ffmpeg build (no execution — manual trigger only).
 
     Writes the vf_{n}.txt sidecar holding the filter graph (trial naming) and
@@ -467,7 +502,8 @@ def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
                else Path(out_path).parent / f"vf_{clip_num}.txt")
     sidecar.write_text(
         segment_filter(clip_num, total_clips,
-                       mask_legacy_stage_text_px=mask_legacy_stage_text_px),
+                       mask_legacy_stage_text_px=mask_legacy_stage_text_px,
+                       art_is_vertical=art_is_vertical),
         encoding="utf-8")
     codec, preset, crf = SEGMENT_CODEC
     return ["ffmpeg", "-y",
@@ -769,6 +805,49 @@ def _write_segment_sidecar(ddma_dir, ep, c_num, segment_path, duration, inputs_f
     return True
 
 
+def _read_sidecar_file(cand):
+    """Read one JSON sidecar file if present, else {}."""
+    if cand is None:
+        return {}
+    try:
+        with open(str(cand), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data:
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _hub_segment_fresh_for_cold_clone(hub_seg_path, hub_sidecar, inputs_fp, manim_p):
+    """True when the hub segment + hub sidecar was authored from a canonical
+    740x740 `-infographic.mp4` on another machine while this cold clone only
+    has the fallback `manims/{ep}-{c}.mp4` (or `-manim.mp4`), and the segment
+    size + Mosaic run + expected duration all match (Issue 179)."""
+    try:
+        if not hub_seg_path or not hub_sidecar or not isinstance(hub_sidecar, dict):
+            return False
+        if not os.path.exists(str(hub_seg_path)):
+            return False
+        if os.path.getsize(str(hub_seg_path)) != int(hub_sidecar.get("segment_size", -1)):
+            return False
+        sc_in = hub_sidecar.get("inputs") or {}
+        if not isinstance(sc_in, dict) or not inputs_fp:
+            return False
+        sc_manim = str(sc_in.get("manim_name") or "")
+        cur_manim = os.path.basename(str(manim_p)) if manim_p else ""
+        if not sc_manim.endswith("-infographic.mp4"):
+            return False
+        if cur_manim.endswith("-infographic.mp4"):
+            return False
+        for k in ("ep", "clip", "run_name", "run_size", "expected_duration"):
+            if sc_in.get(k) != inputs_fp.get(k):
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def _segment_fresh_by_content(local_seg_path, sidecar, inputs_fp):
     """True only when the sidecar exists, matches current inputs, and the
     segment file size matches the stamped size. No mtimes involved."""
@@ -839,16 +918,66 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         except StaleRun as sr:
             stale_err = str(sr)
 
-    seg_p = resolve_existing_clip_segment_path(ddma_dir, ep, c_num, dd_hub_root)
+    local_seg = canonical_clip_segment_path(ddma_dir, ep, c_num)
+    try:
+        local_seg_exists = local_seg.exists() and local_seg.stat().st_size > 0
+    except Exception:
+        local_seg_exists = False
+    hub_seg = (Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c_num}-segment.mp4"
+               if dd_hub_root is not None else None)
+    try:
+        hub_seg_exists = bool(hub_seg and hub_seg.exists() and hub_seg.stat().st_size > 0)
+    except Exception:
+        hub_seg_exists = False
+
+    try:
+        inputs_fp = _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
+    except Exception:
+        inputs_fp = {}
+
+    local_sidecar = (_read_sidecar_file(_segment_sidecar_path(ddma_dir, ep, c_num))
+                     if local_seg_exists else {})
+    hub_sidecar = (_read_sidecar_file(_hub_segment_sidecar_path(dd_hub_root, ep, c_num))
+                   if hub_seg_exists else {})
+
+    # Hub-first Phase 0 + Issue 179: evaluate hub and local segments against
+    # their own sidecars. On a cold clone (no local -infographic.mp4), a valid
+    # hub segment authored from -infographic.mp4 wins over a stale or
+    # vertical-fallback local cache segment.
+    hub_fresh_exact = bool(
+        hub_seg_exists and _segment_fresh_by_content(hub_seg, hub_sidecar, inputs_fp))
+    hub_fresh_cold = bool(
+        hub_seg_exists and _hub_segment_fresh_for_cold_clone(
+            hub_seg, hub_sidecar, inputs_fp, manim_p))
+    local_fresh_exact = bool(
+        local_seg_exists and _segment_fresh_by_content(local_seg, local_sidecar, inputs_fp))
+
+    if hub_fresh_cold:
+        seg_p = hub_seg
+        sidecar = hub_sidecar
+        content_fresh = True
+    elif local_fresh_exact:
+        seg_p = local_seg
+        sidecar = local_sidecar
+        content_fresh = True
+    elif hub_fresh_exact:
+        seg_p = hub_seg
+        sidecar = hub_sidecar
+        content_fresh = True
+    else:
+        seg_p = resolve_existing_clip_segment_path(ddma_dir, ep, c_num, dd_hub_root)
+        sidecar = (local_sidecar if (seg_p == local_seg) else hub_sidecar) if seg_p else {}
+        content_fresh = False
+
     has_segment = seg_p is not None
     seg_mtime = seg_p.stat().st_mtime if has_segment else None
     seg_dur = probe_run_duration(seg_p) if has_segment else None
 
-    # A merged segment is fresh if it exists, is at least as new as both the Manim and Run files,
-    # and its filter sidecar (if present) uses the current captionless Spec H2 XXIX layout (y=130, no subtitles).
+    # A merged segment is fresh if it exists, matches content, and its local
+    # filter sidecar (when serving local) uses the captionless Spec H2 XXIX layout.
     vf_sidecar = Path(ddma_dir) / "scratch" / f"{ep}-merge" / f"vf_{c_num}.txt"
     layout_current = True
-    if has_segment and vf_sidecar.exists():
+    if has_segment and seg_p == local_seg and vf_sidecar.exists():
         try:
             vf_txt = vf_sidecar.read_text(encoding="utf-8")
             if "subtitles=" in vf_txt or f"overlay={ART_POS[0]}:{ART_POS[1]}" not in vf_txt:
@@ -856,23 +985,9 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         except Exception:
             pass
 
-    local_seg = canonical_clip_segment_path(ddma_dir, ep, c_num)
-    try:
-        local_seg_exists = local_seg.exists() and local_seg.stat().st_size > 0
-    except Exception:
-        local_seg_exists = False
-    try:
-        inputs_fp = _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
-    except Exception:
-        inputs_fp = {}
-    sidecar = (_read_segment_sidecar(ddma_dir, ep, c_num, dd_hub_root)
-               if (local_seg_exists or has_segment) else {})
-    # Hub-first Phase 0: content rule only. mtimes are never consulted: copies
-    # and cross-machine paths must compare equal when the content is equal.
-    # (The vf layout sidecar check for the Issue 163 captionless layout stays.)
     segment_fresh = bool(
         has_segment and has_manim and has_run_file and not stale_err and layout_current
-        and _segment_fresh_by_content(seg_p, sidecar, inputs_fp)
+        and content_fresh
     )
 
     if stale_err:
@@ -990,11 +1105,17 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
     inputs = resolve_segment_inputs(
         ep, c_num, run_id, str(manim_p), str(eff_hub_root), str(chrome), str(strip))
 
+    art_is_vertical = is_vertical_manim_video(manim_p)
+
     # Hub-first Phase 0: adopt, don't re-render. A local segment of the
     # expected duration with no fingerprint yet gets stamped and treated as
     # merged. Explicit merge path only -- viewing never adopts (read-only).
+    # Issue 179: skip adopt when Manim input is a 1080x1920 vertical reel
+    # (pre-fix local segments built from vertical reels have displaced panes).
     _adopt_seg = canonical_clip_segment_path(ddma_dir, ep, c_num)
-    if _adopt_seg.exists() and not _read_segment_sidecar(ddma_dir, ep, c_num, dd_hub_root):
+    if (not art_is_vertical
+            and _adopt_seg.exists()
+            and not _read_segment_sidecar(ddma_dir, ep, c_num, dd_hub_root)):
         try:
             _adopt_fp = _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, inputs["run"])
         except Exception:
@@ -1067,7 +1188,8 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
     cmd = build_segment_cmd(
         ep, c_num, inputs, dur, str(tmp_seg),
         filter_sidecar_path=str(sidecar), total_clips=int(total_clips),
-        mask_legacy_stage_text_px=legacy_mask_px)
+        mask_legacy_stage_text_px=legacy_mask_px,
+        art_is_vertical=art_is_vertical)
 
     if on_progress:
         on_progress(25, "merging Manim + Mosaic segment")

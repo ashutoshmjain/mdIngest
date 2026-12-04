@@ -924,29 +924,74 @@ def find_clip_media(clean_id, clip_num):
 
     Prefers the merged 1920x1080 composite segment ({ep}-{c}-segment.mp4) when
     present so 'Play Clip' in the top player serves the merged composite
-    (Manim left, Mosaic right, strip, captions, footer) as soon as the
-    per-clip merge finishes.
+    (Manim left, Mosaic right, strip, footer) as soon as the per-clip merge
+    finishes.
+
+    Issue 179 (hub-first segment provenance):
+    - Prefer a sidecar-verified hub segment authored from `-infographic.mp4`
+      over a stale, sidecar-less, or vertical-fallback local cache segment
+      (never pick by mtime alone).
+    - On a cold clone (no local `-infographic.mp4`, hub `manims/{ep}-{c}.mp4`
+      present), do not serve an unverified sidecar-less local segment; serve
+      the hub Manim read-only until an explicit merge builds a verified segment.
+    - When no composite segment exists, include hub `manims/{ep}-{c}.mp4`
+      before Mosaic-only shorts so Beats always shows the Manim render
+      read-only when it exists (Issue 175).
     """
     c = int(clip_num)
-    seg_candidates = []
-    for idx, p in enumerate(
-        tuple(p for p in (
-            DDMA_DIR / "clips" / f"{clean_id}-{c}-segment.mp4",
-            _hub_path("episodes", clean_id, f"{clean_id}-{c}-segment.mp4"),
-        ) if p is not None)):
+    local_seg = DDMA_DIR / "clips" / f"{clean_id}-{c}-segment.mp4"
+    hub_seg = _hub_path("episodes", clean_id, f"{clean_id}-{c}-segment.mp4")
+
+    def _exists_nonempty(p):
         try:
-            if p.exists() and p.stat().st_size > 0:
-                seg_candidates.append((round(p.stat().st_mtime, 3), -idx, p))
+            return bool(p is not None and p.exists() and p.stat().st_size > 0)
         except Exception:
+            return False
+
+    def _valid_sidecar(seg_p, sc_p):
+        if not (_exists_nonempty(seg_p) and sc_p is not None and sc_p.exists()):
+            return None
+        try:
+            data = json.loads(sc_p.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            if seg_p.stat().st_size != int(data.get("segment_size", -1)):
+                return None
+            return data
+        except Exception:
+            return None
+
+    local_exists = _exists_nonempty(local_seg)
+    hub_exists = _exists_nonempty(hub_seg)
+    local_sc = _valid_sidecar(local_seg, DDMA_DIR / "clips" / f"{clean_id}-{c}-segment.json") if local_exists else None
+    hub_sc = _valid_sidecar(hub_seg, _hub_path("episodes", clean_id, f"{clean_id}-{c}-segment.json")) if hub_exists else None
+
+    local_infographic_sc = bool(local_sc and str((local_sc.get("inputs") or {}).get("manim_name") or "").endswith("-infographic.mp4"))
+    hub_infographic_sc = bool(hub_sc and str((hub_sc.get("inputs") or {}).get("manim_name") or "").endswith("-infographic.mp4"))
+
+    if hub_infographic_sc and not local_infographic_sc:
+        return hub_seg
+    if local_sc is not None:
+        return local_seg
+    if hub_sc is not None:
+        return hub_seg
+    if hub_exists:
+        return hub_seg
+    if local_exists:
+        local_info = DDMA_DIR / "clips" / f"{clean_id}-{c}-infographic.mp4"
+        hub_manim_slot = _hub_path("manims", f"{clean_id}-{c}.mp4")
+        if not _exists_nonempty(local_info) and _exists_nonempty(hub_manim_slot):
+            # Sidecar-less local segment on a cold clone: fall through to hub Manim
+            # rather than serving an unverified/potentially displaced local cache file.
             pass
-    if seg_candidates:
-        seg_candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return seg_candidates[0][2]
+        else:
+            return local_seg
 
     candidates = [
         p for p in (
             _hub_path("episodes", clean_id, f"{clean_id}-{c}-manim.mp4"),
             _hub_path("episodes", clean_id, f"{clean_id}-{c}-infographic.mp4"),
+            _hub_path("manims", f"{clean_id}-{c}.mp4"),
             _hub_path("episodes", clean_id, f"{clean_id}-{c}-mosaic.mp4"),
             _hub_path("episodes", clean_id, f"{clean_id}-{c}.mp4"),
             DDMA_DIR / "clips" / f"{clean_id}-{c}-manim.mp4",
@@ -958,11 +1003,8 @@ def find_clip_media(clean_id, clip_num):
         ) if p is not None
     ]
     for p in candidates:
-        try:
-            if p.exists() and p.stat().st_size > 0:
-                return p
-        except Exception:
-            pass
+        if _exists_nonempty(p):
+            return p
     return None
 
 
@@ -1456,6 +1498,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                         _m_state = "failed"
                         _m_err = str(_last_outcome.get("error") or "merge failed")
                         _m_reason = f"merge failed: {_m_err}"
+                    elif str(params.get("auto_merge", [""])[0]) == "0":
+                        pass
                     elif (str(params.get("auto_merge", ["0"])[0]) == "1"
                             or _h2_should_auto_merge(_last_outcome,
                                                      readiness)):

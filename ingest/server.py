@@ -310,7 +310,7 @@ def get_suite_status() -> dict:
     ]
     now = time.time()
     out = {"cockpit": {"state": "running", "url": "/cockpit.html", "error": ""}}
-    urls = {"docs": "http://localhost:8000/docs/documentation.html", "cutroom": "http://localhost:8000/curator.html", "beats": "http://127.0.0.1:8001/beats.html"}
+    urls = {"docs": "http://localhost:8000/docs/documentation.html", "cutroom": "http://localhost:8000/curator.html", "beats": "http://localhost:8001/beats.html"}
     docs_entry = _get_docs_state(port=3000)
     out["docs"] = {"state": docs_entry["state"], "url": urls["docs"], "error": docs_entry.get("error", "")}
     for key, port, proc in specs:
@@ -6163,7 +6163,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 else:
                     clean_id = str(next_num - 1)
 
-            beats_target_url = f"http://127.0.0.1:8001/beats.html?ep={clean_id}"
+            beats_target_url = f"http://localhost:8001/beats.html?ep={clean_id}"
 
             ddma_dir = PROJECT_ROOT / "ddma"
             beats_script = ddma_dir / "beats_server.py"

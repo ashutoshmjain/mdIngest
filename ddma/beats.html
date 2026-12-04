@@ -984,7 +984,7 @@ a { color: var(--accent-indigo); }
             let previewVideoHtml = '';
             let loadedStoryboard = null;
             try {
-                const res = await fetch('/api/beats/storyboard?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum);
+                const res = await fetch('/api/beats/storyboard?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum + '&auto_merge=0');
                 const data = await res.json();
                 if (!res.ok || !data || data.success === false) throw new Error((data && data.error) || ('HTTP ' + res.status));
                 const sb = data.storyboard || {};

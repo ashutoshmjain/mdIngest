@@ -2269,6 +2269,28 @@ def _h2_manim_async_run(job_id, url, body):
 
 
 
+def _normalize_loopback_host(host_header: str) -> str:
+    """Extract hostname from an HTTP Host header and normalize loopback
+    addresses (127.0.0.1, ::1, [::1], empty) to 'localhost' (Issue 180).
+    Non-loopback LAN/Docker/cloud hostnames are returned unchanged."""
+    raw = (host_header or "").strip()
+    if raw.startswith("["):
+        end = raw.find("]")
+        host = raw[1:end] if end != -1 else raw.strip("[]")
+        is_ipv6 = True
+    else:
+        if raw.count(":") > 1:
+            host = raw
+            is_ipv6 = True
+        else:
+            host = raw.split(":", 1)[0]
+            is_ipv6 = False
+    low = host.strip().lower()
+    if not low or low in ("127.0.0.1", "::1", "localhost"):
+        return "localhost"
+    return f"[{host}]" if is_ipv6 else host
+
+
 class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Access-Control-Allow-Origin', '*')
@@ -2291,7 +2313,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             # precedent. The browser host comes from the request Host header so the
             # returned URL stays on the host the user actually opened.
             try:
-                host_hdr = (self.headers.get('Host') or '').split(':')[0] or '127.0.0.1'
+                host_hdr = _normalize_loopback_host(self.headers.get('Host') or '')
                 cockpit_url = f"http://{host_hdr}:8088/"
                 up = False
                 try:
