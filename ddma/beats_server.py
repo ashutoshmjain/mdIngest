@@ -966,6 +966,18 @@ def find_clip_media(clean_id, clip_num):
     local_sc = _valid_sidecar(local_seg, DDMA_DIR / "clips" / f"{clean_id}-{c}-segment.json") if local_exists else None
     hub_sc = _valid_sidecar(hub_seg, _hub_path("episodes", clean_id, f"{clean_id}-{c}-segment.json")) if hub_exists else None
 
+    try:
+        import spec_h2_composite_assembler as _h2a
+    except Exception:
+        _h2a = None
+
+    hub_manim_slot = _hub_path("manims", f"{clean_id}-{c}.mp4")
+    if _h2a is not None:
+        if local_sc is not None and _h2a._is_stale_vertical_sidecar(local_sc, hub_manim_slot if _exists_nonempty(hub_manim_slot) else None):
+            local_sc = None
+        if hub_sc is not None and _h2a._is_stale_vertical_sidecar(hub_sc, hub_manim_slot if _exists_nonempty(hub_manim_slot) else None):
+            hub_sc = None
+
     local_infographic_sc = bool(local_sc and str((local_sc.get("inputs") or {}).get("manim_name") or "").endswith("-infographic.mp4"))
     hub_infographic_sc = bool(hub_sc and str((hub_sc.get("inputs") or {}).get("manim_name") or "").endswith("-infographic.mp4"))
 
@@ -976,10 +988,17 @@ def find_clip_media(clean_id, clip_num):
     if hub_sc is not None:
         return hub_seg
     if hub_exists:
-        return hub_seg
+        # Legacy sidecar-less hub segment: serve only if composite geometry is
+        # verified intact (1920x1080 + unbroken footer divider + clean gutter),
+        # never serving a displaced vertical-overlay segment.
+        if _h2a is not None:
+            ok_geom, _ = _h2a._verify_composite_segment_geometry(hub_seg)
+            if ok_geom:
+                return hub_seg
+        else:
+            return hub_seg
     if local_exists:
         local_info = DDMA_DIR / "clips" / f"{clean_id}-{c}-infographic.mp4"
-        hub_manim_slot = _hub_path("manims", f"{clean_id}-{c}.mp4")
         if not _exists_nonempty(local_info) and _exists_nonempty(hub_manim_slot):
             # Sidecar-less local segment on a cold clone: fall through to hub Manim
             # rather than serving an unverified/potentially displaced local cache file.
@@ -1512,6 +1531,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     _m_err = str(_last_outcome.get("error") or "")
                 merge_status = {
                     "state": _m_state,
+                    "provenance": readiness.get("provenance", ""),
                     "reason": _m_reason,
                     "ready": bool(readiness.get("ready")),
                     "has_segment": bool(readiness.get("has_segment")),

@@ -402,11 +402,143 @@ def probe_video_dimensions(video_path):
     return None
 
 
+VERTICAL_ART_CROP_TAG = f"{PANEL_SIZE}x{PANEL_SIZE}+170+590"
+_GEOMETRY_PROBE_CACHE = {}
+
+
 def is_vertical_manim_video(video_path):
     """True when video_path is a portrait 9:16 compiled Manim reel (e.g. 1080x1920)
     rather than a square 740x740 infographic."""
     dims = probe_video_dimensions(video_path)
     return bool(dims and dims[1] > dims[0])
+
+
+def _is_stale_vertical_sidecar(sidecar, manim_p=None):
+    """True when a segment sidecar was authored from a non-infographic vertical
+    Manim reel (e.g. manims/{ep}-{c}.mp4) BEFORE the Issue 179 740x740 crop
+    fix (lacks art_crop == VERTICAL_ART_CROP_TAG)."""
+    if not isinstance(sidecar, dict) or not sidecar:
+        return False
+    sc_in = sidecar.get("inputs") or {}
+    if not isinstance(sc_in, dict):
+        return False
+    sc_manim = str(sc_in.get("manim_name") or "")
+    if not sc_manim or sc_manim.endswith("-infographic.mp4"):
+        return False
+    if sc_in.get("art_crop") == VERTICAL_ART_CROP_TAG:
+        return False
+    if manim_p is not None:
+        return is_vertical_manim_video(manim_p)
+    return True
+
+
+def _verify_composite_segment_geometry(seg_path, seg_dur=None):
+    """Read-only geometry verification for a 1920x1080 composite segment.
+
+    Proves two invariants with zero writes:
+      1. Exact 1920x1080 dimensions (rejects 1080x1920 reels, 740x740 squares,
+         or corrupt/non-video files).
+      2. Unbroken horizontal footer divider rule under the left Manim pane
+         (y=985..1009, x=260..920; row mean >= 40) AND clean black gutter
+         between the 740x740 Manim box (y<=870) and the footer rule
+         (y=935..985, x=220..960; mean <= 2.0). An uncropped 1080x1920 vertical
+         overlay at (220, 130) occludes the footer divider rule and/or spills
+         into the gutter, so displaced segments are deterministically rejected.
+
+    Cached in-process by (path, size, mtime_ns).
+    """
+    try:
+        if not seg_path or not os.path.exists(str(seg_path)):
+            return False, "segment missing"
+        st = os.stat(str(seg_path))
+        cache_key = (str(seg_path), st.st_size, st.st_mtime_ns)
+        cached = _GEOMETRY_PROBE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+        dims = probe_video_dimensions(seg_path)
+        if dims != (FRAME_W, FRAME_H):
+            res = (False, f"dimensions {dims} != {FRAME_W}x{FRAME_H}")
+            _GEOMETRY_PROBE_CACHE[cache_key] = res
+            return res
+
+        if shutil.which("ffmpeg") is None:
+            res = (False, "ffmpeg unavailable for geometry probe")
+            _GEOMETRY_PROBE_CACHE[cache_key] = res
+            return res
+
+        if seg_dur is None:
+            seg_dur = probe_run_duration(seg_path)
+        t_sample = min(10.0, max(0.5, float(seg_dur) * 0.5)) if seg_dur and seg_dur > 0 else 1.0
+        if seg_dur and seg_dur < 1.0:
+            t_sample = max(0.0, float(seg_dur) * 0.5)
+
+        p1 = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{t_sample:.3f}", "-i", str(seg_path),
+             "-vf", "crop=660:24:260:985,format=gray",
+             "-frames:v", "1", "-f", "rawvideo", "-"],
+            capture_output=True, timeout=15)
+        raw1 = p1.stdout if p1.returncode == 0 else b""
+        if len(raw1) < 660 * 24:
+            res = (False, "unable to sample footer band")
+            _GEOMETRY_PROBE_CACHE[cache_key] = res
+            return res
+        row_means = [sum(raw1[r * 660:(r + 1) * 660]) / 660.0 for r in range(24)]
+        footer_row_mean = max(row_means) if row_means else 0.0
+
+        p2 = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{t_sample:.3f}", "-i", str(seg_path),
+             "-vf", "crop=740:50:220:935,format=gray",
+             "-frames:v", "1", "-f", "rawvideo", "-"],
+            capture_output=True, timeout=15)
+        raw2 = p2.stdout if p2.returncode == 0 else b""
+        if len(raw2) < 740 * 50:
+            res = (False, "unable to sample lower gutter")
+            _GEOMETRY_PROBE_CACHE[cache_key] = res
+            return res
+        gutter_mean = sum(raw2) / float(len(raw2))
+
+        if footer_row_mean < 40.0:
+            res = (False, f"footer divider occluded (mean={footer_row_mean:.1f} < 40.0 -- displaced Manim)")
+        elif gutter_mean > 2.0:
+            res = (False, f"lower gutter non-black (mean={gutter_mean:.1f} > 2.0 -- displaced Manim)")
+        else:
+            res = (True, f"1920x1080, footer divider intact ({footer_row_mean:.0f}), gutter clean ({gutter_mean:.1f})")
+        _GEOMETRY_PROBE_CACHE[cache_key] = res
+        return res
+    except Exception as e:
+        return False, f"geometry probe error: {e}"
+
+
+def _hub_segment_adoptable_legacy(hub_seg_path, hub_sidecar, has_manim,
+                                  has_run_file, stale_err, expected_dur,
+                                  seg_dur=None):
+    """Read-only provenance adoption for a legacy sidecar-less hub segment.
+
+    Returns (adopted: bool, detail: str). Never writes to hub or local cache.
+    Requires ALL of:
+      - hub segment exists and has NO sidecar (sidecar-present segments are
+        governed strictly by their content fingerprint),
+      - both hub inputs (Manim + Mosaic run) are present and not stale,
+      - duration matches expected Ground-Zero composite duration within 1.5s,
+      - 1920x1080 dimensions + intact footer divider + clean lower gutter.
+    """
+    if not hub_seg_path or hub_sidecar or not os.path.exists(str(hub_seg_path)):
+        return False, ""
+    if not (has_manim and has_run_file and not stale_err):
+        return False, "inputs incomplete or stale"
+    if seg_dur is None:
+        seg_dur = probe_run_duration(hub_seg_path)
+    if not seg_dur or seg_dur <= 0:
+        return False, "unreadable duration"
+    if not expected_dur or expected_dur <= 0:
+        return False, "expected duration unavailable"
+    if abs(float(seg_dur) - float(expected_dur)) > 1.5:
+        return False, f"duration mismatch ({seg_dur:.2f}s vs expected {expected_dur:.2f}s)"
+    ok_geom, geom_detail = _verify_composite_segment_geometry(hub_seg_path, seg_dur=seg_dur)
+    if not ok_geom:
+        return False, f"geometry check failed ({geom_detail})"
+    return True, f"adopted legacy hub segment ({geom_detail}, dur={seg_dur:.2f}s; read-only)"
 
 
 def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
@@ -719,6 +851,11 @@ def _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
         fp["expected_duration"] = round(float(clip_ground_zero_duration(clip or {})), 2)
     except Exception:
         fp["expected_duration"] = 0.0
+    try:
+        if manim_p and is_vertical_manim_video(manim_p):
+            fp["art_crop"] = VERTICAL_ART_CROP_TAG
+    except Exception:
+        pass
     return fp
 
 
@@ -943,7 +1080,9 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
     # Hub-first Phase 0 + Issue 179: evaluate hub and local segments against
     # their own sidecars. On a cold clone (no local -infographic.mp4), a valid
     # hub segment authored from -infographic.mp4 wins over a stale or
-    # vertical-fallback local cache segment.
+    # vertical-fallback local cache segment. Legacy sidecar-less hub segments
+    # are verified read-only via dimensions + duration + footer/gutter geometry
+    # (never blind duration-only adoption; never local-only unverified cache).
     hub_fresh_exact = bool(
         hub_seg_exists and _segment_fresh_by_content(hub_seg, hub_sidecar, inputs_fp))
     hub_fresh_cold = bool(
@@ -952,18 +1091,36 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
     local_fresh_exact = bool(
         local_seg_exists and _segment_fresh_by_content(local_seg, local_sidecar, inputs_fp))
 
+    hub_legacy_adopted = False
+    hub_legacy_detail = ""
+    if not (hub_fresh_cold or local_fresh_exact or hub_fresh_exact) and hub_seg_exists and not hub_sidecar:
+        _exp_dur = float(inputs_fp.get("expected_duration") or 0.0)
+        _hub_dur = probe_run_duration(hub_seg)
+        hub_legacy_adopted, hub_legacy_detail = _hub_segment_adoptable_legacy(
+            hub_seg, hub_sidecar, has_manim, has_run_file, stale_err, _exp_dur, seg_dur=_hub_dur
+        )
+
+    provenance = "missing"
     if hub_fresh_cold:
         seg_p = hub_seg
         sidecar = hub_sidecar
         content_fresh = True
+        provenance = "verified_cold_clone"
     elif local_fresh_exact:
         seg_p = local_seg
         sidecar = local_sidecar
         content_fresh = True
+        provenance = "verified_sidecar"
     elif hub_fresh_exact:
         seg_p = hub_seg
         sidecar = hub_sidecar
         content_fresh = True
+        provenance = "verified_sidecar"
+    elif hub_legacy_adopted:
+        seg_p = hub_seg
+        sidecar = {}
+        content_fresh = True
+        provenance = "adopted_legacy_hub"
     else:
         seg_p = resolve_existing_clip_segment_path(ddma_dir, ep, c_num, dd_hub_root)
         sidecar = (local_sidecar if (seg_p == local_seg) else hub_sidecar) if seg_p else {}
@@ -992,33 +1149,51 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
 
     if stale_err:
         merge_state = "stale_run"
+        provenance = "stale_run"
         reason = stale_err
     elif not has_manim:
         merge_state = "no_manim"
+        provenance = "no_manim"
         reason = "no Manim yet"
     elif not has_run_id:
         merge_state = "waiting_for_mosaic"
+        provenance = "waiting_for_mosaic"
         reason = "waiting for Mosaic run (no mosaic_run_id in plan)"
     elif not has_run_file:
         merge_state = "run_file_missing"
+        provenance = "run_file_missing"
         reason = f"Mosaic run file missing for run_id {run_id}"
     elif has_segment and segment_fresh:
         merge_state = "merged"
-        reason = "segment ready"
+        if provenance == "adopted_legacy_hub":
+            reason = hub_legacy_detail or "adopted legacy hub segment (read-only)"
+        else:
+            reason = "segment ready"
     else:
         merge_state = "needs_merge"
-        if local_seg_exists and not sidecar:
-            reason = ("local segment present but no content fingerprint "
-                      "-- merge once to adopt (no re-render when duration matches)")
+        _stale_vert = _is_stale_vertical_sidecar(sidecar, manim_p)
+        if _stale_vert:
+            provenance = "stale_vertical_crop"
+            reason = "segment built from vertical Manim without 740x740 crop -- click Merge now to rebuild"
+        elif hub_seg_exists and not hub_sidecar:
+            provenance = "stale_legacy_hub"
+            reason = f"legacy hub segment rejected ({hub_legacy_detail}) -- click Merge now to rebuild"
+        elif local_seg_exists and not sidecar:
+            provenance = "unverified_local"
+            if is_vertical_manim_video(manim_p):
+                reason = "no hub composite segment; local cache segment is unverified/displaced -- click Merge now to build clean composite"
+            else:
+                reason = ("local segment present but no content fingerprint "
+                          "-- merge once to adopt (no re-render when duration matches)")
         elif local_seg_exists:
+            provenance = "inputs_changed"
             reason = "local segment content changed (inputs differ) -- re-merge"
-        elif has_segment and not sidecar:
-            reason = ("hub segment present but no content fingerprint "
-                      "-- merge once to adopt (no re-render when duration matches)")
         elif has_segment:
+            provenance = "inputs_changed"
             reason = "hub segment content changed (inputs differ) -- re-merge"
         else:
-            reason = "no composite segment (local or hub)"
+            provenance = "missing"
+            reason = "no composite segment (local or hub) -- click Merge now"
 
     return {
         "clip_num": c_num,
@@ -1037,6 +1212,7 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         "segment_fresh": segment_fresh,
         "ready": bool(merge_state == "merged"),
         "merge_state": merge_state,
+        "provenance": provenance,
         "reason": reason,
         "inputs_fp": inputs_fp,
     }

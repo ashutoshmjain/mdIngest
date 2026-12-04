@@ -493,7 +493,13 @@ a { color: var(--accent-indigo); }
                 const ms164 = lfMergeState[ch.clip_num] || {};
                 const merged164 = ms164.merged === true;
                 const hidden164 = ms164.hidden === true;
-                const checkTitle164 = merged164 ? `Preview selection: check to play Part ${ch.clip_num} in the preview` : 'Not merged yet \u2014 preview unavailable';
+                const prov164 = ms164.provenance || '';
+                const reason164 = ms164.reason || '';
+                const checkTitle164 = escapeHtml(merged164
+                    ? (prov164 === 'adopted_legacy_hub'
+                        ? `Preview selection (adopted legacy hub segment, read-only): check to play Part ${ch.clip_num}`
+                        : `Preview selection: check to play Part ${ch.clip_num} in the preview`)
+                    : (reason164 ? `Not merged yet \u2014 ${reason164}` : 'Not merged yet \u2014 preview unavailable'));
                 const checkHtml164 = `<input type="checkbox" data-clip="${ch.clip_num}" ${merged164 && sel164.has(ch.clip_num) ? 'checked' : ''} ${merged164 ? '' : 'disabled'} onchange="togglePreviewSelection(${ch.clip_num}, this.checked)" title="${checkTitle164}" style="width:15px;height:15px;flex:none;accent-color:var(--primary);cursor:${merged164 ? 'pointer' : 'not-allowed'};${merged164 ? '' : 'opacity:0.35;'}">`;
                 const eyeTitle164 = hidden164 ? `Part ${ch.clip_num} is hidden from the master \u2014 click to include it again` : `Hide Part ${ch.clip_num} from the master (still previewable)`;
                 const eyeHtml164 = `<button type="button" onclick="toggleClipHidden(${ch.clip_num}, event)" title="${eyeTitle164}" style="flex:none;display:inline-flex;align-items:center;background:transparent;color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:4px 6px;font-size:0.74rem;cursor:pointer;line-height:1;">${hidden164 ? eyeClosedSvg165 : eyeOpenSvg165}</button>`;
@@ -1042,7 +1048,12 @@ a { color: var(--accent-indigo); }
                 if (data.merge_status && typeof data.merge_status === 'object') mergeStatus = data.merge_status;
                 if (data.active_design_group) activeDesignGroup = data.active_design_group;
                 if (mergeStatus && typeof mergeStatus.state === 'string') {
-                    lfMergeState[cNum] = { merged: mergeStatus.state === 'merged', hidden: mergeStatus.hidden === true };
+                    lfMergeState[cNum] = {
+                        merged: mergeStatus.state === 'merged',
+                        hidden: mergeStatus.hidden === true,
+                        provenance: String(mergeStatus.provenance || ''),
+                        reason: String(mergeStatus.reason || ''),
+                    };
                     renderLfChapterStrip();
                     updatePreviewButton();
                 }
@@ -1061,7 +1072,10 @@ a { color: var(--accent-indigo); }
                 const segDurVal = (mergeStatus && typeof mergeStatus.segment_duration === 'number') ? mergeStatus.segment_duration : null;
                 if (mState === 'merged') {
                     const segDurTxt = (segDurVal != null) ? ('segment ' + segDurVal.toFixed(2) + 's') : 'segment ready';
-                    statusLine = 'Manim ready — merged (' + segDurTxt + (stageNote ? ' · ' + stageNote : '') + ') — ' + escapeHtml(ep + '-' + cNum + '-segment.mp4');
+                    const provTag = (mergeStatus && mergeStatus.provenance === 'adopted_legacy_hub')
+                        ? 'adopted legacy hub segment (verified read-only)'
+                        : 'merged';
+                    statusLine = 'Manim ready — ' + provTag + ' (' + segDurTxt + (stageNote ? ' · ' + stageNote : '') + ') — ' + escapeHtml(ep + '-' + cNum + '-segment.mp4');
                     mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;" title="Rebuild this clip&#39;s 1920x1080 composite segment from its Manim + Mosaic run">↻ Re-merge</button>';
                 } else if (mState === 'waiting_for_mosaic') {
                     statusLine = 'Manim ready — waiting for Mosaic run' + (stageNote ? ' (' + stageNote + ')' : '') + ' — ' + escapeHtml(ep + '-' + cNum + '-manim.mp4');
@@ -1373,11 +1387,24 @@ a { color: var(--accent-indigo); }
                         if (!r.ok) return null;
                         const d = await r.json();
                         const ms = (d && d.merge_status) || {};
-                        return { clip: ch.clip_num, merged: ms.state === 'merged', hidden: ms.hidden === true };
+                        return {
+                            clip: ch.clip_num,
+                            merged: ms.state === 'merged',
+                            hidden: ms.hidden === true,
+                            provenance: String(ms.provenance || ''),
+                            reason: String(ms.reason || ''),
+                        };
                     } catch (e) { return null; }
                 }));
                 if (beatsEpisode() !== ep) return;
-                results.forEach((row) => { if (row) lfMergeState[row.clip] = { merged: row.merged, hidden: row.hidden }; });
+                results.forEach((row) => {
+                    if (row) lfMergeState[row.clip] = {
+                        merged: row.merged,
+                        hidden: row.hidden,
+                        provenance: row.provenance,
+                        reason: row.reason,
+                    };
+                });
                 Array.from(lfPreviewSel).forEach((c) => { if ((lfMergeState[c] || {}).merged !== true) lfPreviewSel.delete(c); });
                 renderLfChapterStrip();
                 updatePreviewButton();

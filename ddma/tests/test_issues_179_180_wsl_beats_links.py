@@ -210,6 +210,181 @@ class TestIssue179ColdCacheAndGeometry(unittest.TestCase):
         self.assertIn('elif str(params.get("auto_merge", [""])[0]) == "0":', beats_py)
 
 
+def _make_test_mp4(path: Path, width: int, height: int, duration: float,
+                   with_footer_divider: bool = False,
+                   with_gutter_spill: bool = False):
+    """Synthesize a tiny real MP4 via ffmpeg for geometry/provenance tests."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    vf_parts = []
+    if with_footer_divider:
+        # Matches Spec H2 composite footer divider rule at y=994 across x=100..1820
+        vf_parts.append("drawbox=x=100:y=994:w=1720:h=2:color=0x8a8a8a:t=fill")
+    if with_gutter_spill:
+        # Simulates an uncropped 1080x1920 vertical overlay spilling into y=935..985
+        vf_parts.append("drawbox=x=240:y=940:w=500:h=40:color=white:t=fill")
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:d={duration:.2f}:r=10",
+    ]
+    if vf_parts:
+        cmd += ["-vf", ",".join(vf_parts)]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=30)
+
+
+class TestIssue179ProvenanceAdoption(unittest.TestCase):
+    """Regression suite for Issue 179 follow-up: read-only legacy hub provenance
+    adoption, displaced vertical-crop rejection, and zero writes on view."""
+
+    def setUp(self):
+        if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+            self.skipTest("ffmpeg/ffprobe required for geometry provenance tests")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.fx = Path(self.tmp.name)
+        self.ddma = self.fx / "ddma"
+        self.hub = self.fx / "hub"
+        (self.ddma / "clips").mkdir(parents=True)
+        (self.ddma / "projects" / f"episode_{EP}" / "storyboards").mkdir(parents=True)
+        (self.hub / "episodes" / EP).mkdir(parents=True)
+        (self.hub / "manims").mkdir(parents=True)
+        self._orig_ddma = BS.DDMA_DIR
+        self._orig_hub = BS.DD_HUB_ROOT
+        BS.DDMA_DIR = self.ddma
+        BS.DD_HUB_ROOT = self.hub
+
+    def tearDown(self):
+        BS.DDMA_DIR = self._orig_ddma
+        BS.DD_HUB_ROOT = self._orig_hub
+        self.tmp.cleanup()
+
+    def _clip_with_dur(self, c_num, dur_s=2.0):
+        c = _clip(c_num)
+        c["duration"] = dur_s
+        c["segments"] = [{"duration": dur_s, "crossfade": 0.0}]
+        return c
+
+    def test_cold_cache_legacy_hub_segment_adopted_readonly_zero_writes(self):
+        c_num = 4
+        clip = self._clip_with_dur(c_num, dur_s=2.0)
+        exp_dur = round(float(H2.clip_ground_zero_duration(clip)), 2)
+
+        hub_manim = self.hub / "manims" / f"{EP}-{c_num}.mp4"
+        hub_run = self.hub / "episodes" / EP / f"{EP}-{c_num}-mosaic-{RUN_ID}.mp4"
+        hub_seg = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.mp4"
+        _make_test_mp4(hub_manim, 1080, 1920, 2.0)
+        _write(hub_run, b"mosaic-run-bytes")
+        # Legacy hub segment: valid 1920x1080 + intact footer divider + matching duration, NO sidecar!
+        _make_test_mp4(hub_seg, 1920, 1080, exp_dur, with_footer_divider=True)
+
+        before = _snapshot(self.fx)
+        rd = H2.inspect_clip_merge_readiness(EP, clip, str(self.ddma), str(self.hub))
+        served = BS.find_clip_media(EP, c_num)
+
+        self.assertEqual(rd["merge_state"], "merged", f"got {rd}")
+        self.assertTrue(rd["ready"])
+        self.assertEqual(rd["provenance"], "adopted_legacy_hub")
+        self.assertEqual(Path(rd["segment_path"]), hub_seg)
+        self.assertEqual(served, hub_seg)
+        self.assertEqual(_snapshot(self.fx), before, "legacy hub adoption must perform ZERO writes on view")
+
+    def test_stale_legacy_hub_segment_occluded_footer_rejected(self):
+        c_num = 5
+        clip = self._clip_with_dur(c_num, dur_s=2.0)
+        exp_dur = round(float(H2.clip_ground_zero_duration(clip)), 2)
+
+        hub_manim = self.hub / "manims" / f"{EP}-{c_num}.mp4"
+        hub_run = self.hub / "episodes" / EP / f"{EP}-{c_num}-mosaic-{RUN_ID}.mp4"
+        hub_seg = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.mp4"
+        _make_test_mp4(hub_manim, 1080, 1920, 2.0)
+        _write(hub_run, b"mosaic-run-bytes")
+        # Displaced legacy hub segment: 1920x1080 + matching duration, but footer divider occluded!
+        _make_test_mp4(hub_seg, 1920, 1080, exp_dur, with_footer_divider=False, with_gutter_spill=True)
+
+        before = _snapshot(self.fx)
+        rd = H2.inspect_clip_merge_readiness(EP, clip, str(self.ddma), str(self.hub))
+        served = BS.find_clip_media(EP, c_num)
+
+        self.assertEqual(rd["merge_state"], "needs_merge")
+        self.assertFalse(rd["ready"])
+        self.assertEqual(rd["provenance"], "stale_legacy_hub")
+        self.assertIn("footer divider occluded", rd["reason"])
+        self.assertEqual(served, hub_manim, "displaced legacy hub segment must NOT be served")
+        self.assertEqual(_snapshot(self.fx), before, "stale check must perform ZERO writes on view")
+
+    def test_stale_legacy_hub_segment_duration_mismatch_rejected(self):
+        c_num = 6
+        clip = self._clip_with_dur(c_num, dur_s=10.0)
+
+        hub_manim = self.hub / "manims" / f"{EP}-{c_num}.mp4"
+        hub_run = self.hub / "episodes" / EP / f"{EP}-{c_num}-mosaic-{RUN_ID}.mp4"
+        hub_seg = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.mp4"
+        _make_test_mp4(hub_manim, 1080, 1920, 2.0)
+        _write(hub_run, b"mosaic-run-bytes")
+        # Intact footer, but 2s instead of ~10s+ -> duration mismatch!
+        _make_test_mp4(hub_seg, 1920, 1080, 2.0, with_footer_divider=True)
+
+        rd = H2.inspect_clip_merge_readiness(EP, clip, str(self.ddma), str(self.hub))
+        self.assertEqual(rd["merge_state"], "needs_merge")
+        self.assertEqual(rd["provenance"], "stale_legacy_hub")
+        self.assertIn("duration mismatch", rd["reason"])
+
+    def test_stale_vertical_sidecar_without_art_crop_rejected_and_fixed_after_crop(self):
+        # P10 regression: sidecar built from 1080x1920 vertical manims/250-10.mp4
+        # BEFORE the Issue 179 crop fix lacks art_crop -> must be rejected as stale!
+        c_num = 10
+        clip = self._clip_with_dur(c_num, dur_s=2.0)
+        hub_manim = self.hub / "manims" / f"{EP}-{c_num}.mp4"
+        hub_run = self.hub / "episodes" / EP / f"{EP}-{c_num}-mosaic-{RUN_ID}.mp4"
+        hub_seg = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.mp4"
+        _make_test_mp4(hub_manim, 1080, 1920, 2.0)
+        _write(hub_run, b"mosaic-run-bytes")
+        _make_test_mp4(hub_seg, 1920, 1080, 2.0, with_footer_divider=False, with_gutter_spill=True)
+
+        fp_cur = H2._segment_inputs_fingerprint(EP, clip, str(self.ddma), str(self.hub), hub_manim, hub_run)
+        self.assertEqual(fp_cur.get("art_crop"), H2.VERTICAL_ART_CROP_TAG)
+
+        # Write pre-crop-fix sidecar (identical inputs EXCEPT missing art_crop)
+        stale_inputs = dict(fp_cur)
+        stale_inputs.pop("art_crop", None)
+        hub_sc = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.json"
+        _write(hub_sc, json.dumps({
+            "version": 1,
+            "segment_size": hub_seg.stat().st_size,
+            "segment_sha256": "abc",
+            "segment_duration": 2.0,
+            "inputs": stale_inputs,
+        }).encode("utf-8"))
+
+        before = _snapshot(self.fx)
+        rd = H2.inspect_clip_merge_readiness(EP, clip, str(self.ddma), str(self.hub))
+        served = BS.find_clip_media(EP, c_num)
+        self.assertEqual(rd["merge_state"], "needs_merge")
+        self.assertEqual(rd["provenance"], "stale_vertical_crop")
+        self.assertIn("without 740x740 crop", rd["reason"])
+        self.assertEqual(served, hub_manim, "stale vertical-without-crop segment must NOT be served")
+        self.assertEqual(_snapshot(self.fx), before, "stale check must perform ZERO writes")
+
+        # Now stamp the post-crop-fix sidecar (with art_crop) -> accepted as merged!
+        _write(hub_sc, json.dumps({
+            "version": 1,
+            "segment_size": hub_seg.stat().st_size,
+            "segment_sha256": "def",
+            "segment_duration": 2.0,
+            "inputs": fp_cur,
+        }).encode("utf-8"))
+        rd2 = H2.inspect_clip_merge_readiness(EP, clip, str(self.ddma), str(self.hub))
+        served2 = BS.find_clip_media(EP, c_num)
+        self.assertEqual(rd2["merge_state"], "merged")
+        self.assertEqual(rd2["provenance"], "verified_sidecar")
+        self.assertEqual(served2, hub_seg)
+
+    def test_beats_html_surfaces_provenance_and_reason(self):
+        beats_html = (DDMA_DIR / "beats.html").read_text(encoding="utf-8")
+        self.assertIn("adopted_legacy_hub", beats_html)
+        self.assertIn("adopted legacy hub segment (verified read-only)", beats_html)
+        self.assertIn("provenance: String(ms.provenance || '')", beats_html)
+
+
 class TestIssue180WorkspaceLinks(unittest.TestCase):
     def test_workspace_link_js_byte_identical(self):
         a = (DDMA_DIR / "workspace-link.js").read_bytes()
