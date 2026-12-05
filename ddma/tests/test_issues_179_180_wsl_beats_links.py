@@ -382,7 +382,102 @@ class TestIssue179ProvenanceAdoption(unittest.TestCase):
         beats_html = (DDMA_DIR / "beats.html").read_text(encoding="utf-8")
         self.assertIn("adopted_legacy_hub", beats_html)
         self.assertIn("adopted legacy hub segment (verified read-only)", beats_html)
+        self.assertIn("verified_hub_sidecar", beats_html)
+        self.assertIn("if (hasManim || (mergeStatus && mergeStatus.state === 'merged'))", beats_html)
         self.assertIn("provenance: String(ms.provenance || '')", beats_html)
+
+    def test_p11_hub_segment_sidecar_no_storyboard_no_local_run_is_merged_zero_writes(self):
+        """Issue 179 P11 corner case: hub segment + sidecar with valid geometry
+        must report merged (ready=True) even when there is NO local storyboard,
+        NO local Mosaic run record (mosaic_run_id=None), and NO local clips/.
+        Strictly zero writes on view.
+        """
+        c_num = 11
+        hub_seg = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.mp4"
+        hub_sc = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.json"
+        hub_run = self.hub / "episodes" / EP / f"{EP}-{c_num}-mosaic-run-p11.mp4"
+        hub_manim = self.hub / "manims" / f"{EP}-{c_num}.mp4"
+        _make_test_mp4(hub_seg, 1920, 1080, 2.0, with_footer_divider=True)
+        _write(hub_run, b"hub-mosaic-run-p11")
+        _write(hub_manim, b"hub-vertical-manim-p11")
+        _write(hub_sc, json.dumps({
+            "version": 1,
+            "segment_size": hub_seg.stat().st_size,
+            "segment_sha256": "p11sha",
+            "segment_duration": 2.0,
+            "inputs": {
+                "ep": EP,
+                "clip": c_num,
+                "run_name": hub_run.name,
+                "run_size": hub_run.stat().st_size,
+                "manim_name": f"{EP}-{c_num}-infographic.mp4",
+                "manim_size": 123456,
+                "design_sha": "p11design",
+                "expected_duration": 2.0,
+            },
+        }).encode("utf-8"))
+
+        # Clip record has NO mosaic_run_id / run_id and NO local storyboard.
+        clip_no_local_run = {"num": c_num, "visual_source": "mosaic"}
+        before = _snapshot(self.fx)
+        rd = H2.inspect_clip_merge_readiness(EP, clip_no_local_run, str(self.ddma), str(self.hub))
+        served = BS.find_clip_media(EP, c_num)
+        self.assertEqual(rd["merge_state"], "merged")
+        self.assertTrue(rd["ready"])
+        self.assertEqual(rd["provenance"], "verified_hub_sidecar")
+        self.assertEqual(served, hub_seg)
+        self.assertEqual(_snapshot(self.fx), before, "P11 hub-truth view must perform ZERO writes")
+
+    def test_p11_hub_first_plan_clips_beats_stale_local_plan_zero_writes(self):
+        """_h2_load_episode_plan_clips reads dd_hub/episodes/<ep>/plan.json first
+        so a stale local projects/episode_<ep>/plan.json missing mosaic_run_id
+        cannot mask hub truth.
+        """
+        local_plan = self.ddma / "projects" / f"episode_{EP}" / "plan.json"
+        hub_plan = self.hub / "episodes" / EP / "plan.json"
+        _write(local_plan, json.dumps({"clips": [{"num": 11, "mosaic_run_id": None}]}).encode("utf-8"))
+        _write(hub_plan, json.dumps({"clips": [{"num": 11, "mosaic_run_id": "run-p11-hub"}]}).encode("utf-8"))
+        before = _snapshot(self.fx)
+        clips = BS._h2_load_episode_plan_clips(EP)
+        self.assertEqual(clips[0].get("mosaic_run_id"), "run-p11-hub")
+        self.assertEqual(_snapshot(self.fx), before, "plan load must perform ZERO writes")
+
+    def test_p10_stale_vertical_crop_without_run_id_stays_honestly_grey_zero_writes(self):
+        """P10 corner case: stale pre-crop vertical segment must NEVER be adopted
+        by the P11 hub-sidecar truth path, even if mosaic_run_id is missing or present.
+        """
+        c_num = 10
+        hub_seg = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.mp4"
+        hub_sc = self.hub / "episodes" / EP / f"{EP}-{c_num}-segment.json"
+        hub_manim = self.hub / "manims" / f"{EP}-{c_num}.mp4"
+        hub_run = self.hub / "episodes" / EP / f"{EP}-{c_num}-mosaic-run-p10.mp4"
+        _make_test_mp4(hub_seg, 1920, 1080, 2.0, with_footer_divider=False, with_gutter_spill=True)
+        _make_test_mp4(hub_manim, 1080, 1920, 2.0)
+        _write(hub_run, b"hub-mosaic-run-p10")
+        _write(hub_sc, json.dumps({
+            "version": 1,
+            "segment_size": hub_seg.stat().st_size,
+            "segment_sha256": "p10stale",
+            "segment_duration": 2.0,
+            "inputs": {
+                "ep": EP,
+                "clip": c_num,
+                "run_name": hub_run.name,
+                "run_size": hub_run.stat().st_size,
+                "manim_name": f"{EP}-{c_num}.mp4",
+                "manim_size": hub_manim.stat().st_size,
+                "expected_duration": 2.0,
+            },
+        }).encode("utf-8"))
+
+        clip = {"num": c_num, "mosaic_run_id": "run-p10", "segments": [{"duration": 2.0}]}
+        before = _snapshot(self.fx)
+        rd = H2.inspect_clip_merge_readiness(EP, clip, str(self.ddma), str(self.hub))
+        self.assertEqual(rd["merge_state"], "needs_merge")
+        self.assertFalse(rd["ready"])
+        self.assertEqual(rd["provenance"], "stale_vertical_crop")
+        self.assertIn("740x740 crop", rd["reason"])
+        self.assertEqual(_snapshot(self.fx), before, "P10 stale check must perform ZERO writes")
 
 
 class TestIssue180WorkspaceLinks(unittest.TestCase):

@@ -1067,14 +1067,16 @@ a { color: var(--accent-indigo); }
             }
             let statusLine = 'No Manim yet';
             let mergeBtnHtml = '';
-            if (hasManim) {
+            if (hasManim || (mergeStatus && mergeStatus.state === 'merged')) {
                 const mState = mergeStatus ? String(mergeStatus.state || '') : '';
                 const segDurVal = (mergeStatus && typeof mergeStatus.segment_duration === 'number') ? mergeStatus.segment_duration : null;
                 if (mState === 'merged') {
                     const segDurTxt = (segDurVal != null) ? ('segment ' + segDurVal.toFixed(2) + 's') : 'segment ready';
                     const provTag = (mergeStatus && mergeStatus.provenance === 'adopted_legacy_hub')
                         ? 'adopted legacy hub segment (verified read-only)'
-                        : 'merged';
+                        : ((mergeStatus && mergeStatus.provenance === 'verified_hub_sidecar')
+                            ? 'merged (hub verified read-only)'
+                            : 'merged');
                     statusLine = 'Manim ready — ' + provTag + ' (' + segDurTxt + (stageNote ? ' · ' + stageNote : '') + ') — ' + escapeHtml(ep + '-' + cNum + '-segment.mp4');
                     mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;" title="Rebuild this clip&#39;s 1920x1080 composite segment from its Manim + Mosaic run">↻ Re-merge</button>';
                 } else if (mState === 'waiting_for_mosaic') {

@@ -322,10 +322,15 @@ def _h2_refused(ep):
 def _h2_load_episode_plan_clips(ep):
     """Read-only load of the SELECTED episode's plan (never written by H2 wiring).
 
-    Reads projects/episode_<ep>/plan.json — never the shared root plan copy,
-    which flips to whichever episode Cutroom last loaded.
+    Hub-first authority (Issue 179 P11): reads dd_hub/episodes/<ep>/plan.json
+    first when present, falling back to local projects/episode_<ep>/plan.json
+    (never the shared root plan copy, which flips to whichever episode Cutroom
+    last loaded).
     """
-    plan = json.loads((DDMA_DIR / "projects" / ("episode_" + str(ep)) / "plan.json").read_text(encoding="utf-8"))
+    hub_plan = _hub_path("episodes", str(ep), "plan.json")
+    local_plan = DDMA_DIR / "projects" / ("episode_" + str(ep)) / "plan.json"
+    plan_path = hub_plan if (hub_plan is not None and hub_plan.exists()) else local_plan
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
     return plan if isinstance(plan, list) else plan.get("clips", [])
 
 
@@ -824,8 +829,7 @@ def _h2_patch_clip(ep, clip_num):
     try:
         import spec_h2_composite_assembler as _h2a
         ep = str(ep)
-        plan = json.loads((DDMA_DIR / "projects" / ("episode_" + ep) / "plan.json").read_text(encoding="utf-8"))
-        clips = plan if isinstance(plan, list) else plan.get("clips", [])
+        clips = _h2_load_episode_plan_clips(ep)
         t_clip = next((c for c in clips if str(c.get("num")) == str(n)), None)
         if t_clip is None:
             return False, "clip " + str(n) + " not in episode_" + ep + " plan (refused, never substituted)"

@@ -985,6 +985,56 @@ def _hub_segment_fresh_for_cold_clone(hub_seg_path, hub_sidecar, inputs_fp, mani
         return False
 
 
+def _hub_segment_verified_from_sidecar(hub_seg_path, hub_sidecar, dd_hub_root,
+                                       ep, c_num, manim_p, clip):
+    """Issue 179 (P11): Read-only hub-truth verification when a hub segment +
+    sidecar exist but local storyboard / local Mosaic run record is missing.
+
+    Returns (verified: bool, detail: str). Never writes to hub or local cache.
+    Strictly rejects stale pre-crop vertical segments (P10) and segments whose
+    recorded run_id conflicts with a newer mosaic_run_id in the clip plan.
+    """
+    try:
+        if not hub_seg_path or not hub_sidecar or not isinstance(hub_sidecar, dict):
+            return False, ""
+        if not os.path.exists(str(hub_seg_path)):
+            return False, ""
+        if os.path.getsize(str(hub_seg_path)) != int(hub_sidecar.get("segment_size", -1)):
+            return False, "hub segment size mismatch"
+        sc_in = hub_sidecar.get("inputs") or {}
+        if not isinstance(sc_in, dict):
+            return False, "sidecar inputs missing"
+        if str(sc_in.get("ep", "")) != str(ep) or int(sc_in.get("clip", -1)) != int(c_num):
+            return False, "sidecar ep/clip mismatch"
+        if _is_stale_vertical_sidecar(hub_sidecar, manim_p):
+            return False, "stale pre-crop vertical segment"
+
+        # If the plan explicitly names a mosaic_run_id, require the sidecar to
+        # match that run_id so a newly triggered Mosaic run is never masked.
+        plan_run_id = str((clip or {}).get("mosaic_run_id") or (clip or {}).get("run_id") or "").strip()
+        sc_run_name = str(sc_in.get("run_name") or "").strip()
+        if plan_run_id and (not sc_run_name or plan_run_id not in sc_run_name):
+            return False, "sidecar run_name does not match plan mosaic_run_id"
+
+        # If the sidecar's Mosaic run file is present on hub, verify its size matches.
+        sc_run_size = int(sc_in.get("run_size") or 0)
+        if sc_run_name and dd_hub_root is not None:
+            hub_run_p = Path(dd_hub_root) / "episodes" / str(ep) / sc_run_name
+            if hub_run_p.exists() and sc_run_size > 0:
+                if hub_run_p.stat().st_size != sc_run_size:
+                    return False, "hub run file size changed since sidecar"
+
+        # Verify 1920x1080 composite geometry (footer divider intact, clean gutter).
+        ok_geom, geom_detail = _verify_composite_segment_geometry(
+            hub_seg_path, seg_dur=hub_sidecar.get("segment_duration")
+        )
+        if not ok_geom:
+            return False, f"geometry check failed ({geom_detail})"
+        return True, f"hub segment verified (sidecar + {geom_detail}; read-only)"
+    except Exception as e:
+        return False, f"hub sidecar verification error: {e}"
+
+
 def _segment_fresh_by_content(local_seg_path, sidecar, inputs_fp):
     """True only when the sidecar exists, matches current inputs, and the
     segment file size matches the stamped size. No mtimes involved."""
@@ -1091,9 +1141,16 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
     local_fresh_exact = bool(
         local_seg_exists and _segment_fresh_by_content(local_seg, local_sidecar, inputs_fp))
 
+    hub_fresh_sidecar_truth = False
+    hub_sidecar_truth_detail = ""
+    if not (hub_fresh_cold or local_fresh_exact or hub_fresh_exact) and hub_seg_exists and hub_sidecar and not stale_err:
+        hub_fresh_sidecar_truth, hub_sidecar_truth_detail = _hub_segment_verified_from_sidecar(
+            hub_seg, hub_sidecar, dd_hub_root, ep, c_num, manim_p, clip
+        )
+
     hub_legacy_adopted = False
     hub_legacy_detail = ""
-    if not (hub_fresh_cold or local_fresh_exact or hub_fresh_exact) and hub_seg_exists and not hub_sidecar:
+    if not (hub_fresh_cold or local_fresh_exact or hub_fresh_exact or hub_fresh_sidecar_truth) and hub_seg_exists and not hub_sidecar:
         _exp_dur = float(inputs_fp.get("expected_duration") or 0.0)
         _hub_dur = probe_run_duration(hub_seg)
         hub_legacy_adopted, hub_legacy_detail = _hub_segment_adoptable_legacy(
@@ -1116,6 +1173,11 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         sidecar = hub_sidecar
         content_fresh = True
         provenance = "verified_sidecar"
+    elif hub_fresh_sidecar_truth:
+        seg_p = hub_seg
+        sidecar = hub_sidecar
+        content_fresh = True
+        provenance = "verified_hub_sidecar"
     elif hub_legacy_adopted:
         seg_p = hub_seg
         sidecar = {}
@@ -1143,14 +1205,22 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
             pass
 
     segment_fresh = bool(
-        has_segment and has_manim and has_run_file and not stale_err and layout_current
-        and content_fresh
+        has_segment and not stale_err and layout_current and content_fresh
+        and (hub_fresh_sidecar_truth or (has_manim and has_run_file))
     )
 
     if stale_err:
         merge_state = "stale_run"
         provenance = "stale_run"
         reason = stale_err
+    elif has_segment and segment_fresh:
+        merge_state = "merged"
+        if provenance == "adopted_legacy_hub":
+            reason = hub_legacy_detail or "adopted legacy hub segment (read-only)"
+        elif provenance == "verified_hub_sidecar":
+            reason = hub_sidecar_truth_detail or "hub segment verified (read-only)"
+        else:
+            reason = "segment ready"
     elif not has_manim:
         merge_state = "no_manim"
         provenance = "no_manim"
@@ -1163,12 +1233,6 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         merge_state = "run_file_missing"
         provenance = "run_file_missing"
         reason = f"Mosaic run file missing for run_id {run_id}"
-    elif has_segment and segment_fresh:
-        merge_state = "merged"
-        if provenance == "adopted_legacy_hub":
-            reason = hub_legacy_detail or "adopted legacy hub segment (read-only)"
-        else:
-            reason = "segment ready"
     else:
         merge_state = "needs_merge"
         _stale_vert = _is_stale_vertical_sidecar(sidecar, manim_p)
