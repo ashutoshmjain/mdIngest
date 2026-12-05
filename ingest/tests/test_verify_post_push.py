@@ -62,9 +62,12 @@ class TestVerifyPostPush(unittest.TestCase):
         for repo in (self.dd, self.md):
             (repo / "ingest" / "tests").mkdir(parents=True, exist_ok=True)
             (repo / "ddma").mkdir(parents=True, exist_ok=True)
+            (repo / "rclone").mkdir(parents=True, exist_ok=True)
             (repo / "scripts").mkdir(parents=True, exist_ok=True)
             (repo / "ingest" / "server.py").write_text("# server v1\n", encoding="utf-8")
             (repo / "ddma" / "ddma.py").write_text("# ddma v1\n", encoding="utf-8")
+            for rf in ("bisync-filters.txt", "disable-sync.sh", "sync-gdrive.sh", "sync-lease.sh"):
+                (repo / "rclone" / rf).write_text(f"# {rf}\n", encoding="utf-8")
             (repo / "settings.template.json").write_text('{"dd_hub_root": ""}\n', encoding="utf-8")
             (repo / "scripts" / "verify_post_push.py").write_text(
                 VERIFY_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
