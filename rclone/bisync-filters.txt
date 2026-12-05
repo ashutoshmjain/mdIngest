@@ -1,0 +1,8 @@
+# rclone bisync filter rules for dd_hub (Issue 182, rclone v1.60.1-DEV compatible)
+# Exclude vault/lease.json (owned exclusively by the 30s sync-lease.sh fast path)
+- /vault/lease.json
+# Exclude transient temp/partial files so in-flight writes never sync
+- *.tmp
+- .*.tmp
+- *.part.mp4
+- *.sync.tmp
