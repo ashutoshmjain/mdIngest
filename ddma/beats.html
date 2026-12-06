@@ -1114,7 +1114,7 @@ a { color: var(--accent-indigo); }
                 patchHintHtml = 'Run Design this clip first.';
             } else if (masterMtime == null || latestClipMtime > masterMtime) {
                 patchEnabled = true;
-                patchTitle = 'Hot-patch ONLY the active chapter into the Master (takes a few minutes)';
+                patchTitle = 'Hot-patch ONLY the active chapter into the Master (~30s, concat — no re-encode)';
                 if (masterMtime == null) patchHintHtml = 'No master to patch into yet.';
             } else {
                 patchTitle = 'Already patched — run Design this clip again to enable Patch';
@@ -1123,7 +1123,7 @@ a { color: var(--accent-indigo); }
             const patchBtnHtml =
                 '<button type="button" id="btn-patch-lf-chapter" onclick="patchActiveLongformChapter()" title="' + escapeHtml(patchTitle) + '" style="background:var(--accent-indigo);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' +
                 (patchEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
-                (patchEnabled ? '' : ' disabled') + '>⚡ Patch (takes a few minutes)</button>';
+                (patchEnabled ? '' : ' disabled') + '>⚡ Patch (~30s)</button>';
             container.innerHTML =
                 '<div id="lf-manim-panel" style="padding:16px 20px;background:var(--bg-color);display:flex;flex-direction:column;gap:12px;">' +
                 '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:12px 16px;">' +
@@ -1820,7 +1820,7 @@ a { color: var(--accent-indigo); }
             const t0 = Date.now();
             let tick = null;
             const showElapsed = () => {
-                if (btn) btn.innerHTML = '⚡ Patching… ' + Math.floor((Date.now() - t0) / 1000) + 's (takes a few minutes)';
+                if (btn) btn.innerHTML = '⚡ Patching… ' + Math.floor((Date.now() - t0) / 1000) + 's (~30s typical)';
             };
             if (btn) {
                 btn.disabled = true;
@@ -1828,7 +1828,7 @@ a { color: var(--accent-indigo); }
                 btn.style.cursor = 'wait';
                 tick = setInterval(showElapsed, 1000);
             }
-            showToast(`⚡ Hot-patching Part ${cNum} into Longform Master MP4 (takes a few minutes)…`);
+            showToast(`⚡ Hot-patching Part ${cNum} into Longform Master MP4 (~30s typical)…`);
 
             try {
                 const res = await fetch('/api/beats/patch', {

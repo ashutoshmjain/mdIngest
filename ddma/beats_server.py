@@ -853,43 +853,84 @@ def _h2_patch_clip(ep, clip_num):
             segment_duration=dur,
             error="",
         )
-        work = DDMA_DIR / "scratch" / (ep + "-patch")
-        work.mkdir(parents=True, exist_ok=True)
+        # Issues 190-191: splice-free Patch. The patched clip's freshly
+        # merged segment replaces that clip in the ordered per-clip segment
+        # list; the master is rebuilt with the same stream-copy concat
+        # Assemble Master uses -- no head/tail re-encode (a Part 0 patch
+        # used to re-encode nearly the whole movie). ALL plan clips are
+        # included (hidden or not): Patch preserves the master, it never
+        # drops content the way Assemble's hide-skip does.
         master = _h2_composite_master(ep)
         if master is None or not master.exists():
             return False, ep + " master missing (refused)"
         m_dur = _h2_probe_duration(master)
-        t0 = 0.0
-        for c in clips:
-            if int(c.get("num")) < n:
-                t0 += _h2a.clip_composite_duration(
-                    c, ep, DD_HUB_ROOT if _hub_configured() else None)
-        seg_dur = _h2_probe_duration(seg) or dur
-        t1 = t0 + seg_dur
         parts = []
-        if t0 > 0.05:
-            head = work / ("head_" + str(n) + ".mp4")
-            rh = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(master), "-t", ("%.3f" % t0), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", str(head)], capture_output=True, text=True)
-            if rh.returncode != 0:
-                return False, "head cut failed"
-            parts.append(str(head))
-        parts.append(str(seg))
-        if m_dur is not None and t1 < m_dur - 0.05:
-            tail = work / ("tail_" + str(n) + ".mp4")
-            rt = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", ("%.3f" % t1), "-i", str(master), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", str(tail)], capture_output=True, text=True)
-            if rt.returncode != 0:
-                return False, "tail cut failed"
-            parts.append(str(tail))
+        missing = []
+        for c in clips:
+            cn = int(c.get("num", -1))
+            if cn == n:
+                parts.append(str(seg))
+                continue
+            info = _h2a.inspect_clip_merge_readiness(
+                ep, c, DDMA_DIR, DD_HUB_ROOT)
+            sp = info.get("segment_path")
+            try:
+                ok_sp = bool(info.get("has_segment") and sp
+                             and Path(str(sp)).exists())
+            except Exception:
+                ok_sp = False
+            if not ok_sp:
+                missing.append(cn)
+            else:
+                parts.append(str(sp))
+        if missing:
+            return False, ("patch refused: Part %s merged, but %s ha%s no "
+                           "merged segment -- merge first (%s)") % (
+                n,
+                ", ".join("Part %d" % m for m in sorted(missing)),
+                "s" if len(missing) == 1 else "ve",
+                "; ".join("Part %d" % m for m in sorted(missing)))
+        work = DDMA_DIR / "scratch" / (ep + "-patch")
+        work.mkdir(parents=True, exist_ok=True)
         lst = work / ("splice_" + str(n) + ".txt")
-        _h2a.write_concat_list(parts, str(lst))
-        new_master = work / (ep + "-longform-master-new.mp4")
-        rc = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(new_master)], capture_output=True, text=True, cwd=str(work))
-        if rc.returncode != 0:
+        norm_parts = [str(Path(p).resolve()).replace("\\", "/") for p in parts]
+        _h2a.write_concat_list(norm_parts, str(lst))
+        # Issue 191: the new master is written to a temp file IN THE
+        # DESTINATION directory (same drive as the master), verified, then
+        # atomically replaced within that directory. os.replace across
+        # C:->G: raises WinError 17 on Windows, so the old path (concat to
+        # local scratch + replace onto the hub master) is gone.
+        dest_dir = master.parent
+        tmp_new = dest_dir / (master.name + ".part.mp4")
+        try:
+            if tmp_new.exists():
+                tmp_new.unlink()
+        except OSError:
+            pass
+        rc = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(tmp_new)], capture_output=True, text=True, cwd=str(work))
+        if rc.returncode != 0 or not tmp_new.exists() or tmp_new.stat().st_size <= 0:
+            try:
+                if tmp_new.exists():
+                    tmp_new.unlink()
+            except OSError:
+                pass
             return False, "concat failed: " + (rc.stderr or rc.stdout)[-500:]
-        new_dur = _h2_probe_duration(new_master)
+        new_dur = _h2_probe_duration(tmp_new)
         if new_dur is None or m_dur is None or abs(new_dur - m_dur) > 0.10:
+            try:
+                tmp_new.unlink()
+            except OSError:
+                pass
             return False, "duration gate failed (master %.3f, rebuilt %.3f; refused)" % (m_dur or -1, new_dur or -1)
-        new_master.replace(master)
+        try:
+            os.replace(str(tmp_new), str(master))
+        except Exception as e:
+            try:
+                if tmp_new.exists():
+                    tmp_new.unlink()
+            except OSError:
+                pass
+            return False, "patch finalize failed (old master intact): " + str(e)[:200]
         return True, "Part " + str(n) + " patched into ep " + ep + " master."
     except Exception as e:
         return False, "patch failed: " + str(e)[:300]
