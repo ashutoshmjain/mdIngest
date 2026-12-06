@@ -1826,7 +1826,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     self.send_json({"success": False, "error": _msg}, status=500)
                 return
             try:
-                cmd = [sys.executable, "render_longform_parallel.py", "--patch", str(clip_num)]
+                from venv_python import resolve_python as _resolve_python
+                cmd = [_resolve_python(("manim", "typer")), "render_longform_parallel.py", "--patch", str(clip_num)]
                 res = subprocess.run(cmd, cwd=str(DDMA_DIR), capture_output=True,
                                      text=True, timeout=180)
                 if res.returncode == 0:

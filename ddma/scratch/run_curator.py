@@ -116,6 +116,22 @@ def safe_load_json(file_path, retries=10, delay=0.05):
         raise RuntimeError(f"Unreadable JSON {file_path}: {e}") from e
     return None
 
+def _ddma_python():
+    """Return a Python executable capable of running ddma.py (requires typer).
+
+    Issues 186/187: Delegates to shared ddma/venv_python.py so Cutroom, Beats,
+    Manim, and Cockpit all use the same venv-aware interpreter resolution.
+    """
+    ddma_dir = str(Path(__file__).resolve().parent.parent)
+    if ddma_dir not in sys.path:
+        sys.path.insert(0, ddma_dir)
+    try:
+        from venv_python import resolve_python
+        return resolve_python(("typer",), anchor=__file__)
+    except Exception:
+        return sys.executable
+
+
 def load_settings():
     # Vault first; the local file is only a fallback when the vault is unreachable.
     # Env vars still win over everything (see below).
@@ -1016,7 +1032,7 @@ def _heal_compile_and_mark(pid, cn, rid):
     Shared by heal Case 1 (after a re-download) and Case 2 workers."""
     try:
         plan_file = os.path.join("projects", pid, "plan.json")
-        subprocess.run([sys.executable, "ddma.py", "compile-clip", "--num", str(cn), "--plan-file", plan_file], check=True)
+        subprocess.run([_ddma_python(), "ddma.py", "compile-clip", "--num", str(cn), "--plan-file", plan_file], check=True)
         update_mosaic_job_state(pid, cn, "completed", 100, run_id=rid)
         print(f"[{pid}][Clip {cn}] Auto-healing compilation complete!")
     except Exception as h_err:
@@ -1034,7 +1050,7 @@ def auto_recompile_clip(project_id, clip_num):
             plan_path = os.path.join("projects", project_id, "plan.json")
             print(f"[{project_id}][Clip {clip_num}] Auto re-compiling clip after title/bridge update...")
             subprocess.run([
-                sys.executable, "ddma.py", "compile-clip",
+                _ddma_python(), "ddma.py", "compile-clip",
                 "--num", str(clip_num),
                 "--plan-file", plan_path
             ], check=True)
@@ -1260,13 +1276,13 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
                         break
 
             # Slice fresh audio clip for this specific clip
-            cut_cmd = [sys.executable, "ddma.py", "cut", "--audio", audio_path, "--plan-file", plan_file_path, "--out-dir", "clips", "--num", str(clip_num)]
+            cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_path, "--plan-file", plan_file_path, "--out-dir", "clips", "--num", str(clip_num)]
             res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
             if res_cut.returncode != 0:
                 raise Exception(f"Audio cut failed for Clip {clip_num}: {res_cut.stderr}")
                 
             # Mux clean solid black canvas draft body video (exact audio duration, NO intro/outro cards)
-            mux_draft_cmd = [sys.executable, "ddma.py", "mux-clip", "--num", str(clip_num), "--plan-file", plan_file_path, "--out-dir", "clips"]
+            mux_draft_cmd = [_ddma_python(), "ddma.py", "mux-clip", "--num", str(clip_num), "--plan-file", plan_file_path, "--out-dir", "clips"]
             res_draft = subprocess.run(mux_draft_cmd, capture_output=True, text=True, cwd=".")
             if res_draft.returncode != 0:
                 raise Exception(f"Failed to prepare baseline draft body video for Mosaic: {res_draft.stderr}")
@@ -1481,7 +1497,7 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
         print(f"[{project_id}][Clip {clip_num}] Auto-compiling Master Mosaic video with Intro/Outro cards...")
         try:
             plan_file_path = os.path.join("projects", project_id, "plan.json")
-            comp_master_cmd = [sys.executable, "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_file_path]
+            comp_master_cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_file_path]
             res_comp = subprocess.run(comp_master_cmd, capture_output=True, text=True, cwd=".")
             if res_comp.returncode == 0:
                 print(f"[{project_id}][Clip {clip_num}] Successfully compiled and synced Master Mosaic clip!")
@@ -1699,7 +1715,7 @@ def compile_segments_helper(segments, output_path, audio_source_path):
 def run_transcribe(project_id, audio_path, out_json_path, info_path):
     try:
         print(f"[{project_id}] Background Whisper transcription started on {audio_path}")
-        python_exe = sys.executable
+        python_exe = _ddma_python()
         cmd = [
             python_exe,
             "ddma.py",
@@ -1838,6 +1854,22 @@ def migrate_legacy_files():
 
 
 def get_mosaic_default_prompt():
+    # Issue 184: Hub vault settings.json is authoritative (matching load_settings()
+    # and /get-settings). Only fall back to local settings.json when the vault
+    # file does not exist (hub unreachable); never let stale local ddma/settings.json
+    # shadow the hub vault or the gold factory prompt.
+    vault_path = vault_settings_path()
+    if vault_path and os.path.exists(vault_path):
+        try:
+            v_data = safe_load_json(vault_path)
+            if v_data and isinstance(v_data, dict):
+                prompt = v_data.get("mosaic_default_prompt")
+                if prompt and str(prompt).strip():
+                    return prompt
+        except Exception as ve:
+            print(f"Warning: Failed to load vault settings.json for prompt: {ve}")
+        return get_factory_mosaic_prompt()
+
     settings_path = "settings.json"
     if not os.path.exists(settings_path):
         alt_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "settings.json")
@@ -1848,25 +1880,12 @@ def get_mosaic_default_prompt():
             s_data = safe_load_json(settings_path)
             if s_data and isinstance(s_data, dict):
                 prompt = s_data.get("mosaic_default_prompt")
-                if prompt:
+                if prompt and str(prompt).strip():
                     return prompt
         except Exception as se:
             print(f"Warning: Failed to load settings.json for prompt: {se}")
-            
-    return (
-        "MOTION DESIGN INSTRUCTIONS (YOUTUBE SHORTS - around 150 to 180 seconds long)\n\n"
-        "- Cover the entire timeline of the video with Dan Koe-style motion graphics. Visual coverage must be active and persistent from 0:00 to the very last second with ZERO blank frames.\n\n"
-        "- Maintain uniform graphic density across all segments.\n\n"
-        "- Plan 10 to 12 continuous segments of roughly ~ 15 seconds each, perfectly mapped to the clip length. Each segment renders a dynamic diagrammatic graphic with changing visual steps and text reveals.\n\n"
-        "- Assume background video is a blank black glossy screen (#000000). Keep persistent visuals (animations, conceptual geometry, or text) throughout. Segments must hand off to each other seamlessly like a relay race.\n\n"
-        "--------------------------------------------------\n"
-        "PACING & ANIMATION RULES\n"
-        "--------------------------------------------------\n"
-        "- No static holds beyond 6 seconds. Introduce visual changes or step reveals every 2-4 seconds.\n"
-        "- Use only basic transforms: opacity, position, scale. Keep animations single-property per element.\n"
-        "- Prefer step-based reveals over continuous complex motion. Avoid preset/template animations.\n"
-        "- No gaps in infographic coverage. Zero external asset dependencies."
-    )
+
+    return get_factory_mosaic_prompt()
 
 
 def get_factory_mosaic_prompt():
@@ -3377,7 +3396,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 def run_recompile_clip1(proj_id, p_dir):
                     try:
                         p_file = os.path.join(p_dir, "plan.json")
-                        cmd = [sys.executable, "ddma.py", "compile-clip", "--num", "1", "--plan-file", p_file]
+                        cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", "1", "--plan-file", p_file]
                         print(f"[Update-Title][{proj_id}] Recompiling Clip 1 with new episode title: '{new_title}'")
                         subprocess.run(cmd, capture_output=True, text=True, cwd=".")
                     except Exception as ex:
@@ -4193,13 +4212,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 return
             
             polished_text = None
-            api_key = os.environ.get("GEMINI_API_KEY")
-            if not api_key:
-                settings_path = "settings.json"
-                if os.path.exists(settings_path):
-                    with open(settings_path, "r", encoding="utf-8") as f:
-                        settings = json.load(f)
-                        api_key = settings.get("gemini_api_key")
+            _polish_settings = load_settings()
+            api_key = _polish_settings.get("gemini_api_key")
             if configure_gemini(api_key):
                 try:
                     prompt = (
@@ -4277,12 +4291,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 with open(temp_filepath, "w", encoding="utf-8") as tf:
                     tf.write(text_content)
                 
-                # Determine editor command
-                settings_path = "settings.json"
-                settings = {}
-                if os.path.exists(settings_path):
-                    with open(settings_path, "r", encoding="utf-8") as sf:
-                        settings = json.load(sf)
+                # Determine editor command (vault-first via load_settings)
+                settings = load_settings()
                 
                 editor_cmd = settings.get("external_editor") or os.environ.get("VISUAL") or os.environ.get("EDITOR") or "notepad"
                 
@@ -4401,12 +4411,10 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     except Exception:
                         pass
                 
-                # Check settings
-                settings_path = "settings.json"
-                settings = {}
-                if os.path.exists(settings_path):
-                    with open(settings_path, "r", encoding="utf-8") as f:
-                        settings = json.load(f)
+                # Issue 185: Hub vault settings.json is authoritative (with env overrides
+                # and local fallback only when vault is unreachable). Never let stale local
+                # ddma/settings.json shadow vault Mosaic credentials on /export-to-mosaic.
+                settings = load_settings()
                 
                 api_key = settings.get("mosaic_api_key")
                 agent_id = settings.get("mosaic_agent_id")
@@ -4663,7 +4671,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 else:
                     # If variant file doesn't exist yet, trigger compile-clip with this source
                     print(f"[{project_id}][Clip {clip_num}] Compiling fresh {source} as active master...")
-                    subprocess.run([sys.executable, "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path, "--source", source], check=True)
+                    subprocess.run([_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path, "--source", source], check=True)
                     try:
                         deepdive_clips_dir = resolve_deepdive_publication_clips_dir(ep_num)
                         dest_deepdive = os.path.join(str(deepdive_clips_dir), f"{ep_num}-{clip_num}.mp4")
@@ -4766,14 +4774,14 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 # 1. Re-slice fresh audio from plan.json for this clip only if segments changed or MP3 missing
                 if need_audio_cut and audio_file and os.path.exists(audio_file):
-                    cut_cmd = [sys.executable, "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)]
+                    cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)]
                     print(f"[{project_id}][Clip {clip_num}] Re-slicing fresh audio for Clip {clip_num}: {' '.join(cut_cmd)}")
                     res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
                     if res_cut.returncode != 0:
                         print(f"[{project_id}][Clip {clip_num}] Warning: Audio re-slicing emitted stderr: {res_cut.stderr}")
 
                 # 2. Synchronously compile intro card, equalized master body, and outro curiosity card
-                cmd = [sys.executable, "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path]
+                cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path]
                 if req_source:
                     src_flag = "manim" if req_source in ("infographic", "manim") else "mosaic"
                     cmd.extend(["--source", src_flag])
@@ -4859,9 +4867,9 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             p_info = json.load(f_info)
                     audio_file = get_project_canonical_audio_path(os.path.join("projects", project_id), project_id, p_info)
                     if audio_file and os.path.exists(audio_file):
-                        cut_cmd = [sys.executable, "ddma.py", "cut", "--audio", audio_file, "--plan-file", local_plan_path, "--out-dir", "clips", "--num", str(clip_num)]
+                        cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", local_plan_path, "--out-dir", "clips", "--num", str(clip_num)]
                         subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
-                    cmd = [sys.executable, "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", local_plan_path]
+                    cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", local_plan_path]
                     src = (target_clip.get("visual_source") or "mosaic").lower()
                     cmd.extend(["--source", "manim" if src in ("infographic", "manim") else "mosaic"])
                     proc = subprocess.run(cmd, capture_output=True, text=True, cwd=".")
@@ -5281,7 +5289,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 audio_file = candidate_path
                                 break
                     if audio_file and os.path.exists(audio_file):
-                        subprocess.run([sys.executable, "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)], capture_output=True, text=True)
+                        subprocess.run([_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)], capture_output=True, text=True)
                         mp3_matches = glob.glob(os.path.join("clips", f"{ep_num}-{clip_num}-*.mp3")) + glob.glob(os.path.join("clips", f"{ep_num}-{clip_num}.mp3"))
 
                 audio_path_for_caps = mp3_matches[0] if mp3_matches else None
@@ -5620,7 +5628,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     audio_file = get_project_canonical_audio_path(os.path.join("projects", project_id), project_id, p_info)
                     if not audio_file or not os.path.exists(audio_file):
                         raise Exception(f"Could not locate or slice clip MP3 for Clip {clip_num}")
-                    subprocess.run([sys.executable, "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)], capture_output=True, text=True, cwd=".")
+                    subprocess.run([_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)], capture_output=True, text=True, cwd=".")
                     mp3_matches = _glob.glob(os.path.join("clips", f"{ep_num}-{clip_num}-*.mp3")) + _glob.glob(os.path.join("clips", f"{ep_num}-{clip_num}.mp3"))
                     if not mp3_matches:
                         raise Exception(f"Could not locate or slice clip MP3 for Clip {clip_num}")
@@ -5728,7 +5736,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 _h2_prog(project_id, clip_num, 88, "save")
                 save_plan(project_id, plan_data, expected_rev=rev1)
 
-                cmd_comp = [sys.executable, "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path, "--source", "manim"]
+                cmd_comp = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path, "--source", "manim"]
                 _h2_prog(project_id, clip_num, 90, "compile")
                 _t_comp = time.time()
                 try:

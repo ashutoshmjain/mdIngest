@@ -22,6 +22,7 @@ SCRATCH_DIR = os.path.join(DDMA_ROOT, "scratch")
 if SCRATCH_DIR not in sys.path:
     sys.path.insert(0, SCRATCH_DIR)
 
+import run_curator as _rc
 from run_curator import (
     safe_load_json,
     load_settings,
@@ -49,24 +50,32 @@ class TestMosaicPipelineRecovery(unittest.TestCase):
             except Exception:
                 pass
 
+    def _without_live_vault(self):
+        from unittest import mock
+        return mock.patch.object(
+            _rc, "vault_settings_path",
+            return_value=os.path.join(self.test_dir, "_isolated_vault", "settings.json"),
+        )
+
     def test_prompt_update_dynamic_loading(self):
         """Verifies that changing settings.json immediately updates prompt without caching or restart."""
         prompt_v1 = "PROMPT V1: Test motion graphics"
         prompt_v2 = "PROMPT V2: Updated Koe style instructions"
 
-        # Write version 1
-        with open("settings.json", "w", encoding="utf-8") as f:
-            json.dump({"mosaic_default_prompt": prompt_v1}, f)
+        with self._without_live_vault():
+            # Write version 1
+            with open("settings.json", "w", encoding="utf-8") as f:
+                json.dump({"mosaic_default_prompt": prompt_v1}, f)
 
-        loaded_v1 = get_mosaic_default_prompt()
-        self.assertEqual(loaded_v1, prompt_v1)
+            loaded_v1 = get_mosaic_default_prompt()
+            self.assertEqual(loaded_v1, prompt_v1)
 
-        # Mutate settings to version 2 (simulating user edit)
-        with open("settings.json", "w", encoding="utf-8") as f:
-            json.dump({"mosaic_default_prompt": prompt_v2}, f)
+            # Mutate settings to version 2 (simulating user edit)
+            with open("settings.json", "w", encoding="utf-8") as f:
+                json.dump({"mosaic_default_prompt": prompt_v2}, f)
 
-        loaded_v2 = get_mosaic_default_prompt()
-        self.assertEqual(loaded_v2, prompt_v2)
+            loaded_v2 = get_mosaic_default_prompt()
+            self.assertEqual(loaded_v2, prompt_v2)
 
     def test_safe_load_json_resilience_to_missing_and_corrupt_files(self):
         """Verifies safe_load_json gracefully handles missing files and syntax glitches without raising."""
@@ -90,13 +99,14 @@ class TestMosaicPipelineRecovery(unittest.TestCase):
             "- Cover the entire timeline with ZERO blank frames.\n"
             "- Strong Outro: Final segment must conclude with active summary diagram."
         )
-        with open("settings.json", "w", encoding="utf-8") as f:
-            json.dump({"mosaic_default_prompt": sample_prompt}, f)
+        with self._without_live_vault():
+            with open("settings.json", "w", encoding="utf-8") as f:
+                json.dump({"mosaic_default_prompt": sample_prompt}, f)
 
-        full_prompt = build_mosaic_prompt_with_context(
-            title="Meta Muse vs Apple PCC",
-            transcript="Stateless versus stateful architectures in agentic AI."
-        )
+            full_prompt = build_mosaic_prompt_with_context(
+                title="Meta Muse vs Apple PCC",
+                transcript="Stateless versus stateful architectures in agentic AI."
+            )
 
         self.assertIn("ZERO blank frames", full_prompt)
         self.assertIn("Strong Outro", full_prompt)

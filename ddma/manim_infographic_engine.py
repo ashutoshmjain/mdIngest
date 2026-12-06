@@ -768,10 +768,12 @@ def render_manim_infographic_mp4(
 
     print(f"[Manim Engine] Compiling {len(scenes)} scenes (pure white on #000000 black) via ManimCE...")
     
+    from venv_python import resolve_python as _resolve_python
+    manim_py = _resolve_python(("manim",))
     rendered_clips = []
     for idx, cls_name in enumerate(scene_classes):
         cmd_manim = [
-            sys.executable, "-m", "manim",
+            manim_py, "-m", "manim",
             "-qh",
             "--format=mp4",
             "-o", f"scene_{idx + 1:02d}.mp4",

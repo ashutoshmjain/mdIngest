@@ -502,8 +502,10 @@ def compile_single_scene(clip_num: int, class_name: str, ep_num: str = "248") ->
         pp_parts.append(existing_pp)
     env["PYTHONPATH"] = os.pathsep.join(pp_parts)
 
+    from venv_python import resolve_python as _resolve_python
+    manim_py = _resolve_python(("manim",))
     cmd = [
-        sys.executable, "-m", "manim", "render",
+        manim_py, "-m", "manim", "render",
         "-r", "740,740",
         "--fps", "15",
         "--format", "mp4",

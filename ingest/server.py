@@ -206,6 +206,18 @@ def _ensure_mdserve_running(port: int = 3000, wait_timeout: float = 60.0):
         return False, str(e)
 
 
+def _resolve_suite_python(required_modules=("typer",)):
+    """Issues 186/187: resolve a capable venv Python for Cutroom/Beats/ddma.py."""
+    try:
+        ddma_dir = str(PROJECT_ROOT / "ddma")
+        if ddma_dir not in sys.path:
+            sys.path.insert(0, ddma_dir)
+        from venv_python import resolve_python
+        return resolve_python(required_modules, anchor=str(PROJECT_ROOT / "ddma" / "venv_python.py"))
+    except Exception:
+        return sys.executable
+
+
 def _ensure_curator_running():
     """Starts Cutroom/Curator (:8000) if not already serving. Never restarts an existing server."""
     global ddma_curator_process
@@ -221,7 +233,7 @@ def _ensure_curator_running():
         return False, err
     try:
         ddma_curator_process = subprocess.Popen(
-            [sys.executable, str(curator_script)],
+            [_resolve_suite_python(("typer",)), str(curator_script)],
             cwd=str(ddma_dir),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -249,7 +261,7 @@ def _ensure_beats_running():
         return False, err
     try:
         beats_studio_process = subprocess.Popen(
-            [sys.executable, str(beats_script)],
+            [_resolve_suite_python(("manim",)), str(beats_script)],
             cwd=str(ddma_dir),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -3535,7 +3547,7 @@ def seed_ddma_project_if_missing(clean_id: str) -> str:
             if cli_script.exists() and dest_audio_path.exists() and trans_json_dest.exists():
                 try:
                     cmd = [
-                        sys.executable, str(cli_script), "plan",
+                        _resolve_suite_python(("typer",)), str(cli_script), "plan",
                         "--audio", str(dest_audio_path),
                         "--transcription", str(trans_json_dest),
                         "--episode-title", episode_title,

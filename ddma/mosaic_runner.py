@@ -172,8 +172,9 @@ def initiate_mosaic_run(clip_num, force=False):
         print(f"Draft video {file_path} not found. Running ddma.py mux-clip...")
         env = dict(os.environ)
         env["PATH"] = f"/home/antigravity/.local/bin:{env.get('PATH', '')}"
+        from venv_python import resolve_python as _resolve_python
         res = subprocess.run([
-            sys.executable, "ddma.py", "mux-clip",
+            _resolve_python(("typer",)), "ddma.py", "mux-clip",
             "--num", str(clip_num),
             "--plan-file", plan_file,
             "--out-dir", CLIPS_DIR
@@ -316,8 +317,9 @@ def download_and_compile(clip_num):
     # Compile final clip with title intro & mux
     env = dict(os.environ)
     env["PATH"] = f"/home/antigravity/.local/bin:{env.get('PATH', '')}"
+    from venv_python import resolve_python as _resolve_python
     cmd = [
-        sys.executable, "ddma.py", "compile-clip",
+        _resolve_python(("typer",)), "ddma.py", "compile-clip",
         "--num", str(clip_num),
         "--plan-file", plan_file,
         "--source", "mosaic",
