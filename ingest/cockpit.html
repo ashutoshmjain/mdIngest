@@ -3542,7 +3542,7 @@ if __name__ == '__main__':
             closeStingPopover();
             await savePodcastEditToServer(edit);
             renderPodcastStudioView(currentPodcastData);
-            showToast(`Added sting @ ${{Math.round((edit.stings[edit.stings.length - 1].at) * 10) / 10}s`);
+            showToast(`Added sting @ ${Math.round((edit.stings[edit.stings.length - 1].at) * 10) / 10}s`);
         }
 
         function closeStingPopover() {
