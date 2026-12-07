@@ -1398,17 +1398,21 @@ def _h2_composite_durations(clean_ep: str,
         if not _rid:
             return {}
     out: Dict[int, float] = {}
+    try:
+        _ddma_dir = SCRIPT_DIR
+    except Exception:
+        _ddma_dir = None
     for clip in clips:
         try:
             c_num = int(clip.get("num"))
         except Exception:
             return {}
         try:
-            dur, src = spec_h2.clip_composite_duration_explained(
-                clip, clean_ep, hub)
+            dur, src = spec_h2.clip_longform_duration_explained(
+                clip, clean_ep, _ddma_dir, hub)
         except Exception:
             return {}
-        if src != "run-file-probe":
+        if src not in ("run-file-probe", "merged-segment"):
             return {}
         try:
             dur_f = float(dur)

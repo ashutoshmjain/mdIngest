@@ -97,7 +97,7 @@ class TestIssue179ColdCacheAndGeometry(unittest.TestCase):
         _write(hub_seg, seg_bytes)
         hub_sc = self.hub / "episodes" / EP / f"{EP}-{clip_num}-segment.json"
         sidecar = {
-            "version": 1,
+            "version": 2,
             "segment_size": len(seg_bytes),
             "segment_sha256": "deadbeef",
             "segment_duration": 151.0,
@@ -110,6 +110,8 @@ class TestIssue179ColdCacheAndGeometry(unittest.TestCase):
                 "manim_size": 8937528,
                 "design_sha": "windows-storyboard-sha",
                 "expected_duration": 150.59,
+                "strip": {"on": True, "status": "no_trailing_sting",
+                          "end": None, "trim": 0.0},
             },
         }
         hub_sc.write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
@@ -401,7 +403,7 @@ class TestIssue179ProvenanceAdoption(unittest.TestCase):
         _write(hub_run, b"hub-mosaic-run-p11")
         _write(hub_manim, b"hub-vertical-manim-p11")
         _write(hub_sc, json.dumps({
-            "version": 1,
+            "version": 2,
             "segment_size": hub_seg.stat().st_size,
             "segment_sha256": "p11sha",
             "segment_duration": 2.0,
@@ -414,6 +416,8 @@ class TestIssue179ProvenanceAdoption(unittest.TestCase):
                 "manim_size": 123456,
                 "design_sha": "p11design",
                 "expected_duration": 2.0,
+                "strip": {"on": True, "status": "no_trailing_sting",
+                          "end": None, "trim": 0.0},
             },
         }).encode("utf-8"))
 

@@ -73,6 +73,15 @@ MOSAIC_SRC_SIZE = 1080    # run artifact body render, scaled exact, NEVER croppe
 CHROME_FRAMERATE = 30
 SEGMENT_CODEC = ("libx264", "veryfast", 20)  # codec, preset, crf (trial)
 
+# Issue 195: trailing music sting strip (longform excludes the final sting;
+# shorts/Mosaic runs keep it). Cut at the sting start (or last speech +
+# natural tail when the sting timing is unprovable); never clip speech.
+STING_STRIP_TAIL_S = 0.35       # natural tail after last speech (fallback cut)
+STING_STRIP_VIDEO_FADE_S = 0.5  # baked video-only fade-out at segment end
+STING_STRIP_AUDIO_FADE_S = 0.1  # anti-click audio fade-out (audio only)
+STING_STRIP_MIN_S = 1.0         # trailing music shorter than this is ignored
+SEGMENT_SIDECAR_VERSION = 2     # v2: inputs fingerprint carries strip keys
+
 # Captions band (below the strip, karaoke yellow current word; trial sizes —
 # half the too-big early sample — baked in, never per-clip).
 CAPTION_FONT_SIZE = 28
@@ -226,6 +235,154 @@ def clip_composite_duration_explained(clip, ep=None, dd_hub_root=None,
         if probed is not None:
             return probed, "run-file-probe"
     return clip_ground_zero_duration(clip), "segments-fallback (no run file)"
+
+
+def clip_strip_toggle(clip):
+    """Per-clip "Strip final sting" toggle (Issue 195). Default ON.
+
+    Absent/None/True -> True (strip); explicit False -> keep full Mosaic
+    length. Persisted on the plan clip dict by /api/beats/set_strip_final_sting.
+    """
+    v = (clip or {}).get("strip_final_sting", True)
+    if v is None:
+        return True
+    return bool(v)
+
+
+def detect_trailing_sting_trim(clip, run_duration=None, run_path=None,
+                               probe=None):
+    """Decide the longform end for a clip with a trailing music sting.
+
+    Returns a dict: {status, toggle_on, sting_start, longform_end,
+    trim_seconds, run_duration, detail} where status is one of:
+      "strip"             trailing sting proven, cut at sting start
+                          (or last speech + tail, whichever is earlier)
+      "no_trailing_sting" last plan segment is not music (unchanged)
+      "ambiguous_overlap" sting starts at/before last speech (report,
+                          never cut speech)
+      "unproven"         missing run/words/timing (report, no cut)
+      "off"              toggle OFF (keep full Mosaic length)
+
+    Never guesses: without plan proof the segment is left full-length.
+    """
+    info = {"status": "unproven", "toggle_on": clip_strip_toggle(clip),
+            "sting_start": None, "longform_end": None, "trim_seconds": 0.0,
+            "run_duration": None, "detail": ""}
+    if not info["toggle_on"]:
+        info["status"] = "off"
+        info["detail"] = "strip toggle OFF — keeping full Mosaic length"
+        return info
+    segs = (clip or {}).get("segments") or []
+    last = (segs[-1] or {}) if segs else {}
+    if not segs or str(last.get("type") or "").lower() != "music" \
+            or not last.get("music_file"):
+        info["status"] = "no_trailing_sting"
+        info["detail"] = "no trailing music segment in plan"
+        return info
+    if not any(str((s or {}).get("type") or "").lower() == "audio"
+               and float((s or {}).get("duration") or 0) > 0
+               for s in segs[:-1]):
+        info["detail"] = "trailing music but no speech segments before it"
+        return info
+    sting_len = float(last.get("duration") or 0)
+    if sting_len < STING_STRIP_MIN_S:
+        info["detail"] = ("trailing music too short to strip "
+                          "(%.2fs)" % sting_len)
+        return info
+    run_dur = run_duration
+    if (run_dur is None or not run_dur > 0) and run_path is not None:
+        try:
+            run_dur = probe_run_duration(str(run_path), probe=probe)
+        except Exception:
+            run_dur = None
+    if run_dur is None or not run_dur > 0:
+        info["detail"] = "Mosaic run duration unknown (no run file)"
+        return info
+    info["run_duration"] = round(float(run_dur), 3)
+    sting_start = float(run_dur) - sting_len
+    if not (0 < sting_start < float(run_dur)):
+        info["detail"] = "sting start outside run bounds"
+        return info
+    info["sting_start"] = round(sting_start, 3)
+    words = (clip or {}).get("_caption_words") or []
+    last_end = None
+    try:
+        ends = [float(w.get("end")) for w in words
+                if w.get("end") is not None]
+        last_end = max(ends) if ends else None
+    except Exception:
+        last_end = None
+    if last_end is None:
+        info["detail"] = "no caption word timings to guard speech"
+        return info
+    if sting_start < float(last_end):
+        info["status"] = "ambiguous_overlap"
+        info["detail"] = ("trailing sting starts at %.2fs but last speech "
+                          "ends at %.2fs — refusing to cut speech"
+                          % (sting_start, float(last_end)))
+        return info
+    end = min(sting_start, float(last_end) + STING_STRIP_TAIL_S)
+    info["status"] = "strip"
+    info["longform_end"] = round(end, 3)
+    info["trim_seconds"] = round(float(run_dur) - end, 3)
+    info["detail"] = ("cut at %.2fs (sting %.2fs, last speech %.2fs), "
+                      "trimming %.2fs" % (end, sting_start, float(last_end),
+                                         float(run_dur) - end))
+    return info
+
+
+def clip_longform_duration_explained(clip, ep=None, ddma_dir=None,
+                                     dd_hub_root=None, probe=None):
+    """Longform duration for chapters/timeline: the merged SEGMENT decides.
+
+    Prefers the probed merged-segment file (post-strip length) when one
+    exists; else the run-file probe; else the segments fallback. Read-only.
+    """
+    c_num = None
+    try:
+        c_num = int((clip or {}).get("num"))
+    except Exception:
+        pass
+    if c_num is not None and ddma_dir is not None:
+        try:
+            seg = resolve_existing_clip_segment_path(
+                str(ddma_dir), ep, c_num, dd_hub_root)
+            if seg is not None:
+                d = probe_run_duration(seg, probe=probe)
+                if d is not None and d > 0:
+                    return float(d), "merged-segment"
+        except Exception:
+            pass
+    dur, src = clip_composite_duration_explained(
+        clip, ep, dd_hub_root, probe=probe)
+    return dur, src
+
+
+def patch_expected_master_duration(m_dur, old_seg_dur, new_seg_dur):
+    """Expected rebuilt-master duration for Patch (Issue 195).
+
+    The rebuilt master swaps one segment: expected = old master - old
+    segment + new segment. Returns None when any input is unknown (the
+    caller then falls back to the legacy same-duration gate).
+    """
+    try:
+        if m_dur is None or old_seg_dur is None or new_seg_dur is None:
+            return None
+        return float(m_dur) - float(old_seg_dur) + float(new_seg_dur)
+    except Exception:
+        return None
+
+
+def _strip_fp_key(strip_info):
+    """Small JSON-stable strip summary for fingerprints/sidecars."""
+    try:
+        s = strip_info or {}
+        return {"on": bool(s.get("toggle_on")),
+                "status": str(s.get("status") or ""),
+                "end": s.get("longform_end"),
+                "trim": s.get("trim_seconds", 0.0)}
+    except Exception:
+        return {"on": True, "status": "unproven", "end": None, "trim": 0.0}
 
 
 class StaleRun(Exception):
@@ -542,7 +699,7 @@ def _hub_segment_adoptable_legacy(hub_seg_path, hub_sidecar, has_manim,
 
 
 def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
-                   art_is_vertical=False):
+                   art_is_vertical=False, strip_end_s=None):
     """Filter graph for clip n (Spec H2 XXIX / Issue 163: no karaoke ASS
     captions in the longform; the two 740x740 boxes sit at y=130, 10px
     below the 1920x120 host strip).
@@ -563,6 +720,23 @@ def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
     if total <= 0:
         raise ValueError("segment_filter: total_clips must be positive "
                          "(derived from the episode plan, never hardcoded)")
+    try:
+        strip_end = float(strip_end_s) if strip_end_s is not None else None
+    except Exception:
+        strip_end = None
+    strip_suffix = ""
+    strip_audio = ""
+    if (strip_end is not None and strip_end > STING_STRIP_VIDEO_FADE_S
+            and STING_STRIP_VIDEO_FADE_S > 0):
+        # Issue 195 transition: baked video-only fade-out at the stripped
+        # segment end (the next segment hard-starts; Assemble/Patch stay
+        # stream-copy). Audio gets only a 100ms anti-click fade; the fade
+        # softens the hard cut, never covers content.
+        strip_suffix = ",fade=t=out:st=%.3f:d=%.3f" % (
+            strip_end - STING_STRIP_VIDEO_FADE_S, STING_STRIP_VIDEO_FADE_S)
+        strip_audio = (";[2:a]afade=t=out:st=%.3f:d=%.3f[aout]" % (
+            max(0.0, strip_end - STING_STRIP_AUDIO_FADE_S),
+            STING_STRIP_AUDIO_FADE_S))
     # V2 ruling: center is N/total with N = the clip number; clip 0
     # (the intro) shows no center text. Beats Studio numbers the
     # parts 0-based, so clip 1 reads "1/21" on its segment.
@@ -583,8 +757,10 @@ def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
             f"drawtext=fontfile='{CHROME_LABEL_FONTFILE}':"
             f"fontsize={CHROME_LABEL_FONTSIZE}:"
             f"fontcolor={CHROME_LABEL_COLOR}:"
-            f"text='{center}':x=(w-text_w)/2:y={CHROME_LABEL_Y},"
-            "format=yuv420p[v]")
+            f"text='{center}':x=(w-text_w)/2:y={CHROME_LABEL_Y}"
+            + strip_suffix +
+            ",format=yuv420p[v]"
+            + strip_audio)
 
 
 def resolve_segment_inputs(ep, clip_num, run_id, manim_artifact_path,
@@ -619,13 +795,17 @@ def resolve_segment_inputs(ep, clip_num, run_id, manim_artifact_path,
 
 def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
                       filter_sidecar_path=None, total_clips=None,
-                      mask_legacy_stage_text_px=0, art_is_vertical=False):
+                      mask_legacy_stage_text_px=0, art_is_vertical=False,
+                      strip_end_s=None):
     """Describe the per-clip ffmpeg build (no execution — manual trigger only).
 
     Writes the vf_{n}.txt sidecar holding the filter graph (trial naming) and
-    returns the argv list. Audio: run artifact's, unchanged (-map 2:a?).
-    total_clips is the episode's clip count from the plan (threaded through
-    from the caller, never hardcoded) for the per-clip center footer text.
+    returns the argv list. Audio: run artifact's, unchanged (-map 2:a?) —
+    or [aout] with only a 100ms anti-click fade when strip_end_s is set
+    (Issue 195). total_clips is the episode's clip count from the plan
+    (threaded through from the caller, never hardcoded) for the per-clip
+    center footer text. duration_s is the SEGMENT length (post-strip target
+    when stripping); -t cuts both panes at the same frame.
     """
     if total_clips is None:
         raise ValueError("build_segment_cmd: total_clips is required "
@@ -635,9 +815,16 @@ def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
     sidecar.write_text(
         segment_filter(clip_num, total_clips,
                        mask_legacy_stage_text_px=mask_legacy_stage_text_px,
-                       art_is_vertical=art_is_vertical),
+                       art_is_vertical=art_is_vertical,
+                       strip_end_s=strip_end_s),
         encoding="utf-8")
     codec, preset, crf = SEGMENT_CODEC
+    try:
+        _strip_on = (strip_end_s is not None
+                     and float(strip_end_s) > STING_STRIP_VIDEO_FADE_S)
+    except Exception:
+        _strip_on = False
+    audio_map = "[aout]" if _strip_on else "2:a?"
     return ["ffmpeg", "-y",
             "-loop", "1", "-framerate", str(CHROME_FRAMERATE),
             "-i", inputs["chrome"],
@@ -645,7 +832,7 @@ def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
             "-i", inputs["run"],
             "-stream_loop", "-1", "-i", inputs["strip"],
             "-filter_complex_script", str(sidecar),
-            "-map", "[v]", "-map", "2:a?",
+            "-map", "[v]", "-map", audio_map,
             "-t", str(duration_s),
             "-c:v", codec, "-preset", preset, "-crf", str(crf),
             "-c:a", "aac", str(out_path)]
@@ -852,6 +1039,15 @@ def _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
     except Exception:
         fp["expected_duration"] = 0.0
     try:
+        # Issue 195: the strip choice + computed end invalidate old
+        # full-length segments (toggle flip or newly proven sting).
+        _rp = str(run_p) if run_p else None
+        fp["strip"] = _strip_fp_key(
+            detect_trailing_sting_trim(clip or {}, run_path=_rp))
+    except Exception:
+        fp["strip"] = {"on": True, "status": "unproven",
+                       "end": None, "trim": 0.0}
+    try:
         if manim_p and is_vertical_manim_video(manim_p):
             fp["art_crop"] = VERTICAL_ART_CROP_TAG
     except Exception:
@@ -918,7 +1114,7 @@ def _write_segment_sidecar(ddma_dir, ep, c_num, segment_path, duration, inputs_f
         seg_sha = h.hexdigest()
     except Exception:
         pass
-    sidecar = {"version": 1, "segment_size": seg_size, "segment_sha256": seg_sha,
+    sidecar = {"version": SEGMENT_SIDECAR_VERSION, "segment_size": seg_size, "segment_sha256": seg_sha,
                "segment_duration": duration, "inputs": inputs_fp}
     try:
         with open(_segment_sidecar_path(ddma_dir, ep, c_num), "w", encoding="utf-8") as f:
@@ -964,7 +1160,9 @@ def _hub_segment_fresh_for_cold_clone(hub_seg_path, hub_sidecar, inputs_fp, mani
     try:
         if not hub_seg_path or not hub_sidecar or not isinstance(hub_sidecar, dict):
             return False
-        if not os.path.exists(str(hub_seg_path)):
+        if int((hub_sidecar or {}).get("version", 1)) < SEGMENT_SIDECAR_VERSION:
+            # Pre-strip sidecar (v1): the hub segment may still carry the
+            # trailing sting — never adopt it as merged (Issue 195).
             return False
         if os.path.getsize(str(hub_seg_path)) != int(hub_sidecar.get("segment_size", -1)):
             return False
@@ -977,7 +1175,8 @@ def _hub_segment_fresh_for_cold_clone(hub_seg_path, hub_sidecar, inputs_fp, mani
             return False
         if cur_manim.endswith("-infographic.mp4"):
             return False
-        for k in ("ep", "clip", "run_name", "run_size", "expected_duration"):
+        for k in ("ep", "clip", "run_name", "run_size", "expected_duration",
+                 "strip"):
             if sc_in.get(k) != inputs_fp.get(k):
                 return False
         return True
@@ -1008,6 +1207,21 @@ def _hub_segment_verified_from_sidecar(hub_seg_path, hub_sidecar, dd_hub_root,
             return False, "sidecar ep/clip mismatch"
         if _is_stale_vertical_sidecar(hub_sidecar, manim_p):
             return False, "stale pre-crop vertical segment"
+
+        if int((hub_sidecar or {}).get("version", 1)) < SEGMENT_SIDECAR_VERSION:
+            return False, ("sidecar predates sting-strip (v1) — "
+                            "re-merge to strip the trailing sting")
+        # Issue 195: the strip choice is user state, not machine state — a
+        # hub segment built with a different strip setting must not verify.
+        try:
+            _truth_run = resolve_clip_run_path(ep, clip, dd_hub_root)
+            _cur_strip = _strip_fp_key(detect_trailing_sting_trim(
+                clip, run_path=str(_truth_run) if _truth_run else None))
+        except Exception:
+            _cur_strip = None
+        if _cur_strip is None or sc_in.get("strip") != _cur_strip:
+            return False, ("strip setting changed since sidecar "
+                            "(toggle or sting proof) — re-merge")
 
         # If the plan explicitly names a mosaic_run_id, require the sidecar to
         # match that run_id so a newly triggered Mosaic run is never masked.
@@ -1191,6 +1405,14 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
     has_segment = seg_p is not None
     seg_mtime = seg_p.stat().st_mtime if has_segment else None
     seg_dur = probe_run_duration(seg_p) if has_segment else None
+    try:
+        sting_strip = detect_trailing_sting_trim(
+            clip or {}, run_path=str(run_p) if run_p else None)
+    except Exception:
+        sting_strip = {"status": "unproven", "toggle_on": True,
+                      "sting_start": None, "longform_end": None,
+                      "trim_seconds": 0.0, "run_duration": None,
+                      "detail": "strip detection failed"}
 
     # A merged segment is fresh if it exists, matches content, and its local
     # filter sidecar (when serving local) uses the captionless Spec H2 XXIX layout.
@@ -1274,6 +1496,7 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
         "segment_mtime": seg_mtime,
         "segment_duration": seg_dur,
         "segment_fresh": segment_fresh,
+        "sting_strip": sting_strip,
         "ready": bool(merge_state == "merged"),
         "merge_state": merge_state,
         "provenance": provenance,
@@ -1347,6 +1570,39 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
 
     art_is_vertical = is_vertical_manim_video(manim_p)
 
+    # Duration comes from the Mosaic run file via ffprobe (Spec H2 §2 / A3)
+    dur = probe_run_duration(inputs["run"], probe=probe)
+    if dur is None or dur <= 0:
+        dur = clip_composite_duration(clip, ep, str(eff_hub_root),
+                                      run_path=inputs["run"], probe=probe)
+    if dur is None or dur <= 0:
+        raise RuntimeError(f"clip {c_num}: could not probe positive duration from run {inputs['run']}")
+
+    # Issue 195: strip the trailing music sting for the longform (shorts
+    # keep it). seg_target is what BOTH panes + audio are cut to.
+    try:
+        strip_info = detect_trailing_sting_trim(
+            clip, run_duration=float(dur))
+    except Exception as se:
+        strip_info = {"status": "unproven", "toggle_on": True,
+                      "sting_start": None, "longform_end": None,
+                      "trim_seconds": 0.0, "run_duration": None,
+                      "detail": "strip detection failed: %s" % se}
+    seg_target = float(dur)
+    strip_end = None
+    if strip_info.get("status") == "strip" and strip_info.get("longform_end"):
+        seg_target = float(strip_info["longform_end"])
+        strip_end = float(strip_info["longform_end"])
+        if not (0 < seg_target < float(dur)):
+            # Degenerate: never cut to nothing; keep full length loudly.
+            strip_info = dict(strip_info, status="unproven",
+                              longform_end=None, trim_seconds=0.0,
+                              detail=("computed end %.2fs outside run "
+                                      "(0, %.2fs) — keeping full length"
+                                      % (seg_target, float(dur))))
+            seg_target = float(dur)
+            strip_end = None
+
     # Hub-first Phase 0: adopt, don't re-render. A local segment of the
     # expected duration with no fingerprint yet gets stamped and treated as
     # merged. Explicit merge path only -- viewing never adopts (read-only).
@@ -1362,23 +1618,18 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
             _adopt_fp = {}
         try:
             _adopt_dur = probe_run_duration(str(_adopt_seg), probe=probe)
-            _adopt_exp = clip_composite_duration(clip, ep, str(eff_hub_root), run_path=inputs["run"], probe=probe)
+            _adopt_exp = seg_target
             if (_adopt_dur and _adopt_exp and abs(_adopt_dur - _adopt_exp) <= 1.0):
                 _write_segment_sidecar(ddma_dir, ep, c_num, str(_adopt_seg), _adopt_dur, _adopt_fp,
                                       str(eff_hub_root))
                 return {"status": "merged", "clip_num": c_num, "segment_path": str(_adopt_seg),
                         "duration": round(float(_adopt_dur), 3), "run_duration": round(float(_adopt_exp), 3),
-                        "run_id": run_id, "manim_path": str(manim_p), "adopted": True}
+                        "run_id": run_id, "manim_path": str(manim_p), "adopted": True,
+                        "sting_strip": strip_info}
         except Exception:
             pass
 
-    # Duration comes from the Mosaic run file via ffprobe (Spec H2 §2 / A3)
-    dur = probe_run_duration(inputs["run"], probe=probe)
-    if dur is None or dur <= 0:
-        dur = clip_composite_duration(clip, ep, str(eff_hub_root),
-                                      run_path=inputs["run"], probe=probe)
-    if dur is None or dur <= 0:
-        raise RuntimeError(f"clip {c_num}: could not probe positive duration from run {inputs['run']}")
+
 
     # Hub-first Phase 1 (corrected): NO reuse shortcut inside merge. An
     # explicit merge always rebuilds -- retrigger flows re-render the
@@ -1426,10 +1677,11 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
 
     sidecar = work_dir / f"vf_{c_num}.txt"
     cmd = build_segment_cmd(
-        ep, c_num, inputs, dur, str(tmp_seg),
+        ep, c_num, inputs, seg_target, str(tmp_seg),
         filter_sidecar_path=str(sidecar), total_clips=int(total_clips),
         mask_legacy_stage_text_px=legacy_mask_px,
-        art_is_vertical=art_is_vertical)
+        art_is_vertical=art_is_vertical,
+        strip_end_s=strip_end)
 
     if on_progress:
         on_progress(25, "merging Manim + Mosaic segment")
@@ -1449,7 +1701,7 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
 
     # Atomic replace into canonical per-clip segment path
     tmp_seg.replace(dest_seg)
-    seg_dur = probe_run_duration(dest_seg, probe=probe) or dur
+    seg_dur = probe_run_duration(dest_seg, probe=probe) or seg_target
     try:
         _stamp_fp = _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, inputs["run"])
     except Exception:
@@ -1468,6 +1720,7 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
         "run_duration": round(float(dur), 3),
         "run_id": run_id,
         "manim_path": str(manim_p),
+        "sting_strip": strip_info,
     }
 
 

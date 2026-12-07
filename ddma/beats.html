@@ -1095,6 +1095,20 @@ a { color: var(--accent-indigo); }
                     statusLine = 'Manim ready' + (stageNote ? ' - ' + stageNote : '') + ' - ' + escapeHtml(ep + '-' + cNum + '-manim.mp4');
                 }
             }
+            let stripHtml = '';
+            const stripInfo = (mergeStatus && mergeStatus.sting_strip) || null;
+            if (stripInfo && stripInfo.status && stripInfo.status !== 'no_trailing_sting') {
+                if (stripInfo.status === 'strip' || stripInfo.status === 'off') {
+                    const trimTxt = (typeof stripInfo.trim_seconds === 'number') ? ('\u2212' + stripInfo.trim_seconds.toFixed(2) + 's') : '';
+                    const stripOn = !!stripInfo.toggle_on;
+                    const stripTitle = stripOn
+                        ? ('Longform excludes the trailing music sting on next merge (' + trimTxt + '). Uncheck to keep the full Mosaic length.')
+                        : 'Keeping the full Mosaic length (trailing sting included). Check to strip it on next merge.';
+                    stripHtml = '<label style="display:inline-flex;align-items:center;gap:6px;font-size:0.8rem;font-weight:700;color:var(--text-main);cursor:pointer;" title="' + escapeHtml(stripTitle) + '"><input type="checkbox" ' + (stripOn ? 'checked' : '') + ' onchange="triggerStripToggle(' + cNum + ', this.checked)" style="width:15px;height:15px;accent-color:var(--primary);">Strip final sting' + (trimTxt ? ' (' + trimTxt + ')' : '') + '</label>';
+                } else {
+                    stripHtml = '<span style="font-size:0.78rem;color:var(--text-muted);" title="' + escapeHtml(stripInfo.detail || '') + '">Strip final sting: ' + escapeHtml(stripInfo.status === 'ambiguous_overlap' ? 'left intact (overlaps speech — see Cutroom)' : (stripInfo.detail || stripInfo.status)) + '</span>';
+                }
+            }
             const headHtml = hasManim
                 ? ('<div style="font-size:1rem;font-weight:800;color:var(--text-main);margin-bottom:4px;">' + escapeHtml(title) + '</div>' +
                    (focusHtml ? '<div style="font-size:0.84rem;color:var(--text-main);">' + focusHtml + '</div>' : '') +
@@ -1138,6 +1152,7 @@ a { color: var(--accent-indigo); }
                 '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">' +
                 '<button type="button" id="btn-design-this-clip" onclick="designArtifacts(' + "'clip'" + ')" style="background:var(--primary);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">Design this clip</button>' +
                 mergeBtnHtml +
+                stripHtml +
                 '</div></div>' +
                 '<div id="lf-manim-patch-bar" style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
                 patchBtnHtml +
@@ -1153,6 +1168,22 @@ a { color: var(--accent-indigo); }
 
 
 
+        async function triggerStripToggle(cNum, on) {
+            const c = normClipNum(cNum);
+            try {
+                const res = await fetch('/api/beats/set_strip_final_sting', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ep: beatsEpisode(), clip_num: c, strip: !!on })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) throw new Error((data && data.error) || ('HTTP ' + res.status));
+                showToast(data.strip ? ('Part ' + c + ' will strip the final sting on next merge — segment marked stale, Re-merge to apply.') : ('Part ' + c + ' will keep the full Mosaic length — segment marked stale, Re-merge to apply.'));
+            } catch (e) {
+                showToast('Strip toggle failed: ' + e.message);
+            }
+            try { selectLfChapter(c, false, true); } catch (e2) {}
+        }
         async function triggerClipMerge(clipNum) {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(clipNum != null ? clipNum : lfActiveClipNum);

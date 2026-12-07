@@ -193,6 +193,7 @@ H2_ASSEMBLE_SEQ = [0]
 H2_CLIP_MERGE_LOCK = threading.Lock()
 H2_CLIP_MERGE_ACTIVE = set()
 H2_HIDE_LOCK = threading.Lock()
+H2_STRIP_LOCK = threading.Lock()
 H2_CLIP_MERGE_OUTCOMES = {}  # (str(ep), int(clip_num)) -> dict
 
 
@@ -833,6 +834,13 @@ def _h2_patch_clip(ep, clip_num):
         t_clip = next((c for c in clips if str(c.get("num")) == str(n)), None)
         if t_clip is None:
             return False, "clip " + str(n) + " not in episode_" + ep + " plan (refused, never substituted)"
+        try:
+            _pre_patch = _h2a.inspect_clip_merge_readiness(
+                ep, t_clip, DDMA_DIR, DD_HUB_ROOT)
+            _old_seg = _pre_patch.get("segment_duration")
+            _old_seg_dur = float(_old_seg) if _old_seg else None
+        except Exception:
+            _old_seg_dur = None
         merge_res = _h2a.merge_clip_segment(
             ep=ep,
             clip=t_clip,
@@ -916,11 +924,30 @@ def _h2_patch_clip(ep, clip_num):
                 pass
             return False, "concat failed: " + (rc.stderr or rc.stdout)[-500:]
         new_dur = _h2_probe_duration(tmp_new)
-        if new_dur is None or m_dur is None or abs(new_dur - m_dur) > 0.10:
+        # Issue 195: the rebuilt master may INTENTIONALLY differ (a
+        # stripped sting shortens it). Expect old master - old segment +
+        # new segment; only refuse a deviation from THAT. Falls back to
+        # the legacy same-duration gate when the old segment is unknown.
+        try:
+            _exp_new = _h2a.patch_expected_master_duration(
+                m_dur, _old_seg_dur, dur)
+            _gate_ok = (new_dur is not None and _exp_new is not None
+                        and abs(float(new_dur) - float(_exp_new)) <= 0.10)
+            if _exp_new is None:
+                _gate_ok = (new_dur is not None and m_dur is not None
+                            and abs(float(new_dur) - float(m_dur)) <= 0.10)
+        except Exception:
+            _gate_ok, _exp_new = False, None
+        if not _gate_ok:
             try:
                 tmp_new.unlink()
             except OSError:
                 pass
+            if _exp_new is not None:
+                return False, ("duration gate failed (master %.3f, rebuilt %.3f, "
+                                "expected %.3f after Part %d %.2fs -> %.2fs; refused)"
+                                % (m_dur or -1, new_dur or -1, _exp_new, n,
+                                   _old_seg_dur or -1, dur or -1))
             return False, "duration gate failed (master %.3f, rebuilt %.3f; refused)" % (m_dur or -1, new_dur or -1)
         try:
             os.replace(str(tmp_new), str(master))
@@ -1584,6 +1611,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     "segment_mtime": segment_mtime,
                     "segment_duration": readiness.get("segment_duration"),
                 "hidden": _h2a.clip_hidden_from_longform(_t_clip),
+                    "sting_strip": readiness.get("sting_strip"),
                     "has_manim": bool(readiness.get("has_manim")),
                     "has_mosaic_run": bool(readiness.get("has_mosaic_run")),
                     "run_id": readiness.get("run_id"),
@@ -1661,8 +1689,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             import spec_h2_composite_assembler as spec_h2
             chapters, cursor = [], 0.0
             for c in clips:
-                dur, src = spec_h2.clip_composite_duration_explained(
-                    c, ep, DD_HUB_ROOT)
+                dur, src = spec_h2.clip_longform_duration_explained(
+                    c, ep, DDMA_DIR, DD_HUB_ROOT)
                 chapters.append({"clip_num": c.get("num"),
                                  "title": c.get("title", f"Part {c.get('num')}"),
                                  "start": round(cursor, 3),
@@ -2142,6 +2170,71 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"success": False, "error": f"hide flag write failed: {e}"}, status=500)
                 return
             self.send_json({"success": True, "ep": ep, "clip_num": clip_num, "hidden": hidden})
+            return
+        if path == "/api/beats/set_strip_final_sting":
+            # Spec Issue 195: per-clip "Strip final sting" toggle for the
+            # longform merge. Persists "strip_final_sting" on the episode
+            # plan clip dict (default ON when absent — only an explicit
+            # False keeps the full Mosaic length). Flipping the toggle
+            # changes the merge inputs fingerprint, so the segment reads
+            # stale and Re-merge applies. Refuses unknown clips.
+            ep = clean_ep(data.get("ep") or H2_EPISODE)
+            if _h2_refused(ep):
+                self.send_json(_h2_refused(ep), status=400)
+                return
+            try:
+                clip_num = int(data.get("clip_num", -1))
+            except ValueError:
+                self.send_json({"success": False, "error": "bad clip_num"}, status=400)
+                return
+            strip = data.get("strip", True)
+            strip = False if strip is False or str(strip).lower() in ("0", "false", "no", "off") else True
+            try:
+                # Hub-first: the loader prefers the hub plan, so the flag
+                # must be written where the loader reads (else the toggle
+                # is silently masked). Refuse hub writes under a foreign
+                # lease instead of forking the plan.
+                _hub_plan = _hub_path("episodes", str(ep), "plan.json")
+                _local_plan = DDMA_DIR / "projects" / ("episode_" + str(ep)) / "plan.json"
+                plan_path = (_hub_plan if (_hub_plan is not None
+                                            and _hub_plan.exists())
+                             else _local_plan)
+                if plan_path == _hub_plan:
+                    try:
+                        _writes_ok = hub_lease.writes_allowed()
+                    except Exception:
+                        _writes_ok = True
+                    if not _writes_ok:
+                        self.send_json({"success": False, "ep": ep, "clip_num": clip_num,
+                                        "error": "hub is read-only under a foreign lease (toggle refused, nothing written)"},
+                                       status=409)
+                        return
+                with H2_STRIP_LOCK:
+                    raw = plan_path.read_text(encoding="utf-8")
+                    plan = json.loads(raw)
+                    clips = plan if isinstance(plan, list) else plan.get("clips", [])
+                    target = None
+                    for _c in clips:
+                        try:
+                            if int(_c.get("num", -1)) == clip_num:
+                                target = _c
+                                break
+                        except (ValueError, TypeError):
+                            continue
+                    if target is None:
+                        self.send_json({"success": False, "ep": ep, "clip_num": clip_num,
+                                        "error": f"clip {clip_num} not in episode_{ep} plan (refused, never substituted)"},
+                                       status=404)
+                        return
+                    target["strip_final_sting"] = strip
+                    unit = 4 if ("\n    {" in raw or "\n    \"" in raw) else 2
+                    tmp = plan_path.with_name(plan_path.name + ".tmp")
+                    tmp.write_text(json.dumps(plan, indent=unit), encoding="utf-8")
+                    tmp.replace(plan_path)
+            except Exception as e:
+                self.send_json({"success": False, "error": f"strip flag write failed: {e}"}, status=500)
+                return
+            self.send_json({"success": True, "ep": ep, "clip_num": clip_num, "strip": strip})
             return
         if path == "/api/beats/assemble_master":
             # Spec H2 XXVII Part B: Stitch the already-merged per-clip segments,
