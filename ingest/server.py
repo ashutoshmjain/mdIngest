@@ -2587,7 +2587,9 @@ def generate_sting_flow_preview(clean_id: str, sting_file: str, at_sec: float, p
     preview_dir = get_episode_podcast_dir(clean_id) / "previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
     clean_stem = re.sub(r'[^a-zA-Z0-9_-]', '_', Path(sting_file).stem)
-    out_file = preview_dir / f"flow_{int(at_sec * 100)}_{clean_stem}.mp3"
+    # Issue 192: window is part of the cache key so a 3.5/8 popover preview
+    # never reuses a stale default-window (15/15) render.
+    out_file = preview_dir / f"flow_{int(at_sec * 100)}_{clean_stem}_p{pre_sec:g}q{post_sec:g}.mp3"
 
     # Check if this is the outro conclusion sting at the very end of the speech track
     is_outro_ending = (at_sec >= total_dur - 3.0) or ("conclusion" in sting_file and at_sec >= total_dur - 45.0)
@@ -5064,7 +5066,16 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 at_sec = float(params.get("at", ["0"])[0])
             except ValueError:
                 at_sec = 0.0
-            preview_file = generate_sting_flow_preview(clean_id, sting_file, at_sec)
+            # Issue 192: popover preview window (defaults preserve old behavior).
+            def _window(key, default):
+                try:
+                    v = float(params.get(key, [str(default)])[0])
+                except (ValueError, TypeError):
+                    return default
+                return min(30.0, max(1.0, v))
+            preview_file = generate_sting_flow_preview(
+                clean_id, sting_file, at_sec,
+                pre_sec=_window("pre", 15.0), post_sec=_window("post", 15.0))
             if preview_file and preview_file.exists():
                 self.serve_media_file(preview_file)
             else:

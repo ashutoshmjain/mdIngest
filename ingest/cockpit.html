@@ -905,6 +905,78 @@
             color: #ef4444;
         }
 
+        /* Issue 192: sting anchor popover (inline, not a browser prompt). */
+        #sting-popover {
+            position: fixed;
+            z-index: 9999;
+            width: 340px;
+            background: #ffffff;
+            border: 1px solid #c7d2fe;
+            border-radius: 10px;
+            box-shadow: 0 8px 28px rgba(30, 27, 75, 0.25);
+            padding: 12px 14px;
+            display: none;
+            flex-direction: column;
+            gap: 8px;
+            font-size: 0.8rem;
+            color: #1e1b4b;
+        }
+        #sting-popover .sting-pop-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        #sting-popover select {
+            flex: 1;
+            min-width: 0;
+            font-size: 0.75rem;
+            padding: 4px 6px;
+            border: 1px solid #c7d2fe;
+            border-radius: 6px;
+        }
+        #sting-pop-strip {
+            position: relative;
+            height: 26px;
+            background: #eef2ff;
+            border: 1px solid #c7d2fe;
+            border-radius: 6px;
+            cursor: pointer;
+            overflow: hidden;
+        }
+        #sting-pop-strip .sting-pop-tick {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 1px;
+            background: #c7d2fe;
+        }
+        #sting-pop-marker {
+            position: absolute;
+            top: -2px;
+            bottom: -2px;
+            width: 3px;
+            background: #ef4444;
+            border-radius: 2px;
+            cursor: ew-resize;
+        }
+        #sting-popover .sting-nudge-btn {
+            font-family: var(--font-mono);
+            font-size: 0.7rem;
+            padding: 2px 8px;
+            border: 1px solid #c7d2fe;
+            border-radius: 6px;
+            background: #eef2ff;
+            cursor: pointer;
+        }
+        #sting-popover .sting-nudge-btn:hover {
+            background: #e0e7ff;
+        }
+        #sting-pop-time {
+            font-family: var(--font-mono);
+            font-weight: 800;
+        }
+
         .tx-sting-label:hover {
             text-decoration: underline;
         }
@@ -1636,7 +1708,7 @@
                             <button class="btn-cmd" id="btn-body-undo" onclick="undoLastCut()" disabled title="Undo most recent cut">
                                 <span>↩️</span> Undo
                             </button>
-                            <button class="btn-cmd" onclick="promptAddCustomSting()" title="Manually place a sting at cursor/timestamp">
+                            <button class="btn-cmd" id="btn-add-sting" onclick="openStingPopover()" title="Place a sting at highlighted text — time resolves from the transcript">
                                 <span>🎵</span> + Add Sting
                             </button>
                         </div>
@@ -3010,6 +3082,7 @@ if __name__ == '__main__':
                 if (!res.ok) return;
                 const data = await res.json();
                 currentPodcastData = data;
+                maybeReresolveStings();
 
                 renderPodcastStudioView(data);
                 renderPodcastRightDeck(data);
@@ -3266,39 +3339,383 @@ if __name__ == '__main__':
             renderPodcastStudioView(currentPodcastData);
         }
 
-        async function promptAddCustomSting() {
+        /* STING_ANCHOR_PURE:BEGIN */
+        /* Pure anchor math for Issue 192 (no DOM) -- unit-tested in node. */
+        function stingAnchorFromWord(words, idx) {
+            const w = words[idx];
+            const gap = idx > 0 ? (w.start - words[idx - 1].end) : 0;
+            const snapped = gap > 0.35;
+            const resolved = snapped ? words[idx - 1].end : w.start;
+            return {
+                word: w.word,
+                word_index: idx,
+                word_start: w.start,
+                gap_before: Math.max(0, gap),
+                snapped_to_pause: snapped,
+                base_seconds: w.start,
+                resolved_seconds: Math.max(0, resolved),
+                offset: Math.max(0, resolved) - w.start
+            };
+        }
+        function stingAnchorEstimate(fraction, audioDuration) {
+            if (!(audioDuration > 0) || !(fraction >= 0)) return null;
+            const f = Math.min(1, Math.max(0, fraction));
+            return {
+                word: "",
+                word_index: -1,
+                word_start: 0,
+                gap_before: 0,
+                snapped_to_pause: false,
+                base_seconds: f * audioDuration,
+                resolved_seconds: f * audioDuration,
+                offset: 0,
+                estimated: true
+            };
+        }
+        function reresolveStingAnchor(anchor, words) {
+            if (!anchor || !words || words.length === 0) {
+                return { found: false,
+                         resolved_seconds: anchor ? anchor.resolved_seconds : 0 };
+            }
+            if (anchor.estimated || anchor.word_index < 0) {
+                // Estimate anchors carry no word to map -- keep stored time.
+                return { found: false,
+                         resolved_seconds: anchor.resolved_seconds };
+            }
+            let idx = -1;
+            const hint = words[anchor.word_index];
+            if (hint && hint.word === anchor.word) {
+                idx = anchor.word_index;
+            } else {
+                for (let i = 0; i < words.length; i++) {
+                    if (words[i].word === anchor.word) { idx = i; break; }
+                }
+            }
+            if (idx < 0) {
+                return { found: false,
+                         resolved_seconds: anchor.resolved_seconds };
+            }
+            const r = stingAnchorFromWord(words, idx);
+            return { found: true,
+                     resolved_seconds: Math.max(0, r.base_seconds + (anchor.offset || 0)),
+                     word_index: idx,
+                     snapped_to_pause: r.snapped_to_pause };
+        }
+        /* STING_ANCHOR_PURE:END */
+
+        let stingPop = null; // active popover state, null when closed.
+
+        function stingAnchorBadge(a) {
+            if (a.estimated) return 'estimate — no word alignment';
+            if (a.snapped_to_pause) return 'snapped to pause';
+            return 'word start';
+        }
+
+        function ensureStingPopover() {
+            let pop = document.getElementById('sting-popover');
+            if (pop) return pop;
+            pop = document.createElement('div');
+            pop.id = 'sting-popover';
+            pop.innerHTML =
+                '<div class="sting-pop-row"><strong>🎵 Add sting at text</strong>' +
+                '<span id="sting-pop-anchor-text" style="color:#6b7280;font-size:0.72rem;"></span></div>' +
+                '<div class="sting-pop-row"><select id="sting-pop-sting"></select></div>' +
+                '<div class="sting-pop-row"><span>⏱ <span id="sting-pop-time">0.0s</span></span>' +
+                '<span id="sting-pop-badge" style="color:#6b7280;font-size:0.72rem;"></span></div>' +
+                '<div id="sting-pop-strip" title="Click or drag to move the sting marker">' +
+                '<div id="sting-pop-ticks" style="position:absolute;inset:0;"></div>' +
+                '<div id="sting-pop-marker"></div></div>' +
+                '<div class="sting-pop-row"><button class="sting-nudge-btn" data-nudge="-0.5">−0.5</button>' +
+                '<button class="sting-nudge-btn" data-nudge="-0.1">−0.1</button>' +
+                '<button class="sting-nudge-btn" data-nudge="0.1">+0.1</button>' +
+                '<button class="sting-nudge-btn" data-nudge="0.5">+0.5</button>' +
+                '<button class="sting-nudge-btn" id="sting-pop-play">▶ preview −3s</button></div>' +
+                '<div class="sting-pop-row" style="justify-content:flex-end;">' +
+                '<button class="sting-nudge-btn" id="sting-pop-cancel">Cancel</button>' +
+                '<button class="sting-nudge-btn" id="sting-pop-add" style="background:#4f46e5;color:#fff;border-color:#4f46e5;">Add sting</button></div>';
+            document.body.appendChild(pop);
+            pop.querySelectorAll('[data-nudge]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    if (!stingPop) return;
+                    stingPop.resolved = Math.max(0, stingPop.resolved + parseFloat(btn.dataset.nudge));
+                    stingPop.offset = stingPop.resolved - stingPop.base;
+                    stingPopRefresh();
+                });
+            });
+            pop.querySelector('#sting-pop-play').addEventListener('click', stingPopPreview);
+            pop.querySelector('#sting-pop-cancel').addEventListener('click', closeStingPopover);
+            pop.querySelector('#sting-pop-add').addEventListener('click', stingPopAdd);
+            const strip = pop.querySelector('#sting-pop-strip');
+            const seekEvt = (ev) => {
+                if (!stingPop) return;
+                const r = strip.getBoundingClientRect();
+                const frac = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+                stingPop.resolved = frac * stingPop.maxT;
+                stingPop.offset = stingPop.resolved - stingPop.base;
+                stingPopRefresh();
+            };
+            strip.addEventListener('pointerdown', (ev) => {
+                strip.setPointerCapture(ev.pointerId);
+                seekEvt(ev);
+                const move = (e2) => seekEvt(e2);
+                const up = () => {
+                    strip.removeEventListener('pointermove', move);
+                    strip.removeEventListener('pointerup', up);
+                };
+                strip.addEventListener('pointermove', move);
+                strip.addEventListener('pointerup', up);
+            });
+            return pop;
+        }
+
+        function stingPopRefresh() {
+            const pop = document.getElementById('sting-popover');
+            if (!pop || !stingPop) return;
+            pop.querySelector('#sting-pop-time').textContent =
+                stingPop.resolved.toFixed(1) + 's';
+            pop.querySelector('#sting-pop-badge').textContent =
+                stingAnchorBadge(stingPop.anchorKind);
+            pop.querySelector('#sting-pop-marker').style.left =
+                (100 * stingPop.resolved / Math.max(0.01, stingPop.maxT)) + '%';
+        }
+
+        function stingPopPreview() {
+            if (!stingPop || !selectedEpisode) return;
+            if (typeof currentFlowAudio !== 'undefined' && currentFlowAudio && !currentFlowAudio.paused) {
+                try { currentFlowAudio.pause(); } catch (e) {}
+            }
+            if (stingPop.audio) {
+                try { stingPop.audio.pause(); } catch (e) {}
+                stingPop.audio = null;
+            }
+            const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
+            const stash = document.querySelector('#sting-pop-play');
+            const url = `/api/podcast/preview_flow?filename=${encodeURIComponent(cleanId)}` +
+                `&sting=${encodeURIComponent(stingPop.stingFile)}` +
+                `&at=${encodeURIComponent(stingPop.resolved.toFixed(2))}&pre=3.5&post=8`;
+            const audio = new Audio(url);
+            stingPop.audio = audio;
+            if (stash) stash.textContent = '⏳ mixing…';
+            audio.oncanplay = () => {
+                if (stash) stash.textContent = '⏹ stop';
+                try { audio.play(); } catch (e) {}
+            };
+            const done = () => {
+                if (stash) stash.textContent = '▶ preview −3s';
+                if (stingPop) stingPop.audio = null;
+            };
+            audio.onended = done;
+            audio.onerror = () => {
+                done();
+                showToast('Preview failed to mix');
+            };
+        }
+
+        async function stingPopAdd() {
+            if (!stingPop || !currentPodcastData) return;
+            const sel = document.querySelector('#sting-pop-sting');
+            const stingFile = sel ? sel.value : stingPop.stingFile;
+            const edit = currentPodcastData.edit || { cuts: [], stings: [] };
+            edit.stings = edit.stings || [];
+            const a = stingPop.anchor;
+            edit.stings.push({
+                id: 'sting_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+                at: Math.round(stingPop.resolved * 100) / 100,
+                music_file: stingFile,
+                mode: 'overlay_duck',
+                duck_db: -14,
+                duration: 5.5,
+                anchor: {
+                    episode: (selectedEpisode.filename || '').replace('.md', '').replace(/^_/, ''),
+                    text: a.text,
+                    context: a.context,
+                    word: a.word,
+                    word_index: a.word_index,
+                    word_start: a.word_start,
+                    base_seconds: stingPop.base,
+                    resolved_seconds: Math.round(stingPop.resolved * 100) / 100,
+                    offset: Math.round(stingPop.offset * 100) / 100,
+                    estimated: !!a.estimated,
+                    snapped_to_pause: !!a.snapped_to_pause
+                }
+            });
+            closeStingPopover();
+            await savePodcastEditToServer(edit);
+            renderPodcastStudioView(currentPodcastData);
+            showToast(`Added sting @ ${{Math.round((edit.stings[edit.stings.length - 1].at) * 10) / 10}s`);
+        }
+
+        function closeStingPopover() {
+            const pop = document.getElementById('sting-popover');
+            if (pop) pop.style.display = 'none';
+            if (stingPop && stingPop.audio) {
+                try { stingPop.audio.pause(); } catch (e) {}
+            }
+            stingPop = null;
+        }
+
+        function openStingPopover() {
             if (!currentPodcastData) return;
             const stings = currentPodcastData.available_stings || [];
             if (stings.length === 0) {
                 showToast("No music stings found in ddma/music/");
                 return;
             }
-            const stingNames = stings.map((s, i) => `${i + 1}. ${s.filename}`).join('\n');
-            const chosen = prompt(`Select a music sting:\n\n${stingNames}\n\nEnter number (1-${stings.length}):`, "1");
-            if (!chosen) return;
-            const idx = parseInt(chosen, 10) - 1;
-            if (idx < 0 || idx >= stings.length) return;
-
-            const timeStr = prompt("Enter timestamp in seconds to place this sting (e.g. 120.5):", "30.0");
-            if (!timeStr) return;
-            const timeVal = parseFloat(timeStr);
-            if (isNaN(timeVal) || timeVal < 0) return;
-
-            const edit = currentPodcastData.edit || { cuts: [], stings: [] };
-            edit.stings = edit.stings || [];
-            edit.stings.push({
-                id: 'sting_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-                at: timeVal,
-                music_file: stings[idx].filename,
-                mode: 'overlay_duck',
-                duck_db: -14,
-                duration: 5.5
+            const words = currentPodcastData.words || [];
+            const fullText = currentPodcastData.full_text || '';
+            // Anchor = highlight first, caret word second. Never ask for seconds.
+            let anchor = null, anchorText = '', anchorContext = '';
+            const paper = document.getElementById('podcast-transcript-paper');
+            if (selectedWordRange && selectedWordRange.count > 0) {
+                anchorText = selectedWordRange.text || '';
+                if (words.length > 0) {
+                    let idx = words.findIndex(w => w.start >= selectedWordRange.start - 0.01);
+                    if (idx < 0) idx = words.length - 1;
+                    const r = stingAnchorFromWord(words, idx);
+                    anchor = Object.assign({ text: anchorText }, r);
+                    anchorContext = words.slice(Math.max(0, idx - 3), idx + 4).map(w => w.word).join(' ');
+                }
+            } else {
+                const sel = window.getSelection();
+                if (sel && sel.rangeCount > 0) {
+                    const range = sel.getRangeAt(0);
+                    let node = range.startContainer;
+                    const el = node.nodeType === 3 ? node.parentElement : node;
+                    const wordEl = el && el.closest ? el.closest('.tx-word') : null;
+                    if (wordEl && words.length > 0) {
+                        const idx = Math.max(0, parseInt(wordEl.dataset.idx || '0', 10));
+                        const r = stingAnchorFromWord(words, Math.min(idx, words.length - 1));
+                        anchorText = wordEl.textContent || r.word;
+                        anchor = Object.assign({ text: anchorText }, r);
+                        anchorContext = words.slice(Math.max(0, idx - 3), idx + 4).map(w => w.word).join(' ');
+                    }
+                }
+            }
+            let estimated = false, audioDur = 0, frac = 0;
+            if (!anchor) {
+                if (words.length > 0) {
+                    showToast("Highlight text in the transcript first");
+                    return;
+                }
+                // No alignment: estimate by transcript proportion (no transcription is started here).
+                const sel = window.getSelection();
+                if (!sel || sel.rangeCount === 0 || !paper) {
+                    showToast("Highlight text in the transcript first");
+                    return;
+                }
+                try {
+                    const range = sel.getRangeAt(0);
+                    const pre = range.cloneRange();
+                    pre.selectNodeContents(paper);
+                    pre.setEnd(range.startContainer, range.startOffset);
+                    const paperLen = (paper.innerText || '').length || 1;
+                    frac = Math.min(1, Math.max(0, pre.toString().length / paperLen));
+                } catch (e) {
+                    showToast("Highlight text in the transcript first");
+                    return;
+                }
+                anchorText = sel.toString().slice(0, 60) || '(selection)';
+                estimated = true;
+            }
+            const pop = ensureStingPopover();
+            const selEl = pop.querySelector('#sting-pop-sting');
+            selEl.innerHTML = '';
+            stings.forEach((s, i) => {
+                const o = document.createElement('option');
+                o.value = s.filename;
+                o.textContent = `${i + 1}. ${s.filename}`;
+                selEl.appendChild(o);
             });
-
-            await savePodcastEditToServer(edit);
-            renderPodcastStudioView(currentPodcastData);
-            showToast(`Added sting: ${stings[idx].filename} @ ${timeVal}s`);
+            pop.querySelector('#sting-pop-anchor-text').textContent =
+                '“' + (anchorText || anchor.text || '').slice(0, 60) + '”';
+            const show = (audioDuration) => {
+                let resolved, base, maxT, kind;
+                if (anchor) {
+                    resolved = anchor.resolved_seconds;
+                    base = anchor.base_seconds;
+                    const lastEnd = words.length > 0 ? words[words.length - 1].end : resolved + 5;
+                    maxT = Math.max(lastEnd, resolved + 5);
+                    kind = anchor;
+                } else {
+                    const est = stingAnchorEstimate(frac, audioDuration);
+                    if (!est) {
+                        showToast("Could not determine audio length for the estimate");
+                        return;
+                    }
+                    anchor = Object.assign({ text: anchorText, context: '', estimated: true }, est);
+                    resolved = est.resolved_seconds;
+                    base = est.base_seconds;
+                    maxT = audioDuration;
+                    kind = anchor;
+                }
+                stingPop = {
+                    anchor: anchor, anchorKind: kind, base: base,
+                    resolved: resolved, offset: resolved - base,
+                    stingFile: selEl.value, audio: null, maxT: maxT,
+                    estimated: !!kind.estimated
+                };
+                // Mini-map: word-boundary ticks when aligned, plain strip otherwise.
+                const ticks = pop.querySelector('#sting-pop-ticks');
+                ticks.innerHTML = '';
+                if (words.length > 0) {
+                    const step = Math.max(1, Math.floor(words.length / 240));
+                    for (let i = 0; i < words.length; i += step) {
+                        const t = document.createElement('div');
+                        t.className = 'sting-pop-tick';
+                        t.style.left = (100 * words[i].start / maxT) + '%';
+                        ticks.appendChild(t);
+                    }
+                }
+                const btn = document.getElementById('btn-add-sting');
+                const r = btn ? btn.getBoundingClientRect() : { right: 400, top: 200 };
+                pop.style.display = 'flex';
+                pop.style.left = Math.max(8, Math.min(window.innerWidth - 360, r.right + 8)) + 'px';
+                pop.style.top = Math.max(8, Math.min(window.innerHeight - 320, r.top)) + 'px';
+                stingPopRefresh();
+            };
+            if (anchor) {
+                show(0);
+            } else {
+                const audioUrl = currentPodcastData.audio_url;
+                if (!audioUrl) {
+                    showToast("No episode audio available for the estimate");
+                    return;
+                }
+                const probe = new Audio(audioUrl);
+                probe.onloadedmetadata = () => show(probe.duration || 0);
+                probe.onerror = () => showToast("Could not read audio length for the estimate");
+            }
         }
+
+        function maybeReresolveStings() {
+            try {
+                const data = currentPodcastData;
+                if (!data || !(data.words || []).length) return;
+                const edit = data.edit;
+                if (!edit || !Array.isArray(edit.stings)) return;
+                let dirty = 0;
+                edit.stings.forEach(s => {
+                    if (!s || !s.anchor) return; // legacy stings: untouched.
+                    const rr = reresolveStingAnchor(s.anchor, data.words);
+                    if (rr.found && Math.abs(rr.resolved_seconds - s.at) > 0.5) {
+                        s.at = Math.round(rr.resolved_seconds * 100) / 100;
+                        s.anchor.resolved_seconds = s.at;
+                        s.anchor.word_index = rr.word_index;
+                        s.anchor.snapped_to_pause = rr.snapped_to_pause;
+                        dirty++;
+                    }
+                });
+                if (dirty > 0) {
+                    savePodcastEditToServer(edit).then(() => {
+                        renderPodcastStudioView(currentPodcastData);
+                        showToast(`Re-resolved ${dirty} sting${dirty === 1 ? '' : 's'} to edited transcript`);
+                    });
+                }
+            } catch (e) {
+                console.error("sting re-resolve failed:", e);
+            }
+        }
+
 
         async function savePodcastEditToServer(editObj) {
             if (!selectedEpisode) return;
