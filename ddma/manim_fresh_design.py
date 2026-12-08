@@ -726,6 +726,19 @@ def fetch_episode_equations(ep_num, cache_path=None, refresh=False):
                 entry["tex"] = tex
         if _is_broken_equation_norm(entry.get("norm", "")) and entry.get("tex"):
             entry["norm"] = _tex_to_readable_norm(entry["tex"])
+        if not isinstance(entry.get("renderable"), bool):
+            _tex_m = entry.get("tex")
+            if _tex_m:
+                _ok_m, _why_m = tex_renderability(_tex_m)
+            else:
+                _ok_m, _why_m = False, "no TeX source"
+            entry["renderable"] = bool(_ok_m)
+            entry["unsupported"] = None if _ok_m else _why_m
+            try:
+                with open(cache_path, "w", encoding="utf-8") as _cf:
+                    json.dump(catalog, _cf, ensure_ascii=False, indent=1)
+            except Exception:
+                pass
         if not _is_broken_equation_norm(entry.get("norm", "")):
             cleaned_catalog.append(entry)
     return cleaned_catalog
@@ -1671,9 +1684,9 @@ def split_tex_rows(tex):
             if word in ('left', 'right'):
                 depth += 1 if word == 'left' else -1
                 i = k
-                if k < n and tex[k] in '([{':
-                    i = k + 1
-                elif k < n and tex[k] == '.':
+                # Issue 199: consume the delimiter after \left/\right
+                # (opening AND closing) so it never leaks into depth.
+                if k < n and tex[k] in '([{)}]|.':
                     i = k + 1
                 continue
             if word in ('begin', 'end'):
@@ -1870,6 +1883,11 @@ def _normalize_katex_to_mathtext(tex):
     command aliases) into matplotlib-mathtext equivalents so the SVG renderer
     supports the full subset accepted by _katex_validate."""
     out = str(tex or '').strip()
+    # 0. Brace annotations (@B@underbrace/@B@overbrace): matplotlib
+    # mathtext has no extensible horizontal brace, so emulate with
+    # @B@underset/@B@overset + @B@underline/@B@overline. Labels survive
+    # verbatim (never substituted, never deleted).
+    out = _translate_brace_annotations(out)
     # 1. Convert environments (\begin{pmatrix}...\end{pmatrix}, etc.), innermost first
     env_pat = re.compile(r'\\begin\{([A-Za-z*]+)\}([\s\S]*?)\\end\{\1\}')
     while True:
@@ -1919,6 +1937,171 @@ def _normalize_katex_to_mathtext(tex):
     for pat, rep in cmd_aliases:
         out = re.sub(pat, rep, out)
     return out
+
+
+def _read_braced(s, i, cmd_name):
+    """Read a {...} group starting at s[i]; return (inner, next_index)."""
+    assert s[i] == '{', (cmd_name, i)
+    depth, j = 0, i
+    while j < len(s):
+        if s[j] == '{':
+            depth += 1
+        elif s[j] == '}':
+            depth -= 1
+            if depth == 0:
+                return s[i + 1:j], j + 1
+        j += 1
+    raise RuntimeError(
+        "Manim formula renderer does not support '%s' — unbalanced braces; pick an equation without it."
+        % cmd_name)
+
+
+def _translate_braces_once(tex):
+    """Translate one layer of \\underbrace/\\overbrace; return (changed, tex)."""
+    out, i, changed = [], 0, False
+    while i < len(tex):
+        cmd = None
+        for _c in ('underbrace', 'overbrace'):
+            if tex.startswith('\\' + _c, i):
+                _after = i + 1 + len(_c)
+                if _after >= len(tex) or not tex[_after].isalpha():
+                    cmd = _c
+                    break
+        if cmd is None:
+            out.append(tex[i])
+            i += 1
+            continue
+        j = i + 1 + len(cmd)
+        while j < len(tex) and tex[j] in ' 	':
+            j += 1
+        if j >= len(tex) or tex[j] != '{':
+            out.append(tex[i])
+            i += 1
+            continue
+        body, k = _read_braced(tex, j, '\\' + cmd)
+        label, k2 = '', k
+        kk = k
+        while kk < len(tex) and tex[kk] in ' 	':
+            kk += 1
+        if kk < len(tex) and tex[kk] in '_^':
+            kk2 = kk + 1
+            while kk2 < len(tex) and tex[kk2] in ' 	':
+                kk2 += 1
+            if kk2 < len(tex) and tex[kk2] == '{':
+                label, k2 = _read_braced(tex, kk2, '\\' + cmd)
+            elif kk2 < len(tex) and tex[kk2] == '\\':
+                t = kk2 + 1
+                while t < len(tex) and tex[t].isalpha():
+                    t += 1
+                label, k2 = tex[kk2:t], t
+            elif kk2 < len(tex):
+                label, k2 = tex[kk2], kk2 + 1
+        if cmd == 'underbrace':
+            inner = '\\underline{%s}' % body
+            repl = ('\\underset{%s}{%s}' % (label, inner)) if label else inner
+        else:
+            inner = '\\overline{%s}' % body
+            repl = ('\\overset{%s}{%s}' % (label, inner)) if label else inner
+        out.append(repl)
+        i = k2
+        changed = True
+    return changed, ''.join(out)
+
+
+def _translate_brace_annotations(tex):
+    """Translate all \\underbrace/\\overbrace to mathtext-safe stacking.
+
+    Runs to a fixpoint (bounded) so nested annotations translate too.
+    Labels are copied verbatim.
+    """
+    for _ in range(10):
+        changed, tex = _translate_braces_once(tex)
+        if not changed:
+            break
+    return tex
+
+
+def tex_renderability(tex):
+    """Renderability preflight using the SAME capability the SVG renderer
+    uses (KaTeX gate + mathtext normalizer). Returns (True, None) or
+    (False, reason-naming-the-construct). No files, no render.
+    """
+    try:
+        _katex_validate(tex)
+    except Exception as exc:
+        # KaTeX names the offender at the END of its message
+        # ("ParseError: ... No such environment: foo ..."), so keep
+        # the tail, single-lined, instead of the head stack.
+        _tail = ' '.join(str(exc).split())[-220:]
+        return (False, 'katex gate rejected TeX: %s' % _tail)
+    try:
+        _normalize_katex_to_mathtext(tex)
+    except RuntimeError as exc:
+        msg = str(exc)
+        if msg.startswith('Manim formula renderer does not support '):
+            return (False, msg)
+        return (False, 'Manim formula renderer does not support an equation construct: %s' % msg[:120])
+    except Exception as exc:
+        return (False, 'Manim formula renderer cannot normalize TeX: %s' % str(exc)[:120])
+    return (True, None)
+
+
+def annotate_catalog_renderability(catalog, ep_num=None):
+    """Mark each catalog entry with renderable/unsupported (in place).
+
+    Uses tex_renderability (gate + normalizer = the renderer front end),
+    so the picker marks match what the renderer accepts. Entries without
+    a resolvable TeX source are marked not-renderable (no silent fallback
+    later). Returns the catalog.
+    """
+    for idx, entry in enumerate(catalog or []):
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get('renderable'), bool):
+            continue
+        tex = entry.get('tex') or resolve_catalog_tex(entry, idx=idx, ep_num=ep_num)
+        if not tex:
+            entry['renderable'] = False
+            entry['unsupported'] = 'no TeX source'
+            continue
+        ok, why = tex_renderability(tex)
+        entry['renderable'] = bool(ok)
+        entry['unsupported'] = None if ok else why
+    return catalog
+
+
+def preflight_formula_choice(ep_num, equation_ref):
+    """Synchronous design-accept preflight for an explicit formula pick.
+
+    Renders the chosen catalog equation to a temp SVG with the SAME
+    renderer the design will use. Returns None when renderable, else the
+    clean refusal naming the unsupported construct. Infra failures
+    (unreachable catalog) return None — the worker fast-fails as today;
+    only renderability refusals block the queue.
+    """
+    import tempfile as _tf
+    import shutil as _sh
+    try:
+        catalog = fetch_episode_equations(ep_num)
+    except Exception:
+        return None
+    try:
+        ref = int(equation_ref)
+    except Exception:
+        return "bad equation_ref %r — pick an equation from the catalog" % (equation_ref,)
+    if not (0 <= ref < len(catalog or [])):
+        return "equation_ref %d out of range (catalog has %d) — pick an equation from the catalog" % (ref, len(catalog or []))
+    tex = resolve_catalog_tex(catalog[ref], idx=ref, ep_num=ep_num)
+    if not tex:
+        return "catalog [%d] has no TeX source — pick another equation" % ref
+    tmp = _tf.mkdtemp(prefix='texpreflight')
+    try:
+        render_tex_rows_svg(tex, tmp, 'preflight')
+    except Exception as exc:
+        return _format_clean_tex_render_error(exc, tex)
+    finally:
+        _sh.rmtree(tmp, ignore_errors=True)
+    return None
 
 
 def _format_clean_tex_render_error(raw_exc, original_tex):

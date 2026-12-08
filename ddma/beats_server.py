@@ -1959,6 +1959,17 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                         "anchor_label", "anchor_hook", "link_platform", "prompt_override", "rerender"):
                 if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
                     _re_body[_sk] = data[_sk]
+            if str(data.get("kind") or "").lower() == "formula" and str(data.get("equation_ref") or "") != "":
+                # Issue 199: same pre-queue renderability preflight as Design.
+                try:
+                    import manim_fresh_design as _fresh_pre2
+                    _pre_refusal2 = _fresh_pre2.preflight_formula_choice(ep, data.get("equation_ref"))
+                except Exception:
+                    _pre_refusal2 = None
+                if _pre_refusal2:
+                    self.send_json({"success": False, "error": _pre_refusal2},
+                                   status=400)
+                    return
             req = urllib.request.Request(
                 f"{CURATOR_BASE}/generate-manim-infographic?id={project_id}&num={clip_num}",
                 data=json.dumps(_re_body).encode("utf-8"),
@@ -2031,6 +2042,19 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"success": False,
                                 "error": "no such clip in plan"}, status=404)
                 return
+            if str(data.get("kind") or "").lower() == "formula" and str(data.get("equation_ref") or "") != "":
+                # Issue 199: renderability preflight BEFORE queueing — the
+                # same renderer the design will use, temp SVG, named
+                # construct on refusal. Never queue a doomed design.
+                try:
+                    import manim_fresh_design as _fresh_pre
+                    _pre_refusal = _fresh_pre.preflight_formula_choice(ep, data.get("equation_ref"))
+                except Exception as _pre_e:
+                    _pre_refusal = None
+                if _pre_refusal:
+                    self.send_json({"success": False, "error": _pre_refusal},
+                                   status=400)
+                    return
             plan = spec_h2.plan_design_artifacts(
                 [{"clip": c.get("num")} for c in targets])
             with H2_DESIGN_LOCK:

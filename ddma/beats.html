@@ -708,9 +708,12 @@ a { color: var(--accent-indigo); }
                 const selIdx = (lfConfigState.equation_ref != null && cat[lfConfigState.equation_ref]) ? Number(lfConfigState.equation_ref) : 0;
                 lfConfigState.equation_ref = cat.length ? selIdx : null;
                 const selEntry = cat[selIdx] || null;
+                const selNoRender = (selEntry && selEntry.renderable === false)
+                    ? '<div style="font-size:0.7rem;color:#b91c1c;font-weight:700;" title="' + escapeHtml(selEntry.unsupported || 'not renderable') + '">' + '&#9888; no render — ' + escapeHtml(selEntry.unsupported || 'not renderable') + '</div>'
+                    : '';
                 const selLabelHtml = selEntry
                     ? ('<div style="font-weight:700;font-size:0.74rem;color:var(--text-main);">[' + selIdx + '] ' + escapeHtml(selEntry.section || 'Equation') + '</div>' +
-                       '<div style="font-size:0.78rem;margin-top:3px;overflow-x:auto;">' + renderKatexMathHtml(selEntry.tex, selEntry.norm) + '</div>')
+                       '<div style="font-size:0.78rem;margin-top:3px;overflow-x:auto;">' + renderKatexMathHtml(selEntry.tex, selEntry.norm) + '</div>' + selNoRender)
                     : '<div style="font-size:0.74rem;color:var(--text-muted);">No catalog equations on episode page</div>';
                 const rowsHtml = cat.map(function (c, idx) {
                     const isSel = (idx === selIdx);
@@ -719,6 +722,7 @@ a { color: var(--accent-indigo); }
                     return '<div class="lf-cfg-eq-row" data-eq-index="' + idx + '" onclick="selectCatalogEquation(' + idx + ')" style="padding:8px 10px;background:' + rowBg + ';border-bottom:1px solid var(--border-color);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
                         '<div style="min-width:0;flex:1;">' +
                         '<div style="font-size:0.72rem;font-weight:700;color:var(--text-main);">[' + idx + '] ' + escapeHtml(c.section || ('Equation ' + idx)) + '</div>' +
+                        (c.renderable === false ? '<div style="font-size:0.7rem;color:#b91c1c;font-weight:700;" title="' + escapeHtml(c.unsupported || 'not renderable') + '">' + '&#9888; no render</div>' : '') +
                         '<div style="font-size:0.78rem;margin-top:3px;overflow-x:auto;">' + renderKatexMathHtml(c.tex, c.norm) + '</div>' +
                         '</div>' + check + '</div>';
                 }).join('');
