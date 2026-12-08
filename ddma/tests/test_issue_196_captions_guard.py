@@ -90,19 +90,25 @@ class CaptionSaveGuard(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertIn("Save disabled", out["reason"])
 
-    def test_empty_clip_round_trips(self):
+    def test_empty_clip_refused_without_preview(self):
+        # Issue 198 supersedes the old round-trip: zero authority without a
+        # generated preview refuses Save (never persist a stale/zero view).
         out = _node(
             'console.log(JSON.stringify(checkCaptionSaveGuard("", '
-            '{"count": 0, "lastEnd": 0.0, "clipEnd": 150.0})));')
-        self.assertTrue(out["ok"], out)
+            '{"count": 0, "lastEnd": 0.0, "clipEnd": 150.0, '
+            '"preview": false, "previewCount": 0})));')
+        self.assertFalse(out["ok"], out)
+        self.assertIn("no saved captions yet", out["reason"])
 
-    def test_added_line_allowed(self):
-        # Additive edit on a 0-caption clip passes the guard.
+    def test_added_line_refused_without_preview(self):
+        # Issue 198: additive edit on a 0-caption clip is refused unless a
+        # preview backs it (preview mode tested in test_issue_198 file).
         out = _node(
             "console.log(JSON.stringify(checkCaptionSaveGuard(%s, "
-            '{"count": 0, "lastEnd": 0.0, "clipEnd": 150.0})));'
+            '{"count": 0, "lastEnd": 0.0, "clipEnd": 150.0, '
+            '"preview": false, "previewCount": 0})));'
             % json.dumps(_text(1)))
-        self.assertTrue(out["ok"], out)
+        self.assertFalse(out["ok"], out)
 
 
 if __name__ == "__main__":

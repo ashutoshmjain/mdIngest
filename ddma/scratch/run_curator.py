@@ -565,6 +565,84 @@ def get_clip_captions(project_id, clip_num):
             "clip_start": clip_start, "clip_end": clip_end}
 
 
+def preview_clip_captions(project_id, clip_num):
+    """Generated (UNSAVED) caption preview for one clip (Issue 198).
+
+    Runs the same chunker/timing the compile step uses
+    (generate_clip_captions over transcription.json-mapped words) on a
+    COPY of the clip. Never writes the plan, never mutates saved state,
+    never transcribes (no_transcribe=True). Raises LookupError for an
+    unknown clip (refuse, never substitute). Returns {"preview": False,
+    ...} when no caption words are available — the dialog then shows
+    blank + disabled (mandatory fallback).
+    """
+    import copy
+    plan = load_plan(project_id, writer="curator")
+    clips = plan if isinstance(plan, list) else (plan.get("clips", [])
+                                                 if isinstance(plan, dict)
+                                                 else [])
+    t_clip = next((c for c in (clips or [])
+                   if str(c.get("num")) == str(clip_num)), None)
+    if t_clip is None:
+        raise LookupError(
+            "clip %s not found in %s (refused, never substituted)"
+            % (clip_num, project_id))
+    if t_clip.get("caption_chunks"):
+        return {"preview": False,
+                "reason": "clip already has saved captions",
+                "clip_num": t_clip.get("num"),
+                "caption_chunks": [], "count": 0}
+    clip = copy.deepcopy(t_clip)
+    plan_data = plan if isinstance(plan, list) else []
+    sorted_clips = sorted(plan_data, key=lambda x: x.get("num", 0))
+    is_last = (sorted_clips[-1].get("num") == clip.get("num")) if sorted_clips else False
+    body_dur = 0.0
+    segs = clip.get("segments", [])
+    if segs:
+        for idx_s, s_obj in enumerate(segs):
+            body_dur += float(s_obj.get("duration", 0.0))
+            if idx_s < len(segs) - 1:
+                body_dur -= float(s_obj.get("crossfade", 0.0))
+    else:
+        body_dur = max(0.0, float(clip.get("end", 0.0)) - float(clip.get("start", 0.0)))
+    plan_path = os.path.join("projects", project_id, "plan.json")
+    if not os.path.exists(plan_path):
+        plan_path = "plan.json"
+    if os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+    import ddma as ddma_mod
+    chunks = ddma_mod.generate_clip_captions(
+        clip,
+        plan_file=plan_path,
+        audio_path=None,
+        intro_offset=1.5,
+        body_duration=body_dur,
+        has_outro=(not is_last),
+        force_whisper=False,
+        force_realign=False,
+        no_transcribe=True,
+    ) or []
+    out = []
+    for ch in chunks:
+        try:
+            out.append({"start": float(ch.get("start", 0.0)),
+                        "end": float(ch.get("end", 0.0)),
+                        "text": str(ch.get("text", ""))})
+        except Exception:
+            continue
+    if not out:
+        return {"preview": False,
+                "reason": "no caption words available (no transcription mapping) — captions are generated at compile",
+                "clip_num": clip.get("num"),
+                "caption_chunks": [], "count": 0}
+    ends = [c["end"] for c in out]
+    starts = [c["start"] for c in out]
+    return {"preview": True, "clip_num": clip.get("num"),
+            "caption_chunks": out, "count": len(out),
+            "first_start": starts[0], "last_end": ends[-1],
+            "note": "generated preview, not saved"}
+
+
 def save_plan(project_id, plan_data, writer="curator", expected_rev=None):
     """Write the plan to dd_hub FIRST, then the local cache, then Active Master paths.
 
@@ -5885,6 +5963,38 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if not project_id or clip_num is None or str(clip_num).strip() == "":
                     raise Exception("Missing id or num parameter")
                 data = get_clip_captions(project_id, clip_num)
+                data["success"] = True
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode('utf-8'))
+                return
+            except LookupError as e:
+                self.send_response(404)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+                return
+
+        elif parsed_url.path == '/get-clip-captions-preview':
+            # Issue 198: generated UNSAVED preview for zero-authority
+            # clips. Never writes the plan, never transcribes.
+            try:
+                query = parse_qs(parsed_url.query)
+                project_id = query.get('id', [None])[0]
+                clip_num = query.get('num', [query.get('clip', [None])[0]])[0]
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise Exception("Missing id or num parameter")
+                data = preview_clip_captions(project_id, clip_num)
                 data["success"] = True
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')

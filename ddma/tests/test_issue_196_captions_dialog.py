@@ -85,7 +85,10 @@ class DialogWiring(unittest.TestCase):
         i = html.find("async function openClipTextModal")
         self.assertGreaterEqual(i, 0)
         body = html[i:i + 6000]
-        self.assertIn("/get-clip-captions", body)
+        # Issue 198: the fetch lives in loadAuthorityIntoModal now; open
+        # clears + tokens + delegates.
+        self.assertIn("loadAuthorityIntoModal", body)
+        self.assertIn("clipCaptionReqToken", body)
         self.assertIn("clipCaptionAuthority", body)
 
     def test_save_gate_first(self):

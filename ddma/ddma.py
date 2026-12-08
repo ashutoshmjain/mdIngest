@@ -1856,9 +1856,11 @@ def format_ass_time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def extract_clip_words(clip: dict, plan_file: str, audio_path: Optional[str] = None, force_whisper: bool = False) -> list:
+def extract_clip_words(clip: dict, plan_file: str, audio_path: Optional[str] = None, force_whisper: bool = False, no_transcribe: bool = False) -> list:
     """
     Extract word-level timestamps in rendered clip body coordinates (0..body_duration).
+    Issue 198: no_transcribe=True skips every transcription branch; words
+    come from transcription.json mapping only, or []. Compile never sets it.
     Uses faster-whisper large-v3-turbo when force_whisper=True or when transcription.json is absent,
     and caches on clip['_caption_words'] keyed by _audio_sig.
     """
@@ -1961,7 +1963,8 @@ def extract_clip_words(clip: dict, plan_file: str, audio_path: Optional[str] = N
                 typer.echo(f"Warning mapping words from transcription.json: {e}")
 
     # Final fallback to faster-whisper large-v3-turbo if words still empty and audio_path exists
-    if not words and audio_path and os.path.exists(audio_path):
+    # Issue 198: no_transcribe skips it (preview must never auto-transcribe).
+    if not words and audio_path and os.path.exists(audio_path) and not no_transcribe:
         try:
             audio_arr = whisper.audio.load_audio(audio_path) if (whisper and hasattr(whisper, 'audio')) else audio_path
             typer.echo(f"Transcribing {audio_path} with faster-whisper large-v3-turbo...")
@@ -2295,7 +2298,8 @@ def generate_clip_captions(
     body_duration: Optional[float] = None,
     has_outro: bool = True,
     force_whisper: bool = False,
-    force_realign: bool = False
+    force_realign: bool = False,
+    no_transcribe: bool = False
 ) -> list:
     """
     Ensure clip['caption_chunks'] is populated and up to date with clip['segments'] and clip['text'].
@@ -2311,7 +2315,7 @@ def generate_clip_captions(
     if not force_whisper and not force_realign and clip.get("_caption_sig") == caption_sig and isinstance(clip.get("caption_chunks"), list) and len(clip["caption_chunks"]) > 0:
         return clip["caption_chunks"]
 
-    raw_words = extract_clip_words(clip, plan_file=plan_file, audio_path=audio_path, force_whisper=force_whisper)
+    raw_words = extract_clip_words(clip, plan_file=plan_file, audio_path=audio_path, force_whisper=force_whisper, no_transcribe=no_transcribe)
     edited_text = clip.get("text", "")
     aligned_words = align_text_to_words(edited_text, raw_words)
     chunks = build_caption_chunks(aligned_words, intro_offset=intro_offset, body_duration=body_duration, has_outro=has_outro)

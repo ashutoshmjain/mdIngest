@@ -2324,6 +2324,8 @@
         // =========================================================================
         let activeTextClipIndex = null;
         let clipCaptionAuthority = null;
+        let clipCaptionPreview = null; // Issue 198: generated unsaved preview chunks (zero-authority clips)
+        let clipCaptionReqToken = null; // Issue 198: episode+clip request token — stale fetches never render
         let activeMosaicClipIndex = null;
         let activeMosaicBtnEl = null;
 
@@ -2486,6 +2488,18 @@
             if (bad.length) {
                 return { ok: false, reason: 'caption line not understood (' + bad[0].error + ') — fix it or Revert; nothing saved.' };
             }
+            if (auth.count === 0) {
+                // Issue 198: zero authority — Save lives only via a preview.
+                if (!auth.preview) {
+                    return { ok: false, reason: 'no saved captions yet — generated at compile. Save disabled; nothing saved.' };
+                }
+                if (!rows.length) {
+                    return { ok: false, reason: 'preview is empty — nothing to save.' };
+                }
+                if (rows.length > (auth.previewCount || 0)) {
+                    return { ok: false, reason: 'preview allows text edits only (' + auth.previewCount + ' lines) — extra lines refused; nothing saved.' };
+                }
+            }
             if (rows.length < auth.count) {
                 return { ok: false, reason: 'view shows ' + rows.length + ' of ' + auth.count + ' saved captions — refusing to save a truncated view. Revert to reload full captions; nothing saved.' };
             }
@@ -2496,6 +2510,17 @@
                 }
             }
             return { ok: true };
+        }
+        function mapPreviewSave(previewChunks, rawText) {
+            // Issue 198: persist preview edits. Timestamps AND line count
+            // stay locked to the generated preview; only text is editable.
+            const rows = captionGuardParseLines(rawText);
+            const bad = rows.filter(r => r.error);
+            if (bad.length) return { ok: false, chunks: [], reason: 'caption line not understood (' + bad[0].error + ')' };
+            if (!rows.length) return { ok: false, chunks: [], reason: 'nothing to save — preview is empty.' };
+            if (!Array.isArray(previewChunks) || !previewChunks.length) return { ok: false, chunks: [], reason: 'no generated preview to save from.' };
+            if (rows.length > previewChunks.length) return { ok: false, chunks: [], reason: 'text edits only — extra lines refused.' };
+            return { ok: true, chunks: rows.map((r, i) => ({ start: previewChunks[i].start, end: previewChunks[i].end, text: r.text })) };
         }
         /* CAPTION_GUARD:END */
         function formatChunksForTextarea(chunks) {
@@ -2578,6 +2603,63 @@
         }
 
 
+        async function loadAuthorityIntoModal(clip, episodeNum, reqToken, els) {
+            // Issue 198: the authority result is the SOLE display state.
+            // Zero chunks => generated preview, or blank + disabled. Browser
+            // state is never displayed and never saved from.
+            const { subtitleEl, chunksEl, saveBtnEl } = els;
+            const revertBtnEl = document.getElementById('revertClipTextBtn');
+            const alive = () => (clipCaptionReqToken === reqToken && document.getElementById('clipTextModalOverlay').style.display !== 'none');
+            const setDisabled = (msg) => {
+                if (chunksEl) { chunksEl.value = ''; chunksEl.disabled = true; }
+                if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | ${msg}`;
+                if (saveBtnEl) saveBtnEl.disabled = true;
+                if (revertBtnEl) revertBtnEl.disabled = true;
+            };
+            try {
+                const res = await fetch('/get-clip-captions?id=' + encodeURIComponent(activeProjectId) + '&num=' + encodeURIComponent(clip.num));
+                const data = await res.json();
+                if (!res.ok || !data || data.success === false || !Array.isArray(data.caption_chunks)) throw new Error((data && data.error) || ('HTTP ' + res.status));
+                if (!alive()) return false;
+                if (data.count > 0) {
+                    clipCaptionAuthority = { count: data.count, lastEnd: data.last_end, clipEnd: data.clip_end, preview: false, previewCount: 0 };
+                    clipCaptionPreview = null;
+                    clip.caption_chunks = data.caption_chunks;
+                    if (chunksEl) { chunksEl.value = formatChunksForTextarea(data.caption_chunks); chunksEl.disabled = false; }
+                    if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | timestamps locked, text edits only | ${data.count} captions · ${data.caption_chunks[0].start.toFixed(2)}s–${data.last_end.toFixed(2)}s`;
+                    if (saveBtnEl) saveBtnEl.disabled = false;
+                    if (revertBtnEl) revertBtnEl.disabled = false;
+                    return true;
+                }
+                let preview = null;
+                try {
+                    const pres = await fetch('/get-clip-captions-preview?id=' + encodeURIComponent(activeProjectId) + '&num=' + encodeURIComponent(clip.num));
+                    const pdata = await pres.json();
+                    if (pres.ok && pdata && pdata.preview === true && Array.isArray(pdata.caption_chunks) && pdata.caption_chunks.length > 0) preview = pdata;
+                } catch (pe) { preview = null; }
+                if (!alive()) return false;
+                if (preview) {
+                    clipCaptionAuthority = { count: 0, lastEnd: preview.last_end, clipEnd: 0, preview: true, previewCount: preview.count };
+                    clipCaptionPreview = preview.caption_chunks;
+                    if (chunksEl) { chunksEl.value = formatChunksForTextarea(preview.caption_chunks); chunksEl.disabled = false; }
+                    if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | generated preview, NOT saved — edit text then Save to persist | ${preview.count} captions · ${preview.first_start.toFixed(2)}s–${preview.last_end.toFixed(2)}s`;
+                    if (saveBtnEl) saveBtnEl.disabled = false;
+                    if (revertBtnEl) revertBtnEl.disabled = false;
+                    return true;
+                }
+                clipCaptionAuthority = { count: 0, lastEnd: 0, clipEnd: 0, preview: false, previewCount: 0 };
+                clipCaptionPreview = null;
+                setDisabled('No saved captions yet — generated at compile');
+                return true;
+            } catch (e) {
+                if (!alive()) return false;
+                clipCaptionAuthority = null;
+                clipCaptionPreview = null;
+                setDisabled(`UNVERIFIED (authoritative load failed: ${e.message}) — Save disabled`);
+                return true;
+            }
+        }
+
         async function openClipTextModal(clipIndex) {
             if (clipIndex === undefined || clipIndex === null || !clips[clipIndex]) return;
             activeTextClipIndex = clipIndex;
@@ -2596,33 +2678,22 @@
             // Issue 196: NEVER render blind browser state. Load the
             // authoritative saved chunks for THIS clip from disk first; a
             // stale/truncated view must never be displayed as truth, let
-            // alone saved over full captions.
+            // alone saved over full captions. Issue 198: clear the textarea
+            // immediately; the authority result is the sole display state.
             clipCaptionAuthority = null;
+            clipCaptionPreview = null;
+            const reqToken = activeProjectId + '#' + clip.num;
+            clipCaptionReqToken = reqToken;
             if (saveBtnEl) saveBtnEl.disabled = true;
-            if (chunksEl) { chunksEl.value = 'Loading authoritative captions…'; chunksEl.disabled = true; }
+            const revertBtnEl = document.getElementById('revertClipTextBtn');
+            if (revertBtnEl) revertBtnEl.disabled = true;
+            if (chunksEl) { chunksEl.value = ''; chunksEl.disabled = true; }
             if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | loading authoritative captions…`;
             if (modal) {
                 modal.style.display = 'flex';
             }
-            try {
-                const res = await fetch('/get-clip-captions?id=' + encodeURIComponent(activeProjectId) + '&num=' + encodeURIComponent(clip.num));
-                const data = await res.json();
-                if (!res.ok || !data || data.success === false || !Array.isArray(data.caption_chunks)) throw new Error((data && data.error) || ('HTTP ' + res.status));
-                if (activeTextClipIndex !== clipIndex) return;
-                clipCaptionAuthority = { count: data.count, lastEnd: data.last_end, clipEnd: data.clip_end };
-                clip.caption_chunks = data.caption_chunks;
-                if (chunksEl) { chunksEl.value = formatChunksForTextarea(data.caption_chunks); chunksEl.disabled = false; }
-                if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | timestamps locked, text edits only | ${data.count} captions \u00b7 ${data.caption_chunks.length ? (data.caption_chunks[0].start.toFixed(2) + 's\u2013' + data.last_end.toFixed(2) + 's') : 'no coverage'}`;
-                if (saveBtnEl) saveBtnEl.disabled = false;
-                setTimeout(() => { try { chunksEl.focus(); } catch (e) {} }, 50);
-            } catch (e) {
-                if (activeTextClipIndex !== clipIndex) return;
-                if (chunksEl) {
-                    chunksEl.value = (Array.isArray(clip.caption_chunks) && clip.caption_chunks.length > 0) ? formatChunksForTextarea(clip.caption_chunks) : '';
-                    chunksEl.disabled = false;
-                }
-                if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | UNVERIFIED (authoritative load failed: ${e.message}) \u2014 Save disabled`;
-            }
+            await loadAuthorityIntoModal(clip, episodeNum, reqToken, { subtitleEl, chunksEl, saveBtnEl });
+            setTimeout(() => { try { if (clipCaptionReqToken === reqToken) chunksEl.focus(); } catch (e) {} }, 50);
         }
 
         function closeClipTextModal() {
@@ -2653,19 +2724,11 @@
             if (revertBtn) revertBtn.addEventListener('click', async () => {
                 if (activeTextClipIndex === null || !clips[activeTextClipIndex]) return;
                 const clip = clips[activeTextClipIndex];
-                try {
-                    const res = await fetch('/get-clip-captions?id=' + encodeURIComponent(activeProjectId) + '&num=' + encodeURIComponent(clip.num));
-                    const data = await res.json();
-                    if (!res.ok || !data || data.success === false || !Array.isArray(data.caption_chunks)) throw new Error((data && data.error) || ('HTTP ' + res.status));
-                    clipCaptionAuthority = { count: data.count, lastEnd: data.last_end, clipEnd: data.clip_end };
-                    clip.caption_chunks = data.caption_chunks;
-                    if (chunksEl) chunksEl.value = formatChunksForTextarea(data.caption_chunks);
-                    updateStateBar('Reverted to authoritative saved captions (' + data.count + ' captions, timestamps locked).');
-                } catch (e) {
-                    const saved = clips[activeTextClipIndex].caption_chunks || [];
-                    if (chunksEl) chunksEl.value = formatChunksForTextarea(saved);
-                    updateStateBar('Revert: authoritative reload failed (' + e.message + ') — showing last browser state, Save stays disabled.');
-                }
+                // Issue 198: Revert reloads the same sole display state as
+                // open (authority, preview, or blank+disabled) — never
+                // browser state.
+                const ok = await loadAuthorityIntoModal(clip, currentEpisodeNum(), clipCaptionReqToken, { subtitleEl: document.getElementById('clipTextModalSubtitle'), chunksEl, saveBtnEl: saveBtn });
+                updateStateBar(ok ? 'Reverted to authoritative captions.' : 'Revert superseded by a newer open; nothing changed.');
             });
 
             if (saveBtn) {
@@ -2686,17 +2749,28 @@
                             updateStateBar('Save REFUSED for Clip ' + clip.num + ': ' + gate.reason);
                             return;
                         }
-                        const orig = Array.isArray(clip.caption_chunks) ? clip.caption_chunks : [];
-                        const textLines = (chunksEl && chunksEl.value ? chunksEl.value : '').split('\n');
-                        clip.caption_chunks = orig.map((ch, i) => {
-                            if (i < textLines.length) {
-                                const line = textLines[i];
-                                const pipeIdx = line.indexOf('|');
-                                const text = (pipeIdx >= 0 ? line.slice(pipeIdx + 1) : line).replace(/\s+/g, ' ').trim().toLowerCase();
-                                if (text) return { start: ch.start, end: ch.end, text };
+                        if (clipCaptionAuthority && clipCaptionAuthority.count === 0 && clipCaptionPreview) {
+                            // Issue 198: persist preview edits — timestamps
+                            // and line count stay locked to the preview.
+                            const mapped = mapPreviewSave(clipCaptionPreview, chunksEl && chunksEl.value ? chunksEl.value : '');
+                            if (!mapped.ok) {
+                                updateStateBar('Save REFUSED for Clip ' + clip.num + ': ' + mapped.reason);
+                                return;
                             }
-                            return ch;
-                        });
+                            clip.caption_chunks = mapped.chunks;
+                        } else {
+                            const orig = Array.isArray(clip.caption_chunks) ? clip.caption_chunks : [];
+                            const textLines = (chunksEl && chunksEl.value ? chunksEl.value : '').split('\n');
+                            clip.caption_chunks = orig.map((ch, i) => {
+                                if (i < textLines.length) {
+                                    const line = textLines[i];
+                                    const pipeIdx = line.indexOf('|');
+                                    const text = (pipeIdx >= 0 ? line.slice(pipeIdx + 1) : line).replace(/\s+/g, ' ').trim().toLowerCase();
+                                    if (text) return { start: ch.start, end: ch.end, text };
+                                }
+                                return ch;
+                            });
+                        }
                         await savePlanToServer();
                         updateStateBar(`Saved captions for Clip ${clips[savedClipIdx].num}!`);
                         closeClipTextModal();
