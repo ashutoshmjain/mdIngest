@@ -519,6 +519,52 @@ def load_plan(project_id, writer="curator"):
         return data
     return []
 
+def get_clip_captions(project_id, clip_num):
+    """Authoritative SAVED caption chunks for one clip (Issue 196).
+
+    Reads the plan via load_plan (hub-first — the same source a Save
+    writes), never browser state. Returns the full chunk list plus the
+    count/coverage the dialog and its Save guard verify against. Raises
+    LookupError for an unknown clip (refuse, never substitute).
+    """
+    plan = load_plan(project_id, writer="curator")
+    clips = plan if isinstance(plan, list) else (plan.get("clips", [])
+                                                 if isinstance(plan, dict)
+                                                 else [])
+    t_clip = next((c for c in (clips or [])
+                   if str(c.get("num")) == str(clip_num)), None)
+    if t_clip is None:
+        raise LookupError(
+            "clip %s not found in %s (refused, never substituted)"
+            % (clip_num, project_id))
+    raw = t_clip.get("caption_chunks") or []
+    chunks = []
+    for ch in raw:
+        try:
+            chunks.append({"start": float(ch.get("start", 0.0)),
+                           "end": float(ch.get("end", 0.0)),
+                           "text": str(ch.get("text", ""))})
+        except Exception:
+            continue
+    ends = [c["end"] for c in chunks]
+    starts = [c["start"] for c in chunks]
+    try:
+        clip_start = float(t_clip.get("source_start", starts[0] if starts
+                                     else 0.0))
+    except Exception:
+        clip_start = 0.0
+    try:
+        clip_end = float(t_clip.get("source_end", ends[-1] if ends
+                                   else clip_start))
+    except Exception:
+        clip_end = ends[-1] if ends else clip_start
+    return {"clip_num": t_clip.get("num"), "caption_chunks": chunks,
+            "count": len(chunks),
+            "first_start": starts[0] if starts else 0.0,
+            "last_end": ends[-1] if ends else 0.0,
+            "clip_start": clip_start, "clip_end": clip_end}
+
+
 def save_plan(project_id, plan_data, writer="curator", expected_rev=None):
     """Write the plan to dd_hub FIRST, then the local cache, then Active Master paths.
 
@@ -5827,6 +5873,39 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
             return
+
+        elif parsed_url.path == '/get-clip-captions':
+            # Issue 196: authoritative saved chunks for the captions dialog.
+            # The modal must render THESE, never blind browser state (a
+            # stale/truncated view must never be saved over full captions).
+            try:
+                query = parse_qs(parsed_url.query)
+                project_id = query.get('id', [None])[0]
+                clip_num = query.get('num', [query.get('clip', [None])[0]])[0]
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise Exception("Missing id or num parameter")
+                data = get_clip_captions(project_id, clip_num)
+                data["success"] = True
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode('utf-8'))
+                return
+            except LookupError as e:
+                self.send_response(404)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+                return
 
         elif parsed_url.path == '/get-project-audio':
             project_id = params.get('id', [None])[0]

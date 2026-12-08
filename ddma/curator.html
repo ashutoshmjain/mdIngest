@@ -2323,6 +2323,7 @@
         // Clip Spoken Text & Social Caption Editor Logic
         // =========================================================================
         let activeTextClipIndex = null;
+        let clipCaptionAuthority = null;
         let activeMosaicClipIndex = null;
         let activeMosaicBtnEl = null;
 
@@ -2438,6 +2439,65 @@
             return parseFloat(str) || 0;
         }
 
+        /* CAPTION_GUARD:BEGIN */
+        function captionGuardParseTime(str) {
+            const parts = String(str || '').trim().split(':');
+            if (!parts.length) return NaN;
+            let sec = 0;
+            for (let i = 0; i < parts.length; i++) {
+                const v = parseFloat(parts[i]);
+                if (!isFinite(v)) return NaN;
+                sec = sec * 60 + v;
+            }
+            return sec;
+        }
+        function captionGuardParseLines(rawText) {
+            const out = [];
+            const lines = String(rawText || '').split('\n');
+            for (let idx = 0; idx < lines.length; idx++) {
+                const line = lines[idx].trim();
+                if (!line) continue;
+                const pipeIdx = line.indexOf('|');
+                const timePart = (pipeIdx >= 0 ? line.slice(0, pipeIdx) : line).trim();
+                const textPart = (pipeIdx >= 0 ? line.slice(pipeIdx + 1) : '').replace(/\s+/g, ' ').trim();
+                const arrow = timePart.split(/->|\u2192/);
+                const s = captionGuardParseTime((arrow[0] || '').trim());
+                const e = arrow.length > 1 ? captionGuardParseTime(arrow[1].trim()) : NaN;
+                if (!isFinite(s) || !isFinite(e) || !textPart) {
+                    out.push({ error: 'line ' + (idx + 1) + ' is not `start -> end | text`', line });
+                    continue;
+                }
+                const rs = Math.round(s * 100) / 100;
+                out.push({ start: rs, end: Math.max(rs + 0.05, Math.round(e * 100) / 100),
+                           text: textPart.toLowerCase() });
+            }
+            return out;
+        }
+        function checkCaptionSaveGuard(rawText, authority) {
+            // Never overwrite full captions from a truncated/stale view.
+            // authority comes from /get-clip-captions (disk, same source a
+            // Save writes) — never from blind browser state.
+            const auth = authority || {};
+            if (typeof auth.count !== 'number') {
+                return { ok: false, reason: 'authoritative captions failed to load — Save disabled. Close and reopen the dialog; nothing saved.' };
+            }
+            const rows = captionGuardParseLines(rawText);
+            const bad = rows.filter(r => r.error);
+            if (bad.length) {
+                return { ok: false, reason: 'caption line not understood (' + bad[0].error + ') — fix it or Revert; nothing saved.' };
+            }
+            if (rows.length < auth.count) {
+                return { ok: false, reason: 'view shows ' + rows.length + ' of ' + auth.count + ' saved captions — refusing to save a truncated view. Revert to reload full captions; nothing saved.' };
+            }
+            if (typeof auth.lastEnd === 'number' && rows.length) {
+                const lastShown = rows[rows.length - 1].end;
+                if (lastShown < auth.lastEnd - 1.0) {
+                    return { ok: false, reason: 'view covers only to ' + lastShown.toFixed(2) + 's of ' + auth.lastEnd.toFixed(2) + 's saved captions — refusing to save a truncated view. Revert to reload; nothing saved.' };
+                }
+            }
+            return { ok: true };
+        }
+        /* CAPTION_GUARD:END */
         function formatChunksForTextarea(chunks) {
             if (!Array.isArray(chunks) || chunks.length === 0) return '';
             return chunks.map(ch => `${formatAssTimeJs(ch.start)} -> ${formatAssTimeJs(ch.end)} | ${String(ch.text || '').trim().toLowerCase()}`).join('\n');
@@ -2518,7 +2578,7 @@
         }
 
 
-        function openClipTextModal(clipIndex) {
+        async function openClipTextModal(clipIndex) {
             if (clipIndex === undefined || clipIndex === null || !clips[clipIndex]) return;
             activeTextClipIndex = clipIndex;
             const clip = clips[clipIndex];
@@ -2528,27 +2588,40 @@
             const titleEl = document.getElementById('clipTextModalTitle');
             const subtitleEl = document.getElementById('clipTextModalSubtitle');
             const chunksEl = document.getElementById('clipCaptionChunksInput');
+            const saveBtnEl = document.getElementById('saveClipTextBtn');
 
             if (titleEl) {
                 titleEl.textContent = `CLIP ${clip.num}: Burned Captions`;
             }
-            if (subtitleEl) {
-            if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | timestamps locked, text edits only`;
-            }
-
-            if (chunksEl) {
-                if (Array.isArray(clip.caption_chunks) && clip.caption_chunks.length > 0) {
-                    chunksEl.value = formatChunksForTextarea(clip.caption_chunks);
-                } else {
-                    chunksEl.value = "";
-                }
-            }
-
+            // Issue 196: NEVER render blind browser state. Load the
+            // authoritative saved chunks for THIS clip from disk first; a
+            // stale/truncated view must never be displayed as truth, let
+            // alone saved over full captions.
+            clipCaptionAuthority = null;
+            if (saveBtnEl) saveBtnEl.disabled = true;
+            if (chunksEl) { chunksEl.value = 'Loading authoritative captions…'; chunksEl.disabled = true; }
+            if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | loading authoritative captions…`;
             if (modal) {
                 modal.style.display = 'flex';
-                setTimeout(() => {
-                setTimeout(() => { chunksEl?.focus(); }, 50);
-                }, 50);
+            }
+            try {
+                const res = await fetch('/get-clip-captions?id=' + encodeURIComponent(activeProjectId) + '&num=' + encodeURIComponent(clip.num));
+                const data = await res.json();
+                if (!res.ok || !data || data.success === false || !Array.isArray(data.caption_chunks)) throw new Error((data && data.error) || ('HTTP ' + res.status));
+                if (activeTextClipIndex !== clipIndex) return;
+                clipCaptionAuthority = { count: data.count, lastEnd: data.last_end, clipEnd: data.clip_end };
+                clip.caption_chunks = data.caption_chunks;
+                if (chunksEl) { chunksEl.value = formatChunksForTextarea(data.caption_chunks); chunksEl.disabled = false; }
+                if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | timestamps locked, text edits only | ${data.count} captions \u00b7 ${data.caption_chunks.length ? (data.caption_chunks[0].start.toFixed(2) + 's\u2013' + data.last_end.toFixed(2) + 's') : 'no coverage'}`;
+                if (saveBtnEl) saveBtnEl.disabled = false;
+                setTimeout(() => { try { chunksEl.focus(); } catch (e) {} }, 50);
+            } catch (e) {
+                if (activeTextClipIndex !== clipIndex) return;
+                if (chunksEl) {
+                    chunksEl.value = (Array.isArray(clip.caption_chunks) && clip.caption_chunks.length > 0) ? formatChunksForTextarea(clip.caption_chunks) : '';
+                    chunksEl.disabled = false;
+                }
+                if (subtitleEl) subtitleEl.textContent = `Episode ${episodeNum} | Part ${clip.num} | UNVERIFIED (authoritative load failed: ${e.message}) \u2014 Save disabled`;
             }
         }
 
@@ -2577,11 +2650,22 @@
             }
 
 
-            if (revertBtn) revertBtn.addEventListener('click', () => {
+            if (revertBtn) revertBtn.addEventListener('click', async () => {
                 if (activeTextClipIndex === null || !clips[activeTextClipIndex]) return;
-                const saved = clips[activeTextClipIndex].caption_chunks || [];
-                if (chunksEl) chunksEl.value = formatChunksForTextarea(saved);
-                updateStateBar('Reverted to last saved captions (timestamps locked).');
+                const clip = clips[activeTextClipIndex];
+                try {
+                    const res = await fetch('/get-clip-captions?id=' + encodeURIComponent(activeProjectId) + '&num=' + encodeURIComponent(clip.num));
+                    const data = await res.json();
+                    if (!res.ok || !data || data.success === false || !Array.isArray(data.caption_chunks)) throw new Error((data && data.error) || ('HTTP ' + res.status));
+                    clipCaptionAuthority = { count: data.count, lastEnd: data.last_end, clipEnd: data.clip_end };
+                    clip.caption_chunks = data.caption_chunks;
+                    if (chunksEl) chunksEl.value = formatChunksForTextarea(data.caption_chunks);
+                    updateStateBar('Reverted to authoritative saved captions (' + data.count + ' captions, timestamps locked).');
+                } catch (e) {
+                    const saved = clips[activeTextClipIndex].caption_chunks || [];
+                    if (chunksEl) chunksEl.value = formatChunksForTextarea(saved);
+                    updateStateBar('Revert: authoritative reload failed (' + e.message + ') — showing last browser state, Save stays disabled.');
+                }
             });
 
             if (saveBtn) {
@@ -2597,6 +2681,11 @@
                     saveBtn.innerHTML = 'Saving...';
                     updateStateBar(`Saving captions for Clip ${clip.num}...`);
                     try {
+                        const gate = checkCaptionSaveGuard(chunksEl && chunksEl.value ? chunksEl.value : '', clipCaptionAuthority);
+                        if (!gate.ok) {
+                            updateStateBar('Save REFUSED for Clip ' + clip.num + ': ' + gate.reason);
+                            return;
+                        }
                         const orig = Array.isArray(clip.caption_chunks) ? clip.caption_chunks : [];
                         const textLines = (chunksEl && chunksEl.value ? chunksEl.value : '').split('\n');
                         clip.caption_chunks = orig.map((ch, i) => {
@@ -5324,14 +5413,19 @@
 
         function fetchCompiledVideos() {
             if (!activeProjectId) return;
-            fetch(`/get-project?id=${activeProjectId}`)
+            const fetchPid = activeProjectId;
+            fetch(`/get-project?id=${fetchPid}`)
                 .then(r => r.json())
                 .then(data => {
                     compiledVideos = data.compiled_videos || [];
                     const oldStatuses = clipStatuses || {};
                     clipStatuses = data.clip_statuses || {};
                     
-                    // Sync in-memory plan data so newly saved mosaic_run_id is immediately available in UI
+                    // Sync in-memory plan data so newly saved mosaic_run_id is immediately available in UI.
+                    // Issue 196: drop responses that arrived after a project
+                    // switch — a stale project's plan must never overwrite
+                    // the viewed project's clips (stale caption state).
+                    if (fetchPid !== activeProjectId) return;
                     if (data.plan && Array.isArray(data.plan)) {
                         clips = data.plan;
                     }
