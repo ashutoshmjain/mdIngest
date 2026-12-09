@@ -813,7 +813,7 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
             if _toc_struct:
                 struct_parts.append("toc_items=" + str(len(_toc_struct)) + " items: " + " | ".join(_toc_struct) + (" toc_title=" + repr(str(toc_title).strip()[:80]) if (toc_title and str(toc_title).strip()) else ""))
             else:
-                struct_parts.append("toc_items=<to be generated from the transcript>")
+                struct_parts.append("toc_items=<to be extracted from the Mosaic run artifact>")
         elif k_norm == "links":
             lp = str(link_platform or "spotify").strip().lower()
             if lp not in LINK_PLATFORMS:
@@ -826,8 +826,8 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
     ctx_lines = []
     if k_clean == "toc":
         ctx_lines.append(
-            "TOC mode: render a progressive outline of the transcript — numbered items, "
-            "current bright, prior dim, footer TOC — from the transcript only; never scene code.")
+            "TOC mode: render a progressive outline — unnumbered items, "
+            "current bright, prior dim, footer TOC — from the Mosaic segment titles; never scene code.")
     if k_clean == "links":
         lp = str(link_platform or "spotify").strip().lower()
         if lp not in LINK_PLATFORMS:
@@ -933,7 +933,7 @@ def default_diagram_stage_text(transcript, title="Deep Dive"):
 
 
 def _build_stages(title, kind, visual, transcript, body_duration,
-                  diagram_text=None):
+                  diagram_text=None, toc_reveal_times=None):
     """Stages at sentence boundaries: title stage, then build stages of the
     ONE visual. Returns (stages, reports)."""
     sents = split_sentences(transcript)
@@ -968,12 +968,21 @@ def _build_stages(title, kind, visual, transcript, body_duration,
         if kind == "toc":
             _toc_n = len(visual.get("items") or [])
             _n_build = max(1, len(groups) - 1)
+            _times = [max(0.0, min(float(body_duration or 0.0), float(x)))
+                      for x in (toc_reveal_times or [])]
+            _use_times = (len(_times) == _toc_n and _toc_n > 0)
             if gi == 0:
                 _toc_bright = -2
                 _toc_visible = 0
             elif gi == len(groups) - 1:
                 _toc_bright = -1
                 _toc_visible = _toc_n
+            elif _use_times:
+                # Issue 202: reveal at Mosaic first-appearance times. An
+                # item is visible from the stage containing its reveal.
+                _toc_visible = max(0, min(_toc_n, sum(
+                    1 for _at in _times if _at <= start + 1e-9)))
+                _toc_bright = _toc_visible - 1
             else:
                 _toc_bright = min(max(0, _toc_n - 1), (gi - 1) * max(0, _toc_n) // max(1, _n_build))
                 _toc_visible = min(_toc_n, _toc_bright + 1)
@@ -1003,7 +1012,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                          diagram=None, diagram_text=None, anchor_label=None,
                          anchor_hook=None, prompt_override=None,
                          link_platform=None, links_map=None, ep_num=None,
-                         toc_items=None,toc_title=None):
+                         toc_items=None,toc_title=None, toc_ocr=None):
     """Fresh-cast ONE artifact. Returns (storyboard_design_dict, reports).
 
     Never reads caches or plan scenes. The returned equation (if any) is
@@ -1252,6 +1261,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                                        prior, directive=directive or None)
         reports.append("deterministic-design-call: " + str(choice.get("reason", "")))
     want = choice.get("kind")
+    _toc_times = None
     if want == "equation":
         try:
             ref = int(choice.get("equation_ref"))
@@ -1325,9 +1335,15 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
             "link_url": res_url,
         }
     elif want == "toc":
+        _ocr_sel = [c for c in (toc_ocr or []) if isinstance(c, dict)
+                    and str(c.get("title") or "").strip()]
         _toc_items = _resolve_toc_items(
             transcript, title, toc_items, genai_mod, reports, outcome_parts,
-            max_words=_directive_word_cap(directive))
+            max_words=_directive_word_cap(directive),
+            ocr_titles=_ocr_sel or None)
+        _toc_times = [max(0.0, float(c.get("at") or 0.0)) for c in _ocr_sel]
+        if len(_toc_times) != len(_toc_items):
+            _toc_times = None
         kind_out = "toc"
         _toc_title = (str(toc_title).strip() if (toc_title is not None and str(toc_title).strip()) else str(title or "Deep Dive").strip())
         visual = {"type": "toc", "items": _toc_items, "title": _toc_title}
@@ -1338,7 +1354,8 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
         visual = {"type": "anchor", "label": lab[:32],
                   "hook": hook[:220]}
     stages, _ = _build_stages(title, kind_out, visual, transcript, body_duration,
-                              diagram_text=d_text if kind_out == "diagram" else None)
+                              diagram_text=d_text if kind_out == "diagram" else None,
+                              toc_reveal_times=_toc_times if kind_out == "toc" else None)
     design = {"kind": kind_out, "title": title,
               "equation_text": visual.get("full") if kind_out == "formula"
               else None,
@@ -1355,6 +1372,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     if kind_out == "toc":
         design["toc_items"] = list(visual.get("items") or [])
         design["toc_title"] = str(visual.get("title") or title or "Deep Dive")
+        design["toc_reveal_times"] = [float(x) for x in (_toc_times or [])]
     if kind_out == "links":
         design["link_platform"] = visual.get("link_platform")
         design["link_label"] = visual.get("link_label")
@@ -1379,7 +1397,8 @@ def apply_configurator_overrides_to_storyboard(
         prior_equations=None, clip_num=None, kind=None, equation_ref=None,
         diagram=None, diagram_text=None, anchor_label=None, anchor_hook=None,
         directive=None, prompt_override=None, ep_num=None,
-        link_platform=None, links_map=None, toc_items=None,toc_title=None):
+        link_platform=None, links_map=None, toc_items=None,toc_title=None,
+        toc_ocr=None):
     """Update a stored storyboard in-place with explicit configurator overrides
     for Re-render (layers 2+3). If no fields changed from the stored design,
     leaves the storyboard dict untouched (pure redraw, byte-identical)."""
@@ -1480,8 +1499,13 @@ def apply_configurator_overrides_to_storyboard(
         prompt_override=eff_po or None,
         link_platform=eff_link_platform, links_map=links_map, ep_num=ep_num,
         toc_items=eff_toc_items if req_kind == "toc" else None,
-        toc_title=eff_toc_title if req_kind == "toc" else None)
+        toc_title=eff_toc_title if req_kind == "toc" else None,
+        toc_ocr=toc_ocr if req_kind == "toc" else None)
     new_design = art["design"]
+    if isinstance(stored.get("toc_ocr"), dict) and "toc_ocr" not in new_design:
+        # Issue 202: the OCR cache belongs to the run file, not the design —
+        # a re-render never invalidates it.
+        new_design["toc_ocr"] = stored["toc_ocr"]
     if new_design.get("kind") == "formula" and new_design.get("equation_norm"):
         eq_idx = new_design.get("equation_ref")
         tex = resolve_catalog_tex(
@@ -1761,19 +1785,30 @@ def _directive_forces_toc(directive):
     return False
 
 
-def _resolve_toc_items(transcript, title, toc_items, genai_mod, reports, outcome_parts, max_words=5):
-    """Single resolution site: explicit items, else Gemini, else transcript."""
+def _resolve_toc_items(transcript, title, toc_items, genai_mod, reports, outcome_parts, max_words=5, ocr_titles=None):
+    """Single resolution site (Issue 202): explicit items, else Mosaic-OCR
+    titles, else a visible failure. Never falls back to transcript
+    sentences/fragments and never to Gemini: a TOC that cannot name the
+    Mosaic segments must say so instead of inventing an outline.
+
+    ocr_titles is the select_outline() list of {"title", "at"} dicts.
+    """
     items = _normalize_toc_items(toc_items if toc_items is not None else [])
-    if not items and genai_mod is not None:
-        try:
-            items = _normalize_toc_items(_gemini_toc_items(transcript, title, genai_mod, max_words=max_words))
-        except Exception:
-            items = []
-    if not items:
-        items = _normalize_toc_items(_deterministic_toc_items(transcript, title, max_words=max_words))
-        outcome_parts.append("toc-items: transcript deterministic fallback")
-        reports.append("toc-items: transcript deterministic fallback")
-    return items
+    if items:
+        return items
+    ocr = [c for c in (ocr_titles or []) if isinstance(c, dict)]
+    if ocr:
+        items = _normalize_toc_items([str(c.get("title") or "") for c in ocr])
+        if len(items) >= 2:
+            outcome_parts.append("toc-items: mosaic-ocr (%d titles)" % len(items))
+            reports.append("toc-items: mosaic-ocr (%d titles)" % len(items))
+            return items
+        raise Exception('TOC from Mosaic OCR found only %d credible segment title(s) - '
+                        'the Mosaic render has no readable segment titles; type short outline '
+                        'titles (one per line) in the TOC box and press Design this clip.' % len(items))
+    raise Exception('TOC needs Mosaic segment titles and this clip has no Mosaic run artifact '
+                    '(or its titles could not be read) - run Mosaic for this clip first, '
+                    'or type short outline titles (one per line) in the TOC box and press Design this clip.')
 
 
 def _deterministic_choice(transcript, title, hook, catalog, prior,

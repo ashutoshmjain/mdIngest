@@ -2039,6 +2039,8 @@ def get_factory_mosaic_prompt():
         "\n"
         "- Assume background video is a blank black glossy screen (#000000). Keep persistent visuals (animations, conceptual geometry, or text) throughout. Segments must hand off to each other seamlessly like a relay race.\n"
         "\n"
+        "- SEGMENT TITLES (required for the outline/TOC track): each segment must display exactly ONE persistent segment title of 3 to 5 words, same screen position and same style in every segment, visible for the whole segment. No competing titles, no extra text lines, no burned-in captions in the title zone. The title states the segment's single point (for example Frozen Weights or Market Selection).\n"
+        "\n"
         "--------------------------------------------------\n"
         "PACING & ANIMATION RULES\n"
         "--------------------------------------------------\n"
@@ -2432,6 +2434,102 @@ def _normalize_loopback_host(host_header: str) -> str:
     if not low or low in ("127.0.0.1", "::1", "localhost"):
         return "localhost"
     return f"[{host}]" if is_ipv6 else host
+
+
+def _toc_ocr_run_video_path(project_id, clip_num):
+    """Locate the clip's Mosaic RUN artifact (hub-primary, local fallback).
+
+    Returns (path, None) or (None, visible_reason). Never triggers a run.
+    """
+    ep = str(project_id or "").replace("episode_", "")
+    try:
+        plan = load_plan(project_id) or []
+    except Exception as e:
+        return None, "episode plan unreadable: %s" % str(e)[:200]
+    clip = next((c for c in plan if str(c.get("num")) == str(clip_num)), None) or {}
+    run_id = str(clip.get("mosaic_run_id") or "").strip()
+    if not run_id:
+        return None, ("clip %s has no Mosaic run (no mosaic_run_id) - run Mosaic "
+                      "for this clip first, or type short outline titles (one per line) "
+                      "in the TOC box and press Design this clip." % clip_num)
+    fn = "%s-%s-mosaic-%s.mp4" % (ep, clip_num, run_id)
+    try:
+        p = read_working_asset(ep, fn, quiet=True)
+    except Exception:
+        p = None
+    if p and os.path.exists(p):
+        return p, None
+    return None, ("Mosaic run file missing: %s (checked hub and local cache) - "
+                  "run Mosaic for this clip first, or type short outline titles "
+                  "(one per line) in the TOC box and press Design this clip." % fn)
+
+
+def toc_ocr_cached_or_extract(project_id, clip_num, progress_cb=None):
+    """Mosaic-OCR titles for a TOC design, with storyboard caching.
+
+    Returns (selected, cache_entry, source, error) where selected is the
+    select_outline() list of {"title", "at"} dicts, source is "cache" or
+    "fresh", and error is a visible reason when no titles are available.
+    The cache lives in the storyboard design dict ("toc_ocr") keyed by
+    mosaic_run_id + video sha1/size, so Re-render never re-OCRs.
+    """
+    import mosaic_toc_ocr as _ocr_mod
+    video, err = _toc_ocr_run_video_path(project_id, clip_num)
+    if err:
+        return None, None, None, err
+    try:
+        fp = _ocr_mod.video_fingerprint(video)
+    except Exception as e:
+        return None, None, None, "Mosaic run file unreadable: %s" % str(e)[:200]
+    try:
+        clip = next((c for c in (load_plan(project_id) or [])
+                     if str(c.get("num")) == str(clip_num)), None) or {}
+    except Exception:
+        clip = {}
+    run_id = str(clip.get("mosaic_run_id") or "").strip()
+    sb_file = get_storyboard_filepath(project_id, clip_num)
+    cache = {}
+    if os.path.exists(sb_file):
+        try:
+            with open(sb_file, "r", encoding="utf-8") as _fh:
+                cache = (json.load(_fh).get("design") or {}).get("toc_ocr") or {}
+        except Exception:
+            cache = {}
+    if _ocr_mod.cache_entry_matches(cache, run_id, fp):
+        return list(cache.get("titles") or []), cache, "cache", None
+    res = _ocr_mod.extract_segment_titles(video, progress_cb=progress_cb)
+    diag = res.get("diag") or {}
+    if not diag.get("ok"):
+        reason = str(diag.get("reason") or "extraction failed")
+        if reason == "tesseract-unavailable":
+            return None, None, None, ("Tesseract OCR is not installed on this machine - "
+                                      "install Tesseract to extract Mosaic segment titles, or type short outline "
+                                      "titles (one per line) in the TOC box and press Design this clip.")
+        return None, None, None, ("Mosaic title extraction failed (%s) - type short outline "
+                                  "titles (one per line) in the TOC box and press Design this clip." % reason[:160])
+    sel = _ocr_mod.select_outline(res.get("titles") or [])
+    if len(sel) < 2:
+        return None, None, None, ("TOC from Mosaic OCR found only %d credible segment title(s) - "
+                                  "the Mosaic render has no readable segment titles; type short outline "
+                                  "titles (one per line) in the TOC box and press Design this clip." % len(sel))
+    entry = _ocr_mod.make_cache_entry(run_id, fp, sel)
+    if os.path.exists(sb_file):
+        try:
+            with open(sb_file, "r", encoding="utf-8") as _fh:
+                _sb = json.load(_fh)
+            if not isinstance(_sb, dict):
+                _sb = {}
+            _d = _sb.get("design")
+            if not isinstance(_d, dict):
+                _d = {}
+                _sb["design"] = _d
+            _d["toc_ocr"] = entry
+            with open(sb_file, "w", encoding="utf-8") as _fh:
+                json.dump(_sb, _fh, indent=2)
+        except Exception as _ce:
+            print("Warning: toc_ocr cache write failed for %s clip %s: %s"
+                  % (project_id, clip_num, _ce))
+    return sel, entry, "fresh", None
 
 
 class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
@@ -5584,6 +5682,14 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     _g_mod = genai if (HAS_GENAI and configure_gemini(_api_key)) else None
                     _design_dur = float(_pre_clip.get("audio_duration") or _pre_clip.get("duration") or 120.0)
                     _links_map = _fresh.fetch_episode_dissemination_links(_h2_ep_num, hub_root=resolve_dd_hub_root())
+                    _want_toc = (str(req_kind or "").strip().lower() == "toc") or _fresh._directive_forces_toc(custom_directive)
+                    _toc_ocr_sel, _toc_ocr_entry = [], None
+                    if _want_toc and not [t for t in (req_toc_items or []) if str(t or "").strip()]:
+                        _sel, _entry, _src, _err = toc_ocr_cached_or_extract(project_id, clip_num)
+                        if _err:
+                            raise Exception(_err)
+                        _toc_ocr_sel, _toc_ocr_entry = list(_sel or []), _entry
+                        _toc_ocr_src = _src
                     _art, fresh_reports = _fresh.design_clip_artifact(
                         _transcript, _title, _design_dur, _catalog,
                         genai_mod=_g_mod, prior_equations=_prior,
@@ -5598,8 +5704,17 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         links_map=_links_map,
                         ep_num=_h2_ep_num,
                         toc_items=req_toc_items,
-                        toc_title=req_toc_title)
+                        toc_title=req_toc_title,
+                        toc_ocr=_toc_ocr_sel or None)
                     fresh_design = _art['design']
+                    if _toc_ocr_entry is not None and isinstance(fresh_design, dict):
+                        fresh_design["toc_ocr"] = _toc_ocr_entry
+                    if _toc_ocr_sel:
+                        try:
+                            fresh_reports.append("toc-ocr: %s (%d titles)"
+                                                 % (_toc_ocr_src, len(_toc_ocr_sel)))
+                        except Exception:
+                            pass
                     _tex_norm = (fresh_design or {}).get("equation_norm")
                     if _tex_norm:
                         _tex_idx = _fresh.match_tex_for_norm(_tex_norm)
@@ -5673,6 +5788,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         pass
                     _design_dur = float(storyboard.get("total_duration") or _pre_clip.get("audio_duration") or _pre_clip.get("duration") or 120.0)
                     _links_map = _fresh.fetch_episode_dissemination_links(_h2_ep_num, hub_root=resolve_dd_hub_root())
+                    _stored_toc_ocr = ((storyboard.get("design") or {}).get("toc_ocr") or {}).get("titles")
                     storyboard, _changed = _fresh.apply_configurator_overrides_to_storyboard(
                         storyboard, _transcript, _title, _design_dur, _catalog,
                         prior_equations=_prior, clip_num=clip_num,
@@ -5685,7 +5801,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         ep_num=_h2_ep_num,
                         link_platform=req_link_platform,
                         toc_items=req_toc_items,
-                        toc_title=req_toc_title)
+                        toc_title=req_toc_title,
+                        toc_ocr=_stored_toc_ocr)
                     if _changed:
                         _plan0 = load_plan(project_id) or []
                         _tc0 = next((c for c in _plan0 if str(c.get("num")) == str(clip_num)), None)
@@ -5956,6 +6073,47 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
             return
+
+        elif parsed_url.path == '/extract-mosaic-toc':
+            # Issue 202: OCR the clip's Mosaic RUN artifact into TOC titles.
+            # Sync read of the design cache (storyboard design.toc_ocr) with
+            # cached-or-extract semantics; NO render, no design, no runs.
+            # Serves any episode_* project. Query: ?id=episode_252&num=1.
+            try:
+                import re  # do_GET lazily rebinds re below; bind it here too.
+                query = parse_qs(parsed_url.query)
+                project_id = query.get('id', [None])[0]
+                clip_num = query.get('num', [None])[0]
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise Exception("Missing id or num parameter")
+                if not re.match(r"^episode_\d+$", str(project_id)):
+                    raise Exception("Refusing: unknown project id (got %s)" % project_id)
+                sel, entry, src, err = toc_ocr_cached_or_extract(project_id, clip_num)
+                if err:
+                    raise Exception(err)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True, "project_id": project_id,
+                    "clip_num": int(clip_num),
+                    "titles": sel, "source": src,
+                }).encode('utf-8'))
+                return
+            except Exception as e:
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "success": False, "error": str(e)[:500],
+                    }).encode('utf-8'))
+                except Exception:
+                    pass
+                return
+
 
         elif parsed_url.path == '/get-clip-captions':
             # Issue 196: authoritative saved chunks for the captions dialog.

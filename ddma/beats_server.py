@@ -671,6 +671,15 @@ def _h2_run_design_group(group_id):
                 job["clip"], job.get("body_words") or [], False)
             if not cap["ok"]:
                 raise RuntimeError(cap["exception"])
+            _job_toc = job.get("toc_items")
+            if isinstance(_job_toc, str):
+                _job_toc = _job_toc.splitlines()
+            if (str(job.get("kind") or "").strip().lower() == "toc"
+                    and not [t for t in (_job_toc or []) if str(t or "").strip()]):
+                # Issue 202: TOC design OCRs the Mosaic run inside the
+                # curator call below; name the phase on the button now.
+                with H2_DESIGN_LOCK:
+                    job["stage"] = "extracting mosaic titles"
             _pc = _by_num.get(int(job["clip"]), {})
             _req_payload = {
                 "ep": grp["ep"], "clip_num": job["clip"],
@@ -1455,12 +1464,27 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 eff_toc_title = str(cur_toc_title or "").strip()
                 suggested_toc = None
                 if str((params.get('toc_suggest', [''])[0] or '')).strip() == '1':
+                    # Issue 202: TOC titles come from the Mosaic run artifact
+                    # via OCR (curator owns extraction + cache). Never from
+                    # transcript fragments.
+                    _sug_items, _sug_err = [], None
                     try:
-                        _sug_cap = _fresh._directive_word_cap(eff_dir)
-                        _sug_items = _fresh._deterministic_toc_items(transcript, title, max_words=_sug_cap)
-                    except Exception:
-                        _sug_items = []
+                        _ocr_req = urllib.request.Request(
+                            "%s/extract-mosaic-toc?id=episode_%s&num=%s"
+                            % (CURATOR_BASE, ep, clip_num), method="GET")
+                        with urllib.request.urlopen(_ocr_req, timeout=180) as _or:
+                            _ocr_res = json.loads(_or.read().decode("utf-8"))
+                        if isinstance(_ocr_res, dict) and _ocr_res.get("success"):
+                            _sug_items = [str((_t or {}).get("title") or "")
+                                          for _t in (_ocr_res.get("titles") or [])]
+                            _sug_items = [t for t in _sug_items if t.strip()]
+                        else:
+                            _sug_err = str((_ocr_res or {}).get("error", "extraction refused"))[:300]
+                    except Exception as _e:
+                        _sug_err = str(_e)[:300]
                     suggested_toc = {'title': title, 'items': list(_sug_items or [])}
+                    if _sug_err and not _sug_items:
+                        suggested_toc['error'] = _sug_err
 
                 composed = _fresh.compose_design_prompt(
                     transcript, title, body_dur, catalog,

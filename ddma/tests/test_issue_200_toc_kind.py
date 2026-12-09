@@ -1,7 +1,10 @@
-"""Unit tests for Issue 200 — Add TOC Manim Kind.
+"""Unit tests for Issue 200 — Add TOC Manim Kind (contract as amended by
+Issue 202: TOC titles come from Mosaic-OCR or explicit items only; the
+transcript-fragment and Gemini fallbacks are retired — resolution with
+neither fails visibly).
 
-Pins: TOC normalize (max 6, readable length/wrap); transcript-only fallback
-items; kind=toc forced design with progressive reveal stages and final hold;
+Pins: TOC normalize (max 6, readable length/wrap); explicit items;
+kind=toc forced design with progressive reveal stages and final hold;
 directive precedence (toc forces kind); deterministic 740x740 renderer footer
 (left TOC / right deepDive podcast); toc_title round-trip; overrides
 same_slot; unknown-kind fallback preserves toc.
@@ -65,33 +68,39 @@ class TestTocDesign(unittest.TestCase):
         self.assertEqual(d["toc_items"], ["alpha", "beta"])
         self.assertTrue(any("kind-forced: toc" in r for r in reports))
 
-    def test_genai_failure_falls_back_deterministic(self):
-        # A present-but-broken genai module must never raise (NameError
-        # regression: the resolver referenced a missing usability helper).
+    def test_no_items_no_ocr_raises_visibly(self):
+        # Issue 202: a present-but-broken genai module must never silently
+        # mint fragments — resolution with neither explicit items nor OCR
+        # fails visibly.
         reports, parts = [], []
-        items = F._resolve_toc_items(TR, "Clip T", None, object(),
-                                     reports, parts)
-        self.assertTrue(1 <= len(items) <= 6)
-        self.assertTrue(any("deterministic fallback" in r for r in reports))
+        with self.assertRaises(Exception) as ctx:
+            F._resolve_toc_items(TR, "Clip T", None, object(),
+                                 reports, parts)
+        msg = str(ctx.exception)
+        self.assertIn("Mosaic", msg)
+        self.assertIn("type short outline titles", msg)
 
-    def test_items_from_transcript_only(self):
-        art, _ = F.design_clip_artifact(
-            TR, "Clip T", 60.0, CATALOG, genai_mod=None, clip_num=5,
-            kind="toc", toc_items=None)
-        d = art["design"]
-        self.assertEqual(d["kind"], "toc")
-        self.assertTrue(1 <= len(d["toc_items"]) <= 6)
-        for it in d["toc_items"]:
-            self.assertTrue(it)
+    def test_design_without_items_or_ocr_fails_visibly(self):
+        with self.assertRaises(Exception) as ctx:
+            F.design_clip_artifact(
+                TR, "Clip T", 60.0, CATALOG, genai_mod=None, clip_num=5,
+                kind="toc", toc_items=None, toc_ocr=None)
+        self.assertIn("type short outline titles", str(ctx.exception))
 
     def test_directive_toc_forces_kind(self):
+        ocr = [{"title": "First Point", "at": 2.0},
+               {"title": "Second Point", "at": 20.0},
+               {"title": "Third Point", "at": 40.0}]
         art, _ = F.design_clip_artifact(
             TR, "Clip T", 60.0, CATALOG, genai_mod=None, clip_num=5,
-            directive="make this a toc")
+            directive="make this a toc", toc_ocr=ocr)
         d = art["design"]
         self.assertEqual(d["kind"], "toc")
+        self.assertEqual(d["toc_items"],
+                         ["First Point", "Second Point", "Third Point"])
         self.assertEqual(d["directive"], "make this a toc")
         self.assertIn("toc", d["directive_report"])
+        self.assertEqual(d["toc_reveal_times"], [2.0, 20.0, 40.0])
 
     def test_stages_reveal_progressively_and_hold(self):
         art, _ = _toc_art(["one", "two", "three"])
@@ -229,13 +238,18 @@ class TestToc201ShortTitles(unittest.TestCase):
             F._deterministic_toc_items("   ", "T")
         self.assertIn("type short outline titles", str(ctx.exception))
 
-    def test_design_cap_honored(self):
+    def test_ocr_items_verbatim_despite_word_cap(self):
+        # Issue 202: Mosaic segment titles are verbatim — a Directive word
+        # cap never truncates what the Mosaic render actually shows.
+        ocr = [{"title": "The Myth of the Single Prompt", "at": 0.0},
+               {"title": "Stateless Inference Barrier", "at": 25.0}]
         art, _ = F.design_clip_artifact(
             TR, "Clip T", 60.0, CATALOG, genai_mod=None, clip_num=5,
-            kind="toc", toc_items=None,
+            kind="toc", toc_items=None, toc_ocr=ocr,
             directive="only 3 words max per line")
-        for it in art["design"]["toc_items"]:
-            self.assertLessEqual(len(it.split()), 3)
+        self.assertEqual(art["design"]["toc_items"],
+                         ["The Myth of the Single Prompt",
+                          "Stateless Inference Barrier"])
 
     def test_explicit_items_pass_through_uncapped(self):
         long_item = "this user written item is deliberately longer than five words"

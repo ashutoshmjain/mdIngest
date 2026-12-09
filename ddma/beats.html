@@ -689,19 +689,25 @@ a { color: var(--accent-indigo); }
             const dir = dirBox ? dirBox.value : '';
             const ep = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
+            const prevPh = ta.placeholder;
+            ta.placeholder = 'Extracting segment titles from the Mosaic render…';
             fetch('/api/beats/design_prompt?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum + '&toc_suggest=1&directive=' + encodeURIComponent(dir))
                 .then(r => r.json()).then(d => {
                     const sug = d && d.suggested_toc;
-                    if (!sug || !Array.isArray(sug.items) || !sug.items.length) return;
-                    if (!lfConfigState || lfConfigState.kind !== 'toc') return;
+                    if (!sug || !Array.isArray(sug.items) || !sug.items.length) {
+                        ta.placeholder = (sug && sug.error) ? ('TOC: ' + String(sug.error).slice(0, 160)) : prevPh;
+                        return;
+                    }
+                    if (!lfConfigState || lfConfigState.kind !== 'toc') { ta.placeholder = prevPh; return; }
                     const ta2 = document.getElementById('lf-cfg-toc-items');
-                    if (!ta2 || (typeof ta2.value === 'string' && ta2.value.trim() !== '')) return;
+                    if (!ta2 || (typeof ta2.value === 'string' && ta2.value.trim() !== '')) { ta.placeholder = prevPh; return; }
                     ta2.value = sug.items.join('\n');
+                    ta2.placeholder = prevPh;
                     const ti2 = document.getElementById('lf-cfg-toc-title');
                     if (ti2 && (typeof ti2.value !== 'string' || ti2.value.trim() === '') && sug.title) ti2.value = sug.title;
                     syncConfiguratorFromDom();
                     updateConfiguratorPromptIfClean();
-                }).catch(() => {});
+                }).catch(() => { ta.placeholder = prevPh; });
         }
         function onConfiguratorKindChange() {
             if (!lfConfigState) return;
