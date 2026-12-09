@@ -970,10 +970,13 @@ def _build_stages(title, kind, visual, transcript, body_duration,
             _n_build = max(1, len(groups) - 1)
             if gi == 0:
                 _toc_bright = -2
+                _toc_visible = 0
             elif gi == len(groups) - 1:
                 _toc_bright = -1
+                _toc_visible = _toc_n
             else:
                 _toc_bright = min(max(0, _toc_n - 1), (gi - 1) * max(0, _toc_n) // max(1, _n_build))
+                _toc_visible = min(_toc_n, _toc_bright + 1)
         stages.append({"start": start, "end": end, "kind": skind,
                        "title": title, "text": text,
                        "labels": [title.upper()[:24]],
@@ -982,7 +985,7 @@ def _build_stages(title, kind, visual, transcript, body_duration,
                        "visual": dict(visual, progress=round(frac, 3),
                                       stage_index=gi,
                                       stage_count=len(groups),
-                                      **({"toc_bright": _toc_bright} if kind == "toc" else {}))})
+                                      **({"toc_bright": _toc_bright, "toc_visible": _toc_visible} if kind == "toc" else {}))})
     return stages, []
 
 
@@ -1323,7 +1326,8 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
         }
     elif want == "toc":
         _toc_items = _resolve_toc_items(
-            transcript, title, toc_items, genai_mod, reports, outcome_parts)
+            transcript, title, toc_items, genai_mod, reports, outcome_parts,
+            max_words=_directive_word_cap(directive))
         kind_out = "toc"
         _toc_title = (str(toc_title).strip() if (toc_title is not None and str(toc_title).strip()) else str(title or "Deep Dive").strip())
         visual = {"type": "toc", "items": _toc_items, "title": _toc_title}
@@ -1643,23 +1647,63 @@ def _normalize_toc_items(items, max_items=6, max_chars=120):
     return out
 
 
-def _deterministic_toc_items(transcript, title, max_items=6):
-    """Transcript-only fallback items: leading sentences, trimmed."""
-    sents = [s.strip() for s in split_sentences(transcript or "") if s.strip()]
-    items = []
-    for s in sents[:max_items]:
-        s = re.sub(r"\s+", " ", s).strip()
-        if len(s) > 90:
-            cut = s[:90].rsplit(" ", 1)[0].strip() or s[:90].strip()
-            s = cut + "\u2026"
-        if s:
-            items.append(s)
+
+
+_TOC_FILLER = frozenset((
+    "so and but well actually basically yeah okay ok now then just really very quite "
+    "still also even not no do does did have has had will would can could should may "
+    "might must shall it this that these those there here what when where which who "
+    "how why your my our their his her its a an the of to in on for with as at by from never ever is are was were be been"
+).split())
+
+
+def _directive_word_cap(directive, default=5):
+    toks = str(directive or '').lower().replace(',', ' ').replace('.', ' ').replace('-', ' ').split()
+    for i, t in enumerate(toks):
+        if t in ('word', 'words') and i > 0 and toks[i - 1].isdigit():
+            return max(1, int(toks[i - 1]))
+    return default
+
+
+def _punct_strip(w):
+    w = w.strip()
+    w = w.strip(',')
+    w = w.strip('.')
+    w = w.strip('!')
+    w = w.strip('?')
+    w = w.strip(':')
+    w = w.strip(';')
+    w = w.strip(chr(34))
+    w = w.strip(chr(39))
+    w = w.strip('(').strip(')')
+    return w
+
+
+def _shorten_to_title(sentence, max_words):
+    words = [_punct_strip(x) for x in str(sentence or '').strip().split()]
+    words = [x for x in words if x]
+    while words and words[0].lower() in _TOC_FILLER:
+        words.pop(0)
+    words = words[:max(1, int(max_words))]
+    while len(words) > 1 and words[-1].lower() in _TOC_FILLER:
+        words.pop()
+    return ' '.join(words)
+def _deterministic_toc_items(transcript, title, max_items=6, max_words=5):
+    sents = [s.strip() for s in split_sentences(transcript or '') if s.strip()]
+    items, seen = [], set()
+    for s in sents:
+        t = _shorten_to_title(s, max_words)
+        if not t or t.lower() in seen:
+            continue
+        seen.add(t.lower())
+        items.append(t[0].upper() + t[1:] if t else t)
+        if len(items) >= max_items:
+            break
     if not items:
-        items = [str(title or "Deep Dive").strip() or "Deep Dive"]
+        raise Exception('TOC items could not be generated from this transcript - '
+                        'type short outline titles (one per line) in the TOC box and press Design this clip.')
     return items
-
-
-def _gemini_toc_items(transcript, title, genai_mod, max_items=6):
+def _gemini_toc_items(transcript, title, genai_mod, max_items=6, max_words=5):
     """Ask Gemini for outline items from the transcript only. Returns a
     cleaned list (possibly empty on any failure — caller falls back)."""
     if genai_mod is None:
@@ -1667,15 +1711,35 @@ def _gemini_toc_items(transcript, title, genai_mod, max_items=6):
     prompt = (
         "List the main points of the podcast clip below as a short outline, "
         "in spoken order. Use ONLY words and ideas from the transcript; never "
-        "invent topics. At most %d items, each one short line (12 words or fewer).\n\n"
+        "invent topics. At most %d items, each one a short outline title of at most %d words.\n\n"
         "Clip title: %s\n\nTranscript (this clip only):\n%s\n\n"
         'Return ONLY a JSON array of strings, e.g. ["first point", "second point"].'
-        % (max_items, str(title or "Deep Dive")[:120], str(transcript or "")[:6000]))
-    try:
-        items = _gemini_json_list(prompt, genai_mod, timeout_s=20)
-    except Exception:
+        % (max_items, max_words, str(title or "Deep Dive")[:120], str(transcript or "")[:6000]))
+    items = []
+    for m_name in ["gemini-3.5-flash-lite", "gemini-flash-lite-latest",
+                   "gemini-3.5-flash", "gemini-3.8-flash"]:
+        try:
+            m = genai_mod.GenerativeModel(m_name)
+            res = m.generate_content(prompt)
+            raw = res.text.strip()
+            if "```json" in raw:
+                raw = raw.split("```json")[1].split("```")[0].strip()
+            elif "```" in raw:
+                raw = raw.split("```")[1].split("```")[0].strip()
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                items = parsed
+                break
+        except Exception as e_m:
+            print(f"[FreshDesign] Gemini TOC {m_name} failed: {e_m}")
+            continue
+    if not items:
         return []
-    return _normalize_toc_items(items, max_items=max_items)
+    short = []
+    for _it in (items or []):
+        _w = str(_it or "").strip().split()
+        short.append(" ".join(_w[:max(1, int(max_words))]) if len(_w) > int(max_words) else str(_it or "").strip())
+    return _normalize_toc_items(short, max_items=max_items)
 
 
 def _directive_forces_toc(directive):
@@ -1697,16 +1761,16 @@ def _directive_forces_toc(directive):
     return False
 
 
-def _resolve_toc_items(transcript, title, toc_items, genai_mod, reports, outcome_parts):
+def _resolve_toc_items(transcript, title, toc_items, genai_mod, reports, outcome_parts, max_words=5):
     """Single resolution site: explicit items, else Gemini, else transcript."""
     items = _normalize_toc_items(toc_items if toc_items is not None else [])
     if not items and genai_mod is not None:
         try:
-            items = _normalize_toc_items(_gemini_toc_items(transcript, title, genai_mod))
+            items = _normalize_toc_items(_gemini_toc_items(transcript, title, genai_mod, max_words=max_words))
         except Exception:
             items = []
     if not items:
-        items = _normalize_toc_items(_deterministic_toc_items(transcript, title))
+        items = _normalize_toc_items(_deterministic_toc_items(transcript, title, max_words=max_words))
         outcome_parts.append("toc-items: transcript deterministic fallback")
         reports.append("toc-items: transcript deterministic fallback")
     return items
@@ -2469,36 +2533,47 @@ def _render_stage_body(stage, cls_name, duration):
             bright = int(visual.get("toc_bright", -1))
         except Exception:
             bright = -1
+        try:
+            shown = int(visual.get("toc_visible", len(items)))
+        except Exception:
+            shown = len(items)
+        shown = max(0, min(len(items), shown))
+        if bright >= shown:
+            bright = shown - 1
+        head_txt = str(visual.get("title") or title or "Deep Dive")
         parts = [
             f"class {cls_name}(Scene):\n    def construct(self):\n",
-            f'    _toc_t = Text({_lit(str(visual.get("title") or title or "Deep Dive"))}, font="DejaVu Sans", weight=BOLD, font_size=34, color="#FFFFFF")\n',
-            '    if _toc_t.width > 6.6:\n',
-            '        _toc_t.scale_to_fit_width(6.6)\n',
-            '    _toc_t.move_to([0, 2.95, 0])\n',
-            '    _toc_div = Line([-3.6, 2.45, 0], [3.6, 2.45, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
+            f'    _toc_t = Text({_lit(head_txt)}, font="DejaVu Sans", weight=BOLD, font_size=34, color="#FFFFFF")\n',
+            '    if _toc_t.width > 6.6:\n        _toc_t.scale_to_fit_width(6.6)\n    _toc_t.move_to([0, 2.95, 0])\n',
+            '    _toc_t_div = Line([-3.6, 2.45, 0], [3.6, 2.45, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
         ]
         _ty = 1.55
-        for _i, _it in enumerate(items):
+        for _i in range(shown):
             _col = "#FFFFFF" if (bright < 0 or _i == bright) else "#888888"
             parts.append(
-                f'    _toc_{_i} = Text({_lit("%d. %s" % (_i + 1, _it))}, font="DejaVu Sans", font_size=26, color="{_col}")\n'
-                f'    if _toc_{_i}.width > 6.4:\n'
-                f'        _toc_{_i}.scale_to_fit_width(6.4)\n'
-                f'    _toc_{_i}.move_to([0, {_ty:.2f}, 0])\n')
+                f'    _toc_{_i} = Text({_lit(items[_i])}, font="DejaVu Sans", font_size=26, color="{_col}")\n' +
+                f'    if _toc_{_i}.width > 6.4:\n        _toc_{_i}.scale_to_fit_width(6.4)\n    _toc_{_i}.move_to([0, {_ty:.2f}, 0])\n')
             _ty -= 0.80
         parts.extend([
             '    _cover = Rectangle(width=8.0, height=0.85, fill_color="#000000", fill_opacity=1, stroke_width=0).move_to([0, -3.65, 0])\n',
             '    _foot = Line([-3.4, -3.45, 0], [3.4, -3.45, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
             f'    _toc_l = Text({_lit("TOC")}, font="DejaVu Sans", font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n',
             '    _toc_l.move_to([-3.4 + _toc_l.width / 2, -3.72, 0])\n',
-            f'    _toc_r = Text({_lit(("deepDive podcast \u00b7 Ep " + str(ep)) if ep else "deepDive podcast")}, font="DejaVu Sans", font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n',
+            f'    _toc_r = Text({_lit(("deepDive podcast · Ep " + str(ep)) if ep else "deepDive podcast")}, font="DejaVu Sans", font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n',
             '    _toc_r.move_to([3.4 - _toc_r.width / 2, -3.72, 0])\n',
         ])
-        _toc_all = ["_toc_t", "_toc_div"] + ["_toc_%d" % i for i in range(len(items))] + ["_cover", "_foot", "_toc_l", "_toc_r"]
-        parts.append('    self.add(%s)\n' % ", ".join(_toc_all))
-        parts.append(f'    self.play(FadeIn({", ".join(_toc_all)}), run_time={t_enter})\n')
-        parts.append(f'    self.play(VGroup({", ".join(_toc_all)}).animate.scale(1.015), run_time={t_build})\n')
-        parts.append(f'    self.play(VGroup({", ".join(_toc_all)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+        _all_ids = ["_toc_t", "_toc_t_div"] + ["_toc_%d" % i for i in range(shown)] + ["_cover", "_foot", "_toc_l", "_toc_r"]
+        if shown > 0 and bright >= 0:
+            _prior_ids = ["_toc_t", "_toc_t_div"] + ["_toc_%d" % i for i in range(max(0, shown - 1))] + ["_cover", "_foot", "_toc_l", "_toc_r"]
+            _new_id = "_toc_%d" % (shown - 1)
+            parts.append('    self.add(%s)\n' % ", ".join(_prior_ids))
+            parts.append(f'    self.play(FadeIn({_new_id}, shift=RIGHT*0.25), run_time={t_enter})\n')
+            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_build})\n')
+            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+        else:
+            parts.append('    self.add(%s)\n' % ", ".join(_all_ids))
+            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_enter + t_build})\n')
+            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
         return "".join(parts)
     head = (f"class {cls_name}(Scene):\n    def construct(self):\n"
             + _chrome_bottom(chrome_title, archetype=arch, ep=ep))

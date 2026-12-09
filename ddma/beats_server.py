@@ -1453,6 +1453,14 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 eff_dir = str(q_dir).strip() if q_dir is not None else cur_dir
                 eff_toc_items = list(cur_toc_items or [])
                 eff_toc_title = str(cur_toc_title or "").strip()
+                suggested_toc = None
+                if str((params.get('toc_suggest', [''])[0] or '')).strip() == '1':
+                    try:
+                        _sug_cap = _fresh._directive_word_cap(eff_dir)
+                        _sug_items = _fresh._deterministic_toc_items(transcript, title, max_words=_sug_cap)
+                    except Exception:
+                        _sug_items = []
+                    suggested_toc = {'title': title, 'items': list(_sug_items or [])}
 
                 composed = _fresh.compose_design_prompt(
                     transcript, title, body_dur, catalog,
@@ -1495,6 +1503,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                         "toc_title": cur_toc_title,
                     },
                     "composed_prompt": composed,
+                    "suggested_toc": suggested_toc,
                 })
             except Exception as e:
                 self.send_json({"success": False, "error": str(e)}, status=500)

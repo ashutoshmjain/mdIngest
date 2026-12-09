@@ -99,9 +99,12 @@ class TestTocDesign(unittest.TestCase):
         toc_stages = [s for s in stages if s.get("kind") == "toc"]
         self.assertTrue(toc_stages)
         brights = [s["visual"].get("toc_bright") for s in toc_stages]
-        # first reveal bright 0, last stage is the hold (all bright, -1)
+        visibles = [s["visual"].get("toc_visible") for s in toc_stages]
+        # first reveal bright 0 shows 1 item, last stage holds all bright
         self.assertEqual(brights[0], 0)
+        self.assertEqual(visibles[0], 1)
         self.assertEqual(brights[-1], -1)
+        self.assertEqual(visibles[-1], 3)
         self.assertEqual(toc_stages[-1]["visual"]["items"],
                          ["one", "two", "three"])
         # bright index climbs across the reveal stages
@@ -124,7 +127,8 @@ class TestTocRenderer(unittest.TestCase):
         stage = {"kind": "toc", "title": "Clip T",
                  "visual": {"type": "toc", "title": title,
                             "items": ["one", "two", "three"],
-                            "toc_bright": bright},
+                            "toc_bright": bright,
+                            "toc_visible": (bright + 1 if bright >= 0 else 3)},
                  "_render_ep": ep}
         return F.render_stage_manim_code(stage, "TocTestScene", 20.0)
 
@@ -137,14 +141,28 @@ class TestTocRenderer(unittest.TestCase):
         self.assertIn("deepDive podcast", code)
         self.assertIn("Ep 249", code)
 
-    def test_numbered_items_and_dimming(self):
+    def test_unnumbered_items_and_dimming(self):
         code = self._code(bright=1)
-        self.assertIn("1. one", code)
-        self.assertIn("2. two", code)
-        self.assertIn("3. three", code)
+        # unnumbered always: no "1. " prefixes
+        self.assertNotIn("1. one", code)
+        self.assertIn("one", code)
+        self.assertIn("two", code)
         # bright item white, dim items gray
         self.assertIn('"#FFFFFF"', code)
         self.assertIn('"#888888"', code)
+
+    def test_cumulative_visibility(self):
+        # first reveal stage shows only its item; future items absent
+        code = self._code(bright=0)
+        self.assertIn("one", code)
+        self.assertNotIn("two", code)
+        self.assertNotIn("three", code)
+        self.assertIn("FadeIn", code)
+        # hold stage shows all items, all bright
+        hold = self._code(bright=-1)
+        self.assertIn("one", hold)
+        self.assertIn("two", hold)
+        self.assertIn("three", hold)
 
     def test_heading_uses_toc_title(self):
         code = self._code(title="My Outline")
@@ -178,6 +196,81 @@ class TestTocOverrides(unittest.TestCase):
         out, changed = F.apply_configurator_overrides_to_storyboard(
             sb, TR, "Clip T", 60.0, CATALOG, kind="banana")
         self.assertEqual(out["design"]["kind"], "toc")
+
+
+class TestToc201ShortTitles(unittest.TestCase):
+    def test_directive_word_cap(self):
+        self.assertEqual(F._directive_word_cap("only 3 words max per line"), 3)
+        self.assertEqual(F._directive_word_cap("use at most 3 words per item"), 3)
+        self.assertEqual(F._directive_word_cap("make this an anchor"), 5)
+        self.assertEqual(F._directive_word_cap(None), 5)
+
+    def test_deterministic_short_no_raw_sentences(self):
+        tr = ("The myth of the single prompt. Your single chat window is not "
+             "giving the AI a will to live. Stateless inference freezes every "
+             "session. Locked weights never change. There is no survival path.")
+        items = F._deterministic_toc_items(tr, "Clip T")
+        self.assertTrue(1 <= len(items) <= 6)
+        for it in items:
+            self.assertLessEqual(len(it.split()), 5)
+        # long raw sentences must never survive verbatim as items
+        self.assertNotIn(
+            "Your single chat window is not giving the AI a will to live",
+            items)
+
+    def test_deterministic_honors_cap(self):
+        tr = "Alpha beta gamma delta epsilon zeta eta. Second sentence here."
+        items = F._deterministic_toc_items(tr, "T", max_words=3)
+        for it in items:
+            self.assertLessEqual(len(it.split()), 3)
+
+    def test_deterministic_visible_fail(self):
+        with self.assertRaises(Exception) as ctx:
+            F._deterministic_toc_items("   ", "T")
+        self.assertIn("type short outline titles", str(ctx.exception))
+
+    def test_design_cap_honored(self):
+        art, _ = F.design_clip_artifact(
+            TR, "Clip T", 60.0, CATALOG, genai_mod=None, clip_num=5,
+            kind="toc", toc_items=None,
+            directive="only 3 words max per line")
+        for it in art["design"]["toc_items"]:
+            self.assertLessEqual(len(it.split()), 3)
+
+    def test_explicit_items_pass_through_uncapped(self):
+        long_item = "this user written item is deliberately longer than five words"
+        art, _ = _toc_art([long_item])
+        self.assertIn(long_item, art["design"]["toc_items"])
+
+    def test_gemini_prompt_and_truncation(self):
+        seen = {}
+
+        class _Resp:
+            def __init__(self, text):
+                self.text = text
+
+        class _Model:
+            def generate_content(self, prompt):
+                seen["prompt"] = prompt
+                return _Resp('["Alpha Beta Gamma Delta", "Short One"]')
+
+        class _GenAI:
+            def GenerativeModel(self, name):
+                seen["model"] = name
+                return _Model()
+
+        items = F._gemini_toc_items("s one. s two.", "T", _GenAI(), max_words=3)
+        self.assertEqual(items, ["Alpha Beta Gamma", "Short One"])
+        self.assertIn("at most 3 words", seen.get("prompt", ""))
+
+    def test_engine_dispatch_recognizes_toc(self):
+        import io as _io
+        import os as _os
+        here = _os.path.dirname(_os.path.abspath(__file__))
+        src = _io.open(_os.path.join(here, "..", "manim_infographic_engine.py"),
+                       encoding="utf-8").read()
+        line = next(l for l in src.splitlines() if "FRESH_STAGE_KINDS" in l and "=" in l)
+        self.assertIn('"toc"', line)
 
 
 if __name__ == "__main__":
