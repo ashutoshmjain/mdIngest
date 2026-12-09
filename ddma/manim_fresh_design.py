@@ -18,7 +18,7 @@ from html.parser import HTMLParser
 
 EPISODE_PAGE_URL = "https://deepdive.shutri.com/{ep}.html"
 
-FRESH_KINDS = ("title", "formula", "diagram", "anchor", "links")
+FRESH_KINDS = ("title", "formula", "diagram", "anchor", "links", "toc")
 DIAGRAM_KINDS = ("tunnel", "numberline", "groundzero")
 LINK_PLATFORMS = ("web", "spotify", "apple_podcasts", "fountain", "youtube_music")
 LINK_LABELS = {
@@ -777,7 +777,8 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
                           kind=None, equation_ref=None, diagram=None,
                           diagram_text=None, anchor_label=None,
                           anchor_hook=None, link_platform=None,
-                          link_url=None, ep_num=None, rerender=False):
+                          link_url=None, ep_num=None, rerender=False,
+                          toc_items=None,toc_title=None):
     """Compose the full effective prompt the design system uses for a clip."""
     transcript = str(transcript or "").strip()
     title = str(title or "Deep Dive").strip()
@@ -792,7 +793,7 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
     sents = split_sentences(transcript)
     struct_parts = []
     k_clean = str(kind or "").strip().lower()
-    if k_clean in ("formula", "equation", "anchor", "diagram", "links"):
+    if k_clean in ("formula", "equation", "anchor", "diagram", "links", "toc"):
         k_norm = "formula" if k_clean == "equation" else k_clean
         struct_parts.append(f"kind={k_norm.upper()}")
         if k_norm == "formula" and equation_ref is not None and str(equation_ref) != "":
@@ -807,6 +808,12 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
                 struct_parts.append(f"anchor_label={str(anchor_label).strip().upper()[:32]!r}")
             if anchor_hook:
                 struct_parts.append(f"anchor_hook={str(anchor_hook).strip()[:220]!r}")
+        elif k_norm == "toc":
+            _toc_struct = [str(x).strip() for x in (toc_items or []) if str(x).strip()][:6]
+            if _toc_struct:
+                struct_parts.append("toc_items=" + str(len(_toc_struct)) + " items: " + " | ".join(_toc_struct) + (" toc_title=" + repr(str(toc_title).strip()[:80]) if (toc_title and str(toc_title).strip()) else ""))
+            else:
+                struct_parts.append("toc_items=<to be generated from the transcript>")
         elif k_norm == "links":
             lp = str(link_platform or "spotify").strip().lower()
             if lp not in LINK_PLATFORMS:
@@ -817,6 +824,10 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
             if link_url:
                 struct_parts.append(f"link_url={str(link_url).strip()!r}")
     ctx_lines = []
+    if k_clean == "toc":
+        ctx_lines.append(
+            "TOC mode: render a progressive outline of the transcript — numbered items, "
+            "current bright, prior dim, footer TOC — from the transcript only; never scene code.")
     if k_clean == "links":
         lp = str(link_platform or "spotify").strip().lower()
         if lp not in LINK_PLATFORMS:
@@ -949,10 +960,20 @@ def _build_stages(title, kind, visual, transcript, body_duration,
         if gi == 0 and kind != "links":
             skind, text = "title", title
         else:
-            skind = kind if kind in ("formula", "diagram", "anchor", "links") else "title"
+            skind = kind if kind in ("formula", "diagram", "anchor", "links", "toc") else "title"
             text = (str(visual.get("link_label") or title) if skind == "links"
                     else (diag_override if (skind == "diagram" and diag_override is not None) else " ".join(g)[:220]))
         frac = (gi) / max(1, len(groups) - 1) if len(groups) > 1 else 1.0
+        _toc_bright = None
+        if kind == "toc":
+            _toc_n = len(visual.get("items") or [])
+            _n_build = max(1, len(groups) - 1)
+            if gi == 0:
+                _toc_bright = -2
+            elif gi == len(groups) - 1:
+                _toc_bright = -1
+            else:
+                _toc_bright = min(max(0, _toc_n - 1), (gi - 1) * max(0, _toc_n) // max(1, _n_build))
         stages.append({"start": start, "end": end, "kind": skind,
                        "title": title, "text": text,
                        "labels": [title.upper()[:24]],
@@ -960,7 +981,8 @@ def _build_stages(title, kind, visual, transcript, body_duration,
                        "footer_label": skind.upper(),
                        "visual": dict(visual, progress=round(frac, 3),
                                       stage_index=gi,
-                                      stage_count=len(groups))})
+                                      stage_count=len(groups),
+                                      **({"toc_bright": _toc_bright} if kind == "toc" else {}))})
     return stages, []
 
 
@@ -977,7 +999,8 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                          directive=None, kind=None, equation_ref=None,
                          diagram=None, diagram_text=None, anchor_label=None,
                          anchor_hook=None, prompt_override=None,
-                         link_platform=None, links_map=None, ep_num=None):
+                         link_platform=None, links_map=None, ep_num=None,
+                         toc_items=None,toc_title=None):
     """Fresh-cast ONE artifact. Returns (storyboard_design_dict, reports).
 
     Never reads caches or plan scenes. The returned equation (if any) is
@@ -987,7 +1010,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     an equation name picks the best-matching catalog member (never
     invented); anything else acts as a topic hint. Structured parameters
     (kind, equation_ref, diagram, diagram_text, anchor_label, anchor_hook,
-    link_platform, prompt_override) from the Manim configurator are resolved
+    link_platform, prompt_override, toc_items) from the Manim configurator are resolved
     deterministically with full catalog-guard enforcement. Empty directive +
     no structured params means exactly the historical behavior (no extra keys
     are stored).
@@ -1005,7 +1028,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     if req_kind == "equation":
         req_kind = "formula"
     has_structured = bool(
-        req_kind in ("formula", "anchor", "diagram", "links")
+        req_kind in ("formula", "anchor", "diagram", "links", "toc")
         or (equation_ref is not None and str(equation_ref).strip() != "")
         or (diagram is not None and str(diagram).strip() != "")
         or d_text
@@ -1024,6 +1047,9 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
             if _idx is not None:
                 forced = ("equation", _idx,
                           "directive-honored: equation " + str(_idx))
+            elif _directive_forces_toc(directive):
+                forced = ("toc", None,
+                          "directive-honored: forced toc")
             elif _directive_names_equation(directive):
                 forced = ("anchor", None,
                           "directive-unmatched: no catalog equation matched '"
@@ -1048,7 +1074,12 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     if forced is not None:
         kind_name, ref = forced[0], forced[1]
         outcome_parts.append(forced[2])
-        if kind_name == "anchor":
+        if kind_name == "toc":
+            choice = {"kind": "toc",
+                      "equation_ref": None, "equation_display": "",
+                      "anchor_label": None, "diagram": None,
+                      "reason": "directive forced toc"}
+        elif kind_name == "anchor":
             choice = {"kind": "anchor",
                       "anchor_label": _normalize_anchor_label(anchor_label, title) if anchor_label else None,
                       "equation_ref": None, "equation_display": "",
@@ -1062,7 +1093,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                       "reason": "directive picked catalog member"}
         reports.append("directive: " + directive[:200])
         reports.append(forced[2])
-    elif req_kind in ("formula", "anchor", "diagram", "links") and not used_gemini_override:
+    elif req_kind in ("formula", "anchor", "diagram", "links", "toc") and not used_gemini_override:
         if directive:
             reports.append("directive: " + directive[:200])
         if req_kind == "links":
@@ -1168,8 +1199,14 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                 choice = {"kind": "anchor",
                           "anchor_label": _normalize_anchor_label(anchor_label, title),
                           "equation_ref": None, "equation_display": "",
-                          "diagram": None,
                           "reason": "invalid equation_ref degraded to anchor"}
+        elif req_kind == "toc":
+            outcome_parts.append("kind-forced: toc")
+            reports.append("kind-forced: toc")
+            choice = {"kind": "toc",
+                      "equation_ref": None, "equation_display": "",
+                      "anchor_label": None, "diagram": None,
+                      "reason": "kind-forced: toc"}
     elif choice is None:
         if equation_ref is not None and str(equation_ref).strip() != "":
             try:
@@ -1284,6 +1321,12 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
             "link_label": res_lbl,
             "link_url": res_url,
         }
+    elif want == "toc":
+        _toc_items = _resolve_toc_items(
+            transcript, title, toc_items, genai_mod, reports, outcome_parts)
+        kind_out = "toc"
+        _toc_title = (str(toc_title).strip() if (toc_title is not None and str(toc_title).strip()) else str(title or "Deep Dive").strip())
+        visual = {"type": "toc", "items": _toc_items, "title": _toc_title}
     elif want == "anchor":
         raw_lab = anchor_label if (anchor_label is not None and str(anchor_label).strip()) else choice.get("anchor_label")
         lab = _normalize_anchor_label(raw_lab, title)
@@ -1305,6 +1348,9 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
               "stage_text": False,
               "reports": reports,
               "reason": str((choice or {}).get("reason") or "")[:300]}
+    if kind_out == "toc":
+        design["toc_items"] = list(visual.get("items") or [])
+        design["toc_title"] = str(visual.get("title") or title or "Deep Dive")
     if kind_out == "links":
         design["link_platform"] = visual.get("link_platform")
         design["link_label"] = visual.get("link_label")
@@ -1329,7 +1375,7 @@ def apply_configurator_overrides_to_storyboard(
         prior_equations=None, clip_num=None, kind=None, equation_ref=None,
         diagram=None, diagram_text=None, anchor_label=None, anchor_hook=None,
         directive=None, prompt_override=None, ep_num=None,
-        link_platform=None, links_map=None):
+        link_platform=None, links_map=None, toc_items=None,toc_title=None):
     """Update a stored storyboard in-place with explicit configurator overrides
     for Re-render (layers 2+3). If no fields changed from the stored design,
     leaves the storyboard dict untouched (pure redraw, byte-identical)."""
@@ -1342,8 +1388,8 @@ def apply_configurator_overrides_to_storyboard(
     req_kind = str(kind or stored_kind).strip().lower()
     if req_kind == "equation":
         req_kind = "formula"
-    if req_kind not in ("formula", "anchor", "diagram", "links"):
-        req_kind = stored_kind if stored_kind in ("formula", "anchor", "diagram", "links") else "anchor"
+    if req_kind not in ("formula", "anchor", "diagram", "links", "toc"):
+        req_kind = stored_kind if stored_kind in ("formula", "anchor", "diagram", "links", "toc") else "anchor"
 
     # Determine stored equation_ref
     stored_eq_ref = stored.get("equation_ref")
@@ -1358,6 +1404,8 @@ def apply_configurator_overrides_to_storyboard(
     stored_lab = stored_anc.get("label") or ""
     stored_hook = stored_anc.get("hook") or ""
     stored_link_platform = str(stored.get("link_platform") or "").strip().lower()
+    stored_toc_items = list(stored.get("toc_items") or [])
+    stored_toc_title = str(stored.get("toc_title") or "").strip()
     stored_dir = str(stored.get("directive") or "")
     stored_po = str(stored.get("prompt_override") or "")
 
@@ -1376,6 +1424,11 @@ def apply_configurator_overrides_to_storyboard(
                 else (stored_hook or hook_sentence(transcript)))
     eff_link_platform = (str(link_platform).strip().lower() if (link_platform is not None and str(link_platform).strip() != "")
                          else (stored_link_platform or "spotify"))
+    if toc_items is not None:
+        eff_toc_items = _normalize_toc_items(toc_items)
+    else:
+        eff_toc_items = list(stored_toc_items)
+    eff_toc_title = (str(toc_title).strip() if (toc_title is not None and str(toc_title).strip() != "") else (stored_toc_title or str(title or "Deep Dive").strip()))
     eff_dir = str(directive).strip() if directive is not None else stored_dir
     eff_po = str(prompt_override).strip() if prompt_override is not None else stored_po
 
@@ -1395,6 +1448,8 @@ def apply_configurator_overrides_to_storyboard(
             same_slot = False
     elif req_kind == "links":
         same_slot = (eff_link_platform == stored_link_platform and bool(stored.get("link_url")))
+    elif req_kind == "toc":
+        same_slot = (eff_toc_items == stored_toc_items and eff_toc_title == stored_toc_title and bool(stored_toc_items))
 
     if same_kind and same_slot and same_dir and same_po and storyboard.get("stages"):
         if req_kind == "formula" and not stored.get("equation_tex") and stored.get("equation_norm"):
@@ -1419,7 +1474,9 @@ def apply_configurator_overrides_to_storyboard(
         diagram=eff_diag, diagram_text=eff_diag_text,
         anchor_label=eff_lab, anchor_hook=eff_hook,
         prompt_override=eff_po or None,
-        link_platform=eff_link_platform, links_map=links_map, ep_num=ep_num)
+        link_platform=eff_link_platform, links_map=links_map, ep_num=ep_num,
+        toc_items=eff_toc_items if req_kind == "toc" else None,
+        toc_title=eff_toc_title if req_kind == "toc" else None)
     new_design = art["design"]
     if new_design.get("kind") == "formula" and new_design.get("equation_norm"):
         eq_idx = new_design.get("equation_ref")
@@ -1565,6 +1622,94 @@ def _directive_names_equation(directive):
     low = str(directive or "").lower()
     return ("equation" in low or "formula" in low or "theorem" in low
             or "identity" in low or "=" in low)
+
+
+def _normalize_toc_items(items, max_items=6, max_chars=120):
+    """Clean an ordered TOC item list: strip, drop empties, cap count and
+    length (word-boundary truncation). Never invents entries."""
+    if isinstance(items, str):
+        items = items.splitlines()
+    out = []
+    for x in (items or []):
+        s = str(x or "").strip()
+        if not s:
+            continue
+        if len(s) > max_chars:
+            cut = s[:max_chars].rsplit(" ", 1)[0].strip() or s[:max_chars].strip()
+            s = cut + "\u2026"
+        out.append(s)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def _deterministic_toc_items(transcript, title, max_items=6):
+    """Transcript-only fallback items: leading sentences, trimmed."""
+    sents = [s.strip() for s in split_sentences(transcript or "") if s.strip()]
+    items = []
+    for s in sents[:max_items]:
+        s = re.sub(r"\s+", " ", s).strip()
+        if len(s) > 90:
+            cut = s[:90].rsplit(" ", 1)[0].strip() or s[:90].strip()
+            s = cut + "\u2026"
+        if s:
+            items.append(s)
+    if not items:
+        items = [str(title or "Deep Dive").strip() or "Deep Dive"]
+    return items
+
+
+def _gemini_toc_items(transcript, title, genai_mod, max_items=6):
+    """Ask Gemini for outline items from the transcript only. Returns a
+    cleaned list (possibly empty on any failure — caller falls back)."""
+    if genai_mod is None:
+        return []
+    prompt = (
+        "List the main points of the podcast clip below as a short outline, "
+        "in spoken order. Use ONLY words and ideas from the transcript; never "
+        "invent topics. At most %d items, each one short line (12 words or fewer).\n\n"
+        "Clip title: %s\n\nTranscript (this clip only):\n%s\n\n"
+        'Return ONLY a JSON array of strings, e.g. ["first point", "second point"].'
+        % (max_items, str(title or "Deep Dive")[:120], str(transcript or "")[:6000]))
+    try:
+        items = _gemini_json_list(prompt, genai_mod, timeout_s=20)
+    except Exception:
+        return []
+    return _normalize_toc_items(items, max_items=max_items)
+
+
+def _directive_forces_toc(directive):
+    """A per-clip instruction naming TOC forces kind toc (unnegated)."""
+    toks = set(_tokens(directive or ""))
+    low = str(directive or "").lower()
+    if "table of contents" in low and not ("not table of contents" in low or "no table of contents" in low):
+        return True
+    for word in ("toc", "outline"):
+        if word not in toks:
+            continue
+        for neg in ("no " + word, "not " + word, "without " + word,
+                    "never " + word, "don't " + word, "dont " + word,
+                    "isn't " + word, "isnt " + word):
+            if neg in low:
+                break
+        else:
+            return True
+    return False
+
+
+def _resolve_toc_items(transcript, title, toc_items, genai_mod, reports, outcome_parts):
+    """Single resolution site: explicit items, else Gemini, else transcript."""
+    items = _normalize_toc_items(toc_items if toc_items is not None else [])
+    if not items and genai_mod is not None:
+        try:
+            items = _normalize_toc_items(_gemini_toc_items(transcript, title, genai_mod))
+        except Exception:
+            items = []
+    if not items:
+        items = _normalize_toc_items(_deterministic_toc_items(transcript, title))
+        outcome_parts.append("toc-items: transcript deterministic fallback")
+        reports.append("toc-items: transcript deterministic fallback")
+    return items
 
 
 def _deterministic_choice(transcript, title, hook, catalog, prior,
@@ -2227,7 +2372,7 @@ def _chrome_bottom(title, archetype="", ep=None):
     that region, then draws the single canonical footer on top.
     """
     arch = str(archetype or "ANCHOR").upper()
-    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS"):
+    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS", "TOC"):
         arch = "ANCHOR"
     right = ("deepDive podcast \u00b7 Ep " + str(ep) if ep
              else "deepDive podcast")
@@ -2281,11 +2426,11 @@ def _render_stage_body(stage, cls_name, duration):
     visual = stage.get("visual") or {}
     t_enter, t_build, t_hold = _timings(duration)
     arch = str((stage or {}).get("_render_archetype") or "").upper()
-    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS"):
+    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS", "TOC"):
         _ak = str(stage.get("kind") or "").lower()
         arch = {"formula": "FORMULA",
                 "diagram": "DIAGRAM",
-                "links": "LINKS"}.get(_ak, "ANCHOR")
+                "links": "LINKS", "toc": "TOC"}.get(_ak, "ANCHOR")
     ep = (stage or {}).get("_render_ep")
     # Above-line chrome title is the clip's PLAN title (transient
     # in-memory ``_render_title`` hint from the render driver; falls
@@ -2318,6 +2463,43 @@ def _render_stage_body(stage, cls_name, duration):
             + f'    self.play(_dest_lbl.animate.scale(1 / 1.04), run_time={t_hold:.2f})\n'
         )
         return head_links
+    if kind == "toc":
+        items = [str(x) for x in (visual.get("items") or [])][:6]
+        try:
+            bright = int(visual.get("toc_bright", -1))
+        except Exception:
+            bright = -1
+        parts = [
+            f"class {cls_name}(Scene):\n    def construct(self):\n",
+            f'    _toc_t = Text({_lit(str(visual.get("title") or title or "Deep Dive"))}, font="DejaVu Sans", weight=BOLD, font_size=34, color="#FFFFFF")\n',
+            '    if _toc_t.width > 6.6:\n',
+            '        _toc_t.scale_to_fit_width(6.6)\n',
+            '    _toc_t.move_to([0, 2.95, 0])\n',
+            '    _toc_div = Line([-3.6, 2.45, 0], [3.6, 2.45, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
+        ]
+        _ty = 1.55
+        for _i, _it in enumerate(items):
+            _col = "#FFFFFF" if (bright < 0 or _i == bright) else "#888888"
+            parts.append(
+                f'    _toc_{_i} = Text({_lit("%d. %s" % (_i + 1, _it))}, font="DejaVu Sans", font_size=26, color="{_col}")\n'
+                f'    if _toc_{_i}.width > 6.4:\n'
+                f'        _toc_{_i}.scale_to_fit_width(6.4)\n'
+                f'    _toc_{_i}.move_to([0, {_ty:.2f}, 0])\n')
+            _ty -= 0.80
+        parts.extend([
+            '    _cover = Rectangle(width=8.0, height=0.85, fill_color="#000000", fill_opacity=1, stroke_width=0).move_to([0, -3.65, 0])\n',
+            '    _foot = Line([-3.4, -3.45, 0], [3.4, -3.45, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
+            f'    _toc_l = Text({_lit("TOC")}, font="DejaVu Sans", font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n',
+            '    _toc_l.move_to([-3.4 + _toc_l.width / 2, -3.72, 0])\n',
+            f'    _toc_r = Text({_lit(("deepDive podcast \u00b7 Ep " + str(ep)) if ep else "deepDive podcast")}, font="DejaVu Sans", font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n',
+            '    _toc_r.move_to([3.4 - _toc_r.width / 2, -3.72, 0])\n',
+        ])
+        _toc_all = ["_toc_t", "_toc_div"] + ["_toc_%d" % i for i in range(len(items))] + ["_cover", "_foot", "_toc_l", "_toc_r"]
+        parts.append('    self.add(%s)\n' % ", ".join(_toc_all))
+        parts.append(f'    self.play(FadeIn({", ".join(_toc_all)}), run_time={t_enter})\n')
+        parts.append(f'    self.play(VGroup({", ".join(_toc_all)}).animate.scale(1.015), run_time={t_build})\n')
+        parts.append(f'    self.play(VGroup({", ".join(_toc_all)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+        return "".join(parts)
     head = (f"class {cls_name}(Scene):\n    def construct(self):\n"
             + _chrome_bottom(chrome_title, archetype=arch, ep=ep))
     if kind == "formula":

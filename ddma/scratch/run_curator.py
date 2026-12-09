@@ -5529,10 +5529,12 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 req_anchor_hook = req_body.get("anchor_hook")
                 req_link_platform = req_body.get("link_platform")
                 req_prompt_override = req_body.get("prompt_override")
+                req_toc_items = req_body.get("toc_items")
+                req_toc_title = req_body.get("toc_title")
                 is_rerender = bool(req_body.get("rerender")) or (
                     not force_regen and any(
                         req_body.get(k) is not None and str(req_body.get(k)).strip() != ""
-                        for k in ("kind", "equation_ref", "diagram", "diagram_text", "anchor_label", "anchor_hook", "link_platform", "prompt_override")
+                        for k in ("kind", "equation_ref", "diagram", "diagram_text", "anchor_label", "anchor_hook", "link_platform", "prompt_override", "toc_items", "toc_title")
                     )
                 )
 
@@ -5594,7 +5596,9 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         prompt_override=req_prompt_override,
                         link_platform=req_link_platform,
                         links_map=_links_map,
-                        ep_num=_h2_ep_num)
+                        ep_num=_h2_ep_num,
+                        toc_items=req_toc_items,
+                        toc_title=req_toc_title)
                     fresh_design = _art['design']
                     _tex_norm = (fresh_design or {}).get("equation_norm")
                     if _tex_norm:
@@ -5680,7 +5684,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         prompt_override=req_prompt_override,
                         ep_num=_h2_ep_num,
                         link_platform=req_link_platform,
-                        links_map=_links_map)
+                        toc_items=req_toc_items,
+                        toc_title=req_toc_title)
                     if _changed:
                         _plan0 = load_plan(project_id) or []
                         _tc0 = next((c for c in _plan0 if str(c.get("num")) == str(clip_num)), None)
@@ -5801,7 +5806,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     _tex_design["stage_text"] = False
                     storyboard["design"] = _tex_design
                     _board_arch = str(_tex_design.get("kind") or "anchor").upper()
-                    if _board_arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS"):
+                    if _board_arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS", "TOC"):
                         _board_arch = "ANCHOR"
                     _board_title = str(storyboard.get("clip_title") or t_clip.get("title") or "Deep Dive")
                     for _st in scenes:

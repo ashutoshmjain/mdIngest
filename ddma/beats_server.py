@@ -683,7 +683,7 @@ def _h2_run_design_group(group_id):
                 if not job.get("episode_scope") and str(job.get("directive") or "").strip() == "":
                     _req_payload["clear_directive"] = True
             for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
-                        "anchor_label", "anchor_hook", "link_platform", "prompt_override", "rerender"):
+                        "anchor_label", "anchor_hook", "link_platform", "prompt_override", "rerender", "toc_items","toc_title"):
                 if _sk in job and job.get(_sk) is not None and (_sk == "diagram_text" or str(job.get(_sk)) != ""):
                     _req_payload[_sk] = job[_sk]
             body = json.dumps(_req_payload).encode("utf-8")
@@ -1398,8 +1398,10 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 # Resolve active defaults from stored_design if present, else deterministic pick
                 if stored_design:
                     cur_kind = str(stored_design.get("kind") or det_kind).lower()
-                    if cur_kind not in ("formula", "anchor", "diagram", "links"):
+                    if cur_kind not in ("formula", "anchor", "diagram", "links", "toc"):
                         cur_kind = det_kind
+                    cur_toc_items = list(stored_design.get("toc_items") or [])
+                    cur_toc_title = str(stored_design.get("toc_title") or "").strip()
                     cur_eq_ref = stored_design.get("equation_ref")
                     if cur_eq_ref is None and stored_design.get("equation_norm"):
                         for idx, c in enumerate(catalog):
@@ -1428,6 +1430,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     cur_link_platform = det_link_platform
                     cur_dir = ""
                     cur_po = ""
+                    cur_toc_items = []
+                    cur_toc_title = ""
 
                 # Allow query overrides when the client asks to re-compose for current UI state
                 q_kind = params.get("kind", [None])[0]
@@ -1447,6 +1451,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 eff_hook = str(q_hook).strip() if q_hook is not None else cur_hook
                 eff_link_platform = str(q_link_platform).strip().lower() if q_link_platform else cur_link_platform
                 eff_dir = str(q_dir).strip() if q_dir is not None else cur_dir
+                eff_toc_items = list(cur_toc_items or [])
+                eff_toc_title = str(cur_toc_title or "").strip()
 
                 composed = _fresh.compose_design_prompt(
                     transcript, title, body_dur, catalog,
@@ -1456,6 +1462,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     diagram_text=eff_diag_text or None,
                     anchor_label=eff_lab, anchor_hook=eff_hook,
                     link_platform=eff_link_platform,
+                    toc_items=eff_toc_items,
+                    toc_title=eff_toc_title or None,
                     link_url=links_map.get(eff_link_platform) or links_map.get("web"),
                     ep_num=ep)
                 try:
@@ -1483,6 +1491,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                         "link_platform": cur_link_platform,
                         "directive": cur_dir,
                         "prompt_override": cur_po,
+                        "toc_items": cur_toc_items,
+                        "toc_title": cur_toc_title,
                     },
                     "composed_prompt": composed,
                 })
@@ -1956,7 +1966,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                           "title": str(_rc.get("title") or ""),
                           "directive": str(data.get("directive") or "")}
             for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
-                        "anchor_label", "anchor_hook", "link_platform", "prompt_override", "rerender"):
+                        "anchor_label", "anchor_hook", "link_platform", "prompt_override", "rerender", "toc_items","toc_title"):
                 if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
                     _re_body[_sk] = data[_sk]
             if str(data.get("kind") or "").lower() == "formula" and str(data.get("equation_ref") or "") != "":
@@ -2075,7 +2085,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                                "rerender": _is_rerender,
                                "progress": 0, "stage": "queued"}
                     for _sk in ("kind", "equation_ref", "diagram", "diagram_text",
-                                "anchor_label", "anchor_hook", "link_platform", "prompt_override"):
+                                "anchor_label", "anchor_hook", "link_platform", "prompt_override", "toc_items","toc_title"):
                         if _sk in data and data.get(_sk) is not None and (_sk == "diagram_text" or str(data.get(_sk)) != ""):
                             j_entry[_sk] = data[_sk]
                     jobs.append(j_entry)

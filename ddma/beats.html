@@ -586,6 +586,16 @@ a { color: var(--accent-indigo); }
                     `${title}\n` +
                     `LINKS | ${footerRight}`
                 );
+            } else if (k === 'toc') {
+                const tocT = String(cfg.toc_title || title).slice(0, 120);
+                const tocList = Array.isArray(cfg.toc_items) ? cfg.toc_items.slice(0, 6) : [];
+                tocList.forEach((t, i) => sp.push(`toc_item${i + 1}='${String(t).slice(0, 90)}'`));
+                const tocEpTag = String(cfg.ep || '').trim();
+                const tocFooterRight = tocEpTag ? `deepDive podcast · Ep ${tocEpTag}` : 'deepDive podcast';
+                ctxLines.push(
+                `Progressive-reveal outline titled "${tocT}": reveal one numbered item per stage; current item bright, previous dim; hold the completed outline through the sting.\n` +
+                `TOC|${tocFooterRight}`
+                );
             }
             ctxLines.push(
                 `Structured design parameters: ${sp.join(', ')}`,
@@ -598,6 +608,11 @@ a { color: var(--accent-indigo); }
             return `You design ONE sustained Manim artifact for a single podcast clip.\nTranscript (this clip only):\n${transcript}\n\nClip title: ${title}\nClip duration: ${dur}s. Sentences (${sents.length}): ${JSON.stringify(sents)}\n\nCandidate equations from the episode page (use ONLY these; never invent):\n${catLines}\n\nEquations already used by other clips (avoid; reuse must be reported, so prefer an unused one):\n${priorStr}\n\nNEW DESIGN RULES (absolute):\n1. ONE design call for this clip; output ONE artifact: the clip title first, plus AT MOST ONE of: (a) an equation from the catalog above, (b) one diagram, (c) one anchor (a label + arrow keyed to the hook sentence below). Never a list of per-beat scenes. Never a figurative cartoon, never an archetype.\n2. Equation ONLY if it is that clip's own (it must match the transcript topic). If none fits, choose diagram or anchor. If the clip has no suitable artifact at all, choose anchor with the title words as the label (title-only is retired; never emit it).\n3. Hook sentence (first sentence, for the anchor fallback): ${hookStr}\n4. Formula reuse across clips is allowed only when the equation genuinely belongs to both clips; it is reported, never silent.${contextBlock}\n\nReturn ONLY a JSON object, no other text:\n{"kind": "equation|diagram|anchor",\n  "equation_ref": <catalog index or null>,\n  "equation_display": "<short display form, <=140 chars, plain unicode, no TeX commands>",\n  "anchor_label": "<1-4 WORD LABEL or null>",\n  "diagram": "tunnel|numberline|groundzero|null",\n  "reason": "<one line: why this artifact is this clip's own>"}`;
         }
 
+        function readTocItemsFromDom() {
+            const ta = document.getElementById('lf-cfg-toc-items');
+            if (!ta || typeof ta.value !== 'string') return (lfConfigState && Array.isArray(lfConfigState.toc_items)) ? lfConfigState.toc_items : [];
+            return String(ta.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+        }
         function syncConfiguratorFromDom() {
             if (!lfConfigState) return;
             const kindSel = document.getElementById('lf-cfg-kind');
@@ -619,6 +634,14 @@ a { color: var(--accent-indigo); }
             const linkSel = document.getElementById('lf-cfg-link');
             if (linkSel && linkSel.value) {
                 lfConfigState.link_platform = linkSel.value;
+            }
+            const tocTa = document.getElementById('lf-cfg-toc-items');
+            if (tocTa && typeof tocTa.value === 'string' && (tocTa.value !== '' || elementsMapHasValue(tocTa))) {
+                lfConfigState.toc_items = String(tocTa.value || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 6);
+            }
+            const tocTitleInp = document.getElementById('lf-cfg-toc-title');
+            if (tocTitleInp && typeof tocTitleInp.value === 'string' && (tocTitleInp.value !== '' || elementsMapHasValue(tocTitleInp))) {
+                lfConfigState.toc_title = tocTitleInp.value;
             }
             const dirBox = document.getElementById('lf-manim-directive');
             if (dirBox && typeof dirBox.value === 'string' && (dirBox.value !== '' || elementsMapHasValue(dirBox))) {
@@ -773,6 +796,16 @@ a { color: var(--accent-indigo); }
                     linkOpts.map(o => '<option value="' + o.v + '"' + (o.v === curL ? ' selected' : '') + '>' + o.l + '</option>').join('') +
                     '</select>' +
                     urlNoteHtml;
+            } else if (kind === 'toc') {
+                const tocTi = lfConfigState.toc_title || '';
+                const tocItems = Array.isArray(lfConfigState.toc_items) ? lfConfigState.toc_items : [];
+                const tocItemsText = tocItems.join('\n');
+                slotEl.innerHTML =
+                '<div style="font-size:0.7rem;font-weight:800;color:var(--text-dark-secondary);text-transform:uppercase;margin-bottom:4px;">TOC slot</div>' +
+                '<label for="lf-cfg-toc-title" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Title</label>' +
+                '<input type="text" id="lf-cfg-toc-title" value="' + escapeHtml(tocTi) + '" oninput="updateConfiguratorPromptIfClean()" placeholder="Outline title" style="width:100%;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 9px;font-size:0.8rem;">' +
+                '<label for="lf-cfg-toc-items" style="display:block;font-size:0.74rem;font-weight:700;color:var(--text-main);margin-bottom:4px;">Items (one per line, max 6)</label>' +
+                '<textarea id="lf-cfg-toc-items" rows="6" oninput="updateConfiguratorPromptIfClean()" placeholder="One item per line (max 6)" style="width:100%;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:7px 9px;font-size:0.8rem;font-family:inherit;">' + escapeHtml(tocItemsText) + '</textarea>';
             } else {
                 const lab = lfConfigState.anchor_label || '';
                 const hk = lfConfigState.anchor_hook || '';
@@ -811,7 +844,7 @@ a { color: var(--accent-indigo); }
             const hasStoredDesign = Boolean((storedStoryboard && (storedStoryboard.design || storedStoryboard.stages || storedStoryboard.scenes)) || (pData && pData.has_storyboard));
             const cat = (pData && Array.isArray(pData.catalog)) ? pData.catalog : [];
             let initKind = String((sbDesign && sbDesign.kind) || defs.kind || 'anchor').toLowerCase();
-            if (!['formula', 'anchor', 'diagram', 'links'].includes(initKind)) initKind = 'anchor';
+if(!['formula','anchor','diagram','links','toc'].includes(initKind))initKind='anchor';
             let initEqRef = (sbDesign && sbDesign.equation_ref != null) ? sbDesign.equation_ref : defs.equation_ref;
             if (initEqRef == null && sbDesign && sbDesign.equation_norm) {
                 const foundIdx = cat.findIndex(c => c.norm === sbDesign.equation_norm);
@@ -832,6 +865,8 @@ a { color: var(--accent-indigo); }
             const initLinkPlatform = String((sbDesign && sbDesign.link_platform) || defs.link_platform || (linksMap.spotify ? 'spotify' : 'web')).toLowerCase();
             const initDir = String((sbDesign && sbDesign.directive) || defs.directive || '');
             const initPo = String((sbDesign && sbDesign.prompt_override) || defs.prompt_override || '');
+const initTocItems = (sbDesign && Array.isArray(sbDesign.toc_items)) ? sbDesign.toc_items.slice(0, 6) : (Array.isArray(defs.toc_items) ? defs.toc_items.slice(0, 6) : []);
+const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title || ((pData && pData.title) || (storedStoryboard && storedStoryboard.clip_title) || ('Part' + cNum)));
 
             lfConfigState = {
                 ep: ep,
@@ -854,6 +889,8 @@ a { color: var(--accent-indigo); }
                 link_platform: ['web', 'spotify', 'apple_podcasts', 'fountain', 'youtube_music'].includes(initLinkPlatform) ? initLinkPlatform : 'spotify',
                 directive: initDir,
                 prompt_override: initPo,
+            toc_items: initTocItems,
+            toc_title: initTocTitle,
                 prompt_dirty: Boolean(initPo && initPo.trim() !== ''),
                 composed_prompt: ''
             };
@@ -877,6 +914,7 @@ a { color: var(--accent-indigo); }
                 '<option value="anchor"' + (initKind === 'anchor' ? ' selected' : '') + '>ANCHOR</option>' +
                 '<option value="diagram"' + (initKind === 'diagram' ? ' selected' : '') + '>DIAGRAM</option>' +
                 '<option value="links"' + (initKind === 'links' ? ' selected' : '') + '>LINKS</option>' +
+                        '<option value="toc"' + (initKind === 'toc' ? 'selected' : '') + '>TOC</option>' +
                 '</select>' +
                 '</div>' +
                 '<div id="lf-cfg-slot-container" style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:10px;"></div>' +
@@ -936,6 +974,14 @@ a { color: var(--accent-indigo); }
                 const linkSel = document.getElementById('lf-cfg-link');
                 const linkVal = (linkSel && linkSel.value) ? linkSel.value : (lfConfigState ? String(lfConfigState.link_platform || 'spotify').trim() : 'spotify');
                 if (linkVal) out.link_platform = linkVal;
+            } else if (kind === 'toc') {
+                const tocTitleInp = document.getElementById('lf-cfg-toc-title');
+                const tocItemsTa = document.getElementById('lf-cfg-toc-items');
+                const tocTitleVal = tocTitleInp ? tocTitleInp.value.trim() : (lfConfigState ? String(lfConfigState.toc_title || '').trim() : '');
+                const tocItemsRaw = (tocItemsTa && typeof tocItemsTa.value === 'string') ? tocItemsTa.value : (lfConfigState && Array.isArray(lfConfigState.toc_items) ? lfConfigState.toc_items.join('\n') : '');
+                const tocItemsVal = String(tocItemsRaw || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 6);
+                if (tocTitleVal) out.toc_title = tocTitleVal;
+                if (tocItemsVal.length) out.toc_items = tocItemsVal;
             }
             const dirBox = document.getElementById('lf-manim-directive');
             const dirVal = dirBox ? dirBox.value.trim() : (lfConfigState ? String(lfConfigState.directive || '').trim() : '');
@@ -1016,6 +1062,10 @@ a { color: var(--accent-indigo); }
                     const lLbl = design.link_label || LINK_LABEL_MAP[design.link_platform] || 'Web';
                     const lUrl = design.link_url || '';
                     focusHtml = 'Link (QR): ' + escapeHtml(lLbl) + (lUrl ? ' - ' + escapeHtml(lUrl) : '');
+            } else if (kind === 'toc') {
+                const tocShow = Array.isArray(design.toc_items) ? design.toc_items : [];
+                focusHtml = 'TOC: ' + escapeHtml(design.toc_title || '') + ' (' + tocShow.length + ' items)';
+                if (tocShow.length) focusHtml += ' - ' + escapeHtml(tocShow.join(' | '));
                 } else if (kind === 'title-only') {
                     focusHtml = 'Title-only artifact (reported: no suitable equation, diagram, or anchor).';
                 } else {
