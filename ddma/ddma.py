@@ -364,145 +364,11 @@ def resolve_working_asset_output(plan_file, out_dir, out_filename):
 app = typer.Typer(help="Cutroom CLI Tool")
 
 
-def resolve_acoustic_word_end(raw_end: float, next_word_start: Optional[float] = None, audio_path: Optional[str] = None) -> float:
-    """
-    Extends a Whisper word end timestamp into the natural breath pause so trailing sibilants/plosives
-    (e.g., "-es" in "senses") are never clipped in half.
-    Uses an 180ms sibilant safety cushion clamped 40ms before next_word_start, refined by 16kHz PCM RMS energy if audio_path is available.
-    """
-    max_extend = min(0.32, max(0.0, (next_word_start - raw_end) - 0.04)) if next_word_start is not None else 0.22
-    if max_extend <= 0.02:
-        return round(raw_end, 2)
-    default_ext = round(raw_end + min(0.18, max_extend), 2)
-    if not audio_path or not os.path.exists(audio_path):
-        return default_ext
-    try:
-        import numpy as np
-        win_start = max(0.0, raw_end - 0.05)
-        win_dur = 0.05 + max_extend
-        p = subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", f"{win_start:.3f}", "-t", f"{win_dur:.3f}", "-i", audio_path, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-        arr = np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
-        if len(arr) < 160:
-            return default_ext
-        last_active_t = raw_end + min(0.12, max_extend)
-        for i in range(800, len(arr) - 160, 160):
-            rms = float(np.sqrt(np.mean(arr[i:i + 160] ** 2)))
-            t_frame = win_start + (i + 160) / 16000.0
-            if rms > 0.0020:
-                last_active_t = t_frame + 0.03
-        return round(min(raw_end + max_extend, max(raw_end + min(0.12, max_extend), last_active_t)), 2)
-    except Exception:
-        return default_ext
-
-
-def resolve_acoustic_word_start(raw_start: float, prev_word_end: Optional[float] = None, audio_path: Optional[str] = None) -> float:
-    """
-    Extends a Whisper word start timestamp backward into the preceding breath/silence pause
-    so initial consonants, plosives, and attack transients (e.g., 'Cl-' in 'Clip', 'P', 'T', 'S', 'Th-')
-    are never cut in half.
-    Uses a 120ms attack safety cushion clamped 40ms after prev_word_end, refined by 16kHz PCM RMS energy if audio_path is available.
-    """
-    max_backup = min(0.35, max(0.0, (raw_start - prev_word_end) - 0.04)) if prev_word_end is not None else min(0.25, max(0.0, raw_start))
-    if max_backup <= 0.02:
-        return round(raw_start, 2)
-    default_start = round(max(0.0, raw_start - min(0.12, max_backup)), 2)
-    if not audio_path or not os.path.exists(audio_path):
-        return default_start
-    try:
-        import numpy as np
-        win_start = max(0.0, raw_start - max_backup)
-        win_dur = max_backup + 0.05
-        p = subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", f"{win_start:.3f}", "-t", f"{win_dur:.3f}", "-i", audio_path, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-        arr = np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
-        if len(arr) < 160:
-            return default_start
-
-        start_sample = int(round(max_backup * 16000))
-        onset_sample = start_sample
-        frame_len = 160  # 10ms frame at 16kHz
-
-        # Tolerance for brief intra-word silences (e.g. stop closures):
-        # keep walking through up to 8 consecutive silent frames (80ms)
-        # instead of breaking at the first one. Resets on speech. Clamps
-        # below (win_start/raw_start) still bound the result.
-        silent_frames = 0
-        cur = start_sample
-        while cur >= frame_len:
-            frame = arr[cur - frame_len : cur]
-            rms = float(np.sqrt(np.mean(frame ** 2)))
-            if rms > 0.0020:
-                cur -= frame_len
-                onset_sample = cur
-                silent_frames = 0
-            else:
-                silent_frames += 1
-                if silent_frames > 8:
-                    break
-                cur -= frame_len
-
-        cushion_samples = int(0.030 * 16000)  # 30ms pre-attack cushion into breath pause
-        resolved_sample = max(0, onset_sample - cushion_samples)
-        resolved_time = win_start + resolved_sample / 16000.0
-        return round(min(raw_start, max(win_start, resolved_time)), 2)
-    except Exception:
-        return default_start
-
-
-def resolve_segment_boundary(raw_w1_end: float, raw_w2_start: float, audio_path: Optional[str] = None) -> tuple:
-    """
-    Mutually-exclusive acoustic boundary resolver between two adjacent speech segments (Seg 1 end -> Seg 2 start):
-    1. Scans 16kHz PCM audio between raw_w1_end and raw_w2_start to locate the minimum-RMS silence valley.
-    2. Prioritizes the second segment's first word onset (`w2_start`), ensuring the starting word of Seg 2
-       is 100% captured in Seg 2 and never bleeds into the end of Seg 1.
-    3. Clamps Seg 1's end (`w1_end`) strictly at or before the silence valley (`w1_end <= valley_t <= w2_start`),
-       guaranteeing zero word repetition across segment boundaries.
-    """
-    if not audio_path or not os.path.exists(audio_path):
-        mid = round((raw_w1_end + max(raw_w1_end, raw_w2_start)) / 2.0, 2)
-        w2_s = resolve_acoustic_word_start(max(raw_w2_start, mid), prev_word_end=raw_w1_end)
-        w1_e = resolve_acoustic_word_end(raw_w1_end, next_word_start=w2_s)
-        if w1_e > w2_s:
-            w1_e = mid
-            w2_s = mid
-        return w1_e, w2_s
-
-    try:
-        import numpy as np
-        win_start = max(0.0, raw_w1_end - 0.05)
-        win_end = max(raw_w2_start + 0.05, raw_w1_end + 0.35)
-        p = subprocess.run(
-            ["ffmpeg", "-v", "error", "-ss", f"{win_start:.3f}", "-t", f"{win_end - win_start:.3f}", "-i", audio_path, "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
-        arr = np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
-        valley_t = (raw_w1_end + max(raw_w1_end, raw_w2_start)) / 2.0
-        min_rms = 999.0
-        search_lo = raw_w1_end - 0.02
-        search_hi = max(raw_w2_start + 0.02, raw_w1_end + 0.32)
-        for i in range(0, max(1, len(arr) - 160), 80):
-            t_cur = win_start + (i + 80) / 16000.0
-            if search_lo <= t_cur <= search_hi:
-                rms = float(np.sqrt(np.mean(arr[i:i + 160] ** 2)))
-                if rms < min_rms:
-                    min_rms = rms
-                    valley_t = t_cur
-
-        eff_w2_start = max(raw_w2_start, valley_t)
-        w2_start = resolve_acoustic_word_start(eff_w2_start, prev_word_end=raw_w1_end, audio_path=audio_path)
-        w2_start = max(round(valley_t, 2), w2_start)
-        w1_end = resolve_acoustic_word_end(raw_w1_end, next_word_start=w2_start, audio_path=audio_path)
-        w1_end = min(round(valley_t, 2), w1_end, w2_start)
-        return round(w1_end, 2), round(w2_start, 2)
-    except Exception:
-        mid = round((raw_w1_end + max(raw_w1_end, raw_w2_start)) / 2.0, 2)
-        return mid, mid
-
+from acoustic_bounds import (resolve_acoustic_word_end,
+                               resolve_acoustic_word_start,
+                               resolve_segment_boundary,
+                               resolve_segment_end_for_render,
+                               resolved_bounds_for_segments)
 
 def parse_spoken_cue_tripartite_plan(t_data: dict, default_visual_source: str = "mosaic", audio_path: Optional[str] = None, episode_title: Optional[str] = None) -> list:
     """
@@ -1470,7 +1336,13 @@ def cut(
             in_idx = 0
             t_cursor = 0.0
 
-            # Pre-resolve non-overlapping boundaries across all audio segments in this clip
+            # Pre-resolve boundaries across all audio segments in this clip.
+            # Issue 87 clip-start back-off plus overlap mutual-boundary first
+            # (stored plan segments are only ever nudged apart, never
+            # rewritten here), then Issue 205 render resolution on EVERY
+            # audio end: speech->music and final-speech ends extend through
+            # sibilance/tail into the RMS valley with a zero-cross snap.
+            # The plan's stored bounds are untouched -- only the CUT moves.
             audio_indices = [idx for idx, s in enumerate(segments) if s.get("type") == "audio"]
             resolved_bounds = {}
             for a_pos, s_idx in enumerate(audio_indices):
@@ -1489,6 +1361,39 @@ def cut(
                         s_end, next_s_start = resolve_segment_boundary(s_end, next_s_start, audio_path=audio)
                         segments[next_s_idx]["start"] = next_s_start
                 resolved_bounds[s_idx] = (s_start, s_end)
+            # Issue 205: render-time end resolution (words anchored when the
+            # clip carries caption_chunks; episode-time shifted by source_start).
+            _clip = next((cc for cc in plan_data
+                          if str(cc.get("num")) == str(num)), {}) if num is not None else {}
+            _chunks = _clip.get("caption_chunks") or []
+            try:
+                _src_off = float(_clip.get("source_start") or 0.0)
+            except (TypeError, ValueError):
+                _src_off = 0.0
+            _chunks_ep = _chunks
+            if _chunks and abs(_src_off) > 1e-9:
+                _chunks_ep = []
+                for _ch in _chunks:
+                    _ww = []
+                    for _w in (_ch.get("words") or []):
+                        try:
+                            _ww.append({"word": _w.get("word"),
+                                        "start": float(_w.get("start")) + _src_off,
+                                        "end": float(_w.get("end")) + _src_off})
+                        except (TypeError, ValueError):
+                            continue
+                    _chunks_ep.append({"words": _ww, "text": _ch.get("text")})
+            _rb, _rb_reports, _rb_warnings = resolved_bounds_for_segments(
+                segments, audio, _chunks_ep or None)
+            for _r in _rb_reports:
+                print(f"acoustic: {_r}")
+            for _wrn in _rb_warnings:
+                print(f"WARNING acoustic: {_wrn}")
+            for _si, (_rs, _re) in _rb.items():
+                _os, _oe = resolved_bounds.get(_si, (_rs, _re))
+                if abs(_re - _oe) > 1e-9:
+                    print(f"acoustic: seg {_si} stored end {_oe:.2f} -> render end {_re:.3f}")
+                resolved_bounds[_si] = (_os, _re)
 
             for s_idx, seg in enumerate(segments):
                 seg_type = seg.get("type")

@@ -4442,7 +4442,9 @@
             const currentSrc = audioElement.getAttribute('src') || audioElement.src || '';
             const needsSourceSwitch = !currentSrc.includes(`/get-project-audio?id=${activeProjectId}`);
             
-            const startPlayback = () => {
+            const startPlayback = (resolvedEnd) => {
+                const stopAt = (typeof resolvedEnd === 'number' && resolvedEnd > startVal)
+                    ? resolvedEnd : endVal;
                 audioElement.pause();
                 try {
                     audioElement.currentTime = startVal;
@@ -4456,22 +4458,66 @@
                         audioElement.currentTime = startVal;
                     }
                     playBtn.textContent = '⏸';
-                    nowPlayingTitle.textContent = `🎙 Source Audio Segment (${startVal.toFixed(2)}s - ${endVal.toFixed(2)}s)`;
+                    nowPlayingTitle.textContent = `🎙 Source Audio Segment (${startVal.toFixed(2)}s - ${stopAt.toFixed(2)}s)`;
                 }).catch(err => {
                     console.log("Audio play error:", err);
                 });
                 
-                if (window.activeAudioCheck) clearInterval(window.activeAudioCheck);
-                window.activeAudioCheck = setInterval(() => {
-                    if (audioElement.currentTime >= endVal || audioElement.paused) {
+                if (window.activeAudioCheck) clearTimeout(window.activeAudioCheck);
+                if (audioElement._abStopListener) {
+                    audioElement.removeEventListener('timeupdate', audioElement._abStopListener);
+                    audioElement._abStopListener = null;
+                }
+                const armStop = () => {
+                    if (window.activeAudioCheck) clearTimeout(window.activeAudioCheck);
+                    const remainMs = (stopAt - audioElement.currentTime) * 1000;
+                    if (!(remainMs > 0)) {
+                        audioElement.pause();
+                        playBtn.textContent = '▶';
+                        window.activeAudioCheck = null;
+                        return;
+                    }
+                    window.activeAudioCheck = setTimeout(() => {
+                        if (!audioElement.paused && audioElement.currentTime >= stopAt - 0.005) {
+                            audioElement.pause();
+                            playBtn.textContent = '▶';
+                            window.activeAudioCheck = null;
+                        } else {
+                            armStop();
+                        }
+                    }, Math.max(0, Math.min(remainMs, 50)));
+                };
+                audioElement._abStopListener = () => {
+                    if (!audioElement.paused && audioElement.currentTime >= stopAt) {
                         audioElement.pause();
                         playBtn.textContent = '▶';
                         if (window.activeAudioCheck) {
-                            clearInterval(window.activeAudioCheck);
+                            clearTimeout(window.activeAudioCheck);
                             window.activeAudioCheck = null;
                         }
                     }
-                }, 100);
+                };
+                audioElement.addEventListener('timeupdate', audioElement._abStopListener);
+                armStop();
+            };
+            // Resolve once per range (cached on localhost).
+            const kickPlayback = () => {
+                const cacheKey = `${activeProjectId}|${startVal.toFixed(2)}|${endVal.toFixed(2)}`;
+                if (!window._abEndCache) window._abEndCache = {};
+                const cached = window._abEndCache[cacheKey];
+                if (typeof cached === 'number' && cached > startVal) {
+                    startPlayback(cached);
+                } else {
+                    fetch(`/resolved-segment-end?id=${activeProjectId}&start=${startVal}&end=${endVal}`)
+                        .then(r => r.json())
+                        .then(d => {
+                            const r2 = (d && d.success && typeof d.resolved_end === 'number')
+                                ? d.resolved_end : endVal;
+                            window._abEndCache[cacheKey] = r2;
+                            startPlayback(r2);
+                        })
+                        .catch(() => startPlayback(endVal));
+                }
             };
 
             if (needsSourceSwitch) {
@@ -4481,19 +4527,19 @@
                 const onMetadataLoaded = function() {
                     audioElement.removeEventListener('loadedmetadata', onMetadataLoaded);
                     audioElement.removeEventListener('canplay', onMetadataLoaded);
-                    startPlayback();
+                    kickPlayback();
                 };
                 audioElement.addEventListener('loadedmetadata', onMetadataLoaded);
                 audioElement.addEventListener('canplay', onMetadataLoaded);
                 audioElement.load();
             } else {
                 if (audioElement.readyState >= 1) { // HAVE_METADATA
-                    startPlayback();
+                    kickPlayback();
                 } else {
                     const onMetadataLoaded = function() {
                         audioElement.removeEventListener('loadedmetadata', onMetadataLoaded);
                         audioElement.removeEventListener('canplay', onMetadataLoaded);
-                        startPlayback();
+                        kickPlayback();
                     };
                     audioElement.addEventListener('loadedmetadata', onMetadataLoaded);
                     audioElement.addEventListener('canplay', onMetadataLoaded);

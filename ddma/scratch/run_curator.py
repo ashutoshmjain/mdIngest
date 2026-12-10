@@ -643,6 +643,95 @@ def preview_clip_captions(project_id, clip_num):
             "note": "generated preview, not saved"}
 
 
+def resolve_segment_end_for_preview(project_id, clip_num, start, end):
+    """Shared resolved bound for the transcript preview stop (Issue 205).
+
+    Same resolver as the cut/Draft render paths; never triggers work.
+    clip_num may be None/"" (then the clip is matched by its stored
+    episode-time [start, end] range). Returns {"stored_end", "resolved_end",
+    "reports", "warning"}. Raises on unusable input (refuse, never
+    substitute).
+    """
+    import acoustic_bounds as _ab
+    try:
+        start = float(start)
+        end = float(end)
+    except (TypeError, ValueError):
+        raise Exception("start/end must be numbers")
+    if not project_id:
+        raise Exception("Missing id parameter")
+    plan = load_plan(project_id) or []
+    clip = {}
+    if clip_num is not None and str(clip_num).strip() != "":
+        clip = next((c for c in plan
+                     if str(c.get("num")) == str(clip_num)), None) or {}
+        if not clip:
+            raise Exception("clip %s not found in %s" % (clip_num, project_id))
+    else:
+        # match the audio segment holding [start, end] anywhere in the
+        # plan (episode-time ranges do not collide).
+        for _c in plan:
+            for _s in (_c.get("segments") or []):
+                if str(_s.get("type") or "") != "audio":
+                    continue
+                try:
+                    _ss = float(_s.get("start"))
+                    _se = float(_s.get("end"))
+                except (TypeError, ValueError):
+                    continue
+                if abs(_ss - start) < 0.05 and abs(_se - end) < 0.5:
+                    clip = _c
+                    break
+            if clip:
+                break
+        if not clip:
+            raise Exception("no plan segment matches %.2f-%.2f" % (start, end))
+    segs = clip.get("segments") or []
+    guard = None
+    for _s in segs:
+        if str(_s.get("type") or "") != "audio":
+            continue
+        try:
+            _ss = float(_s.get("start"))
+        except (TypeError, ValueError):
+            continue
+        if _ss > start + 0.01 and (guard is None or _ss < guard):
+            guard = _ss + 0.02
+    try:
+        _off = float(clip.get("source_start") or 0.0)
+    except (TypeError, ValueError):
+        _off = 0.0
+    words = None
+    _raw = clip.get("caption_chunks") or []
+    if _raw:
+        words = []
+        for _ch in _raw:
+            for _w in (_ch.get("words") or []):
+                try:
+                    words.append({"word": _w.get("word"),
+                                  "start": float(_w.get("start")) + _off,
+                                  "end": float(_w.get("end")) + _off})
+                except (TypeError, ValueError):
+                    continue
+    # resolve against the canonical project audio (episode time base,
+    # same as the segments). No work is triggered.
+    _audio = None
+    try:
+        _pdir = os.path.join("projects", project_id)
+        with open(os.path.join(_pdir, "project_info.json"),
+                  "r", encoding="utf-8") as _pf:
+            _info = json.load(_pf)
+        _audio = get_project_canonical_audio_path(_pdir, project_id, _info)
+        if _audio and not os.path.exists(_audio):
+            _audio = None
+    except Exception:
+        _audio = None
+    rend, rep_list, warn = _ab.resolve_segment_end_for_render(
+        end, guard, _audio, words)
+    return {"stored_end": end, "resolved_end": rend,
+            "reports": rep_list, "warning": warn}
+
+
 def save_plan(project_id, plan_data, writer="curator", expected_rev=None):
     """Write the plan to dd_hub FIRST, then the local cache, then Active Master paths.
 
@@ -1730,7 +1819,7 @@ def get_project_canonical_audio_path(project_dir: str, project_id: str = None, i
 
     return None
 
-def compile_segments_helper(segments, output_path, audio_source_path):
+def compile_segments_helper(segments, output_path, audio_source_path, chunks=None):
     """
     Compiles clip segments preview using exact sample-accurate timeline mixing:
     - Hook speech: 0 to h_dur
@@ -1738,7 +1827,33 @@ def compile_segments_helper(segments, output_path, audio_source_path):
     - Body speech: enters 1.0s into the 2.0s fading sting tail at 100% FULL volume (zero afade=in on human voice!)
     - Outro Sting: 0.2s silence gap after body speech, 2.0s fade out
     - Normalized to -16 LUFS
+
+    Issue 205: every audio segment end is render-resolved (acoustic word
+    end -> RMS valley -> zero-cross snap) from the same shared resolver
+    the CLI cut path uses. chunks (caption_chunks in the same time base
+    as the segments) anchor the forward search past the last word.
+    Stored plan segments are never mutated.
     """
+    try:
+        import acoustic_bounds as _ab
+        _rb, _rb_reports, _rb_warnings = _ab.resolved_bounds_for_segments(
+            segments, audio_source_path, chunks)
+        for _r in _rb_reports:
+            print("acoustic(draft): %s" % _r)
+        for _wrn in _rb_warnings:
+            print("WARNING acoustic(draft): %s" % _wrn)
+        segments = [dict(s) for s in (segments or [])]
+        for _si, (_rs, _re) in _rb.items():
+            try:
+                _os = float(segments[_si].get("end"))
+            except (TypeError, ValueError):
+                _os = _re
+            segments[_si]["end"] = _re
+            if abs(_re - _os) > 1e-9:
+                print("acoustic(draft): seg %d stored end %.2f -> render end %.3f"
+                      % (_si, _os, _re))
+    except Exception as _e:
+        print("WARNING acoustic(draft): resolution failed (%s) - stored ends kept" % _e)
     if not segments:
         cmd = [
             "ffmpeg", "-y",
@@ -2481,8 +2596,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Expires', '0')
         super().end_headers()
 
-    def compile_segments(self, segments, output_path, audio_source_path):
-        compile_segments_helper(segments, output_path, audio_source_path)
+    def compile_segments(self, segments, output_path, audio_source_path, chunks=None):
+        compile_segments_helper(segments, output_path, audio_source_path, chunks)
 
     def do_POST(self):
         import re
@@ -3726,9 +3841,38 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 
                 os.makedirs("previews", exist_ok=True)
                 output_path = f"previews/preview_{project_id}_{clip_idx}.mp3"
-                
+
+                # Issue 205: word-anchor the render resolution when the clip
+                # carries caption_chunks (shifted to episode time).
+                _chunks_ep = None
+                try:
+                    _plan = load_plan(project_id) or []
+                    _clip = next((c for c in _plan
+                                  if str(c.get("num")) == str(clip_idx)), None) or {}
+                    _raw_chunks = _clip.get("caption_chunks") or []
+                    try:
+                        _off = float(_clip.get("source_start") or 0.0)
+                    except (TypeError, ValueError):
+                        _off = 0.0
+                    if _raw_chunks and abs(_off) > 1e-9:
+                        _chunks_ep = []
+                        for _ch in _raw_chunks:
+                            _ww = []
+                            for _w in (_ch.get("words") or []):
+                                try:
+                                    _ww.append({"word": _w.get("word"),
+                                                "start": float(_w.get("start")) + _off,
+                                                "end": float(_w.get("end")) + _off})
+                                except (TypeError, ValueError):
+                                    continue
+                            _chunks_ep.append({"words": _ww, "text": _ch.get("text")})
+                    else:
+                        _chunks_ep = _raw_chunks or None
+                except Exception as _ce:
+                    print("WARNING acoustic(draft): chunk load failed (%s)" % _ce)
+
                 # Perform compilation
-                self.compile_segments(segments, output_path, audio_path)
+                self.compile_segments(segments, output_path, audio_path, _chunks_ep)
                 
                 response_data = {
                     "preview_url": f"previews/preview_{project_id}_{clip_idx}.mp3?t={int(time.time() * 1000)}"
@@ -3746,6 +3890,38 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_error(500, f"Compilation error: {e}")
                 return
 
+        elif parsed_url.path == '/resolved-segment-end':
+            # Issue 205: shared resolved bound for the transcript preview
+            # stop. Same resolver as cut/Draft; never triggers work.
+            # Also served as GET (the preview page fetches with GET).
+            # Query: ?id=episode_252&clip=2&start=392.6&end=470.46
+            try:
+                query = parse_qs(parsed_url.query)
+                out = resolve_segment_end_for_preview(
+                    query.get('id', [None])[0],
+                    query.get('clip', [None])[0],
+                    query.get('start', [None])[0],
+                    query.get('end', [None])[0])
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True, **out,
+                }).encode('utf-8'))
+                return
+            except Exception as e:
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "success": False, "error": str(e)[:300],
+                    }).encode('utf-8'))
+                except Exception:
+                    pass
+                return
         elif parsed_url.path == '/get-clip-intro':
             project_id = params.get('id', [None])[0]
             clip_num = params.get('num', [None])[0]
@@ -6057,6 +6233,37 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     pass
                 return
 
+
+        elif parsed_url.path == '/resolved-segment-end':
+            # Issue 205: shared resolved bound for the transcript preview
+            # stop (GET form; the page fetches with GET). Same resolver as
+            # cut/Draft; never triggers work.
+            # Query: ?id=episode_252&clip=2&start=392.6&end=470.46
+            try:
+                out = resolve_segment_end_for_preview(
+                    params.get('id', [None])[0],
+                    params.get('clip', [None])[0],
+                    params.get('start', [None])[0],
+                    params.get('end', [None])[0])
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True, **out,
+                }).encode('utf-8'))
+            except Exception as e:
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "success": False, "error": str(e)[:300],
+                    }).encode('utf-8'))
+                except Exception:
+                    pass
+            return
 
         elif parsed_url.path == '/get-clip-captions':
             # Issue 196: authoritative saved chunks for the captions dialog.
