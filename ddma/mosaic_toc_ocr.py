@@ -20,15 +20,24 @@ import tempfile
 
 from PIL import Image
 
-# Bottom-band crop, relative to frame height: Mosaic renders the persistent
-# segment title low in the frame (observed centre ~0.77-0.85 of 1080p).
-BAND_TOP_FRAC = 0.63
-BAND_HEIGHT_FRAC = 0.36
+# Title search bands, relative to frame height. Mosaic renders the
+# persistent segment title low in the frame for some episodes (observed
+# centre ~0.77-0.85 of 1080p, ep 252) and high for others (observed
+# ~0.07-0.12 of 1080p, ep 253-0). Both bands are scanned; the band with
+# more persistent title-grade text wins (bottom wins ties).
+BANDS = (
+    ("bottom", 0.63, 0.36),
+    ("top", 0.01, 0.20),
+)
 CROP_SCALE = 2
 SAMPLE_FPS = 1.0
 # A line is title-grade when it is tall on screen and confidently read.
 MIN_WORD_HEIGHT = 120  # px in the 2x crop (~60px source, ~5.5% of 1080p)
-MAX_WORD_HEIGHT_FRAC = 0.95  # of crop height; kills full-crop garbage lines
+MAX_WORD_HEIGHT_FRAC = 2.0  # of crop height; net for absurd boxes only
+# (Issue 203: tesseract word boxes on glow titles can exceed the crop
+# height — observed legit 1.3x on the 432px top-band crop — while real
+# garbage like "SIN" at 2.7x still trips it; conf + persistence do the
+# rest of the filtering).
 MIN_MEAN_CONF = 70.0
 MIN_ALPHA_CHARS = 3
 MAX_TITLE_CHARS = 120
@@ -76,7 +85,8 @@ def video_duration_sec(video_path):
     r = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
          "-of", "default=noprint_wrappers=1:nokey=1", video_path],
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, timeout=60,
+        encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError("ffprobe failed on %s: %s" % (video_path, r.stderr.strip()[:200]))
     return float(r.stdout.strip())
@@ -91,19 +101,23 @@ def video_fingerprint(video_path):
     return {"sha1": h.hexdigest(), "size": os.path.getsize(video_path)}
 
 
-def sample_band_frames(video_path, outdir, fps=SAMPLE_FPS):
-    """Extract 1 fps bottom-band crops (2x). Returns sorted png paths."""
+def sample_band_frames(video_path, outdir, fps=SAMPLE_FPS,
+                       y0_frac=0.63, band_frac=0.36, tag="band"):
+    """Extract 1 fps band crops (2x). Returns sorted png paths."""
     os.makedirs(outdir, exist_ok=True)
     vf = ("fps=%.1f,crop=iw:ih*%.2f:0:ih*%.2f,scale=iw*%d:ih*%d"
-          % (fps, BAND_HEIGHT_FRAC, BAND_TOP_FRAC, CROP_SCALE, CROP_SCALE))
+          % (fps, band_frac, y0_frac, CROP_SCALE, CROP_SCALE))
     r = subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", video_path, "-vf", vf,
-         os.path.join(outdir, "band%04d.png")],
-        capture_output=True, text=True, timeout=600)
+         os.path.join(outdir, "%s%%04d.png" % tag)],
+        capture_output=True, text=True, timeout=600,
+        encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError("ffmpeg band sampling failed: %s" % r.stderr.strip()[:300])
+    prefix = tag
     return sorted(os.path.join(outdir, f)
-                  for f in os.listdir(outdir) if f.endswith(".png"))
+                  for f in os.listdir(outdir)
+                  if f.startswith(prefix) and f.endswith(".png"))
 
 
 def frame_signature(image_path):
@@ -120,9 +134,13 @@ def ocr_tsv_lines(image_path, tesseract):
     """Tesseract TSV words grouped into lines.
 
     Returns [(text, max_word_height_px, mean_conf)] in reading order.
+    Decodes as UTF-8 with replacement: Tesseract emits UTF-8 TSV and the
+    Windows console locale (cp1252) would otherwise crash the reader
+    thread on non-Latin bytes (Issue 203).
     """
     r = subprocess.run([tesseract, image_path, "stdout", "--psm", "6", "tsv"],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=120,
+                       encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError("tesseract failed: %s" % r.stderr.strip()[:200])
     lines = {}
@@ -187,34 +205,10 @@ def _norm_key(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
-def extract_segment_titles(video_path, fps=SAMPLE_FPS, min_persist=3,
-                           progress_cb=None, tesseract=None,
-                           workdir=None):
-    """OCR the run artifact's bottom band into [(title, first_seen_sec)].
-
-    Tracks each distinct line independently across consecutive 1 fps
-    samples; a line becomes a candidate only after ``min_persist``
-    consecutive samples (kills transition flashes and OCR glitches).
-    Unchanged frames inherit the previous OCR result without re-OCRing.
-    Returns {"titles": [...], "diag": {...}}; never raises for empty
-    results (empty titles + diag reason instead).
-    """
-    tesseract = tesseract or find_tesseract()
-    if not tesseract:
-        return {"titles": [], "diag": {"ok": False,
-                                      "reason": "tesseract-unavailable"}}
-    if not os.path.isfile(video_path):
-        return {"titles": [], "diag": {"ok": False,
-                                      "reason": "run-file-missing"}}
-    tmp = workdir or tempfile.mkdtemp(prefix="toc_ocr_")
-    try:
-        frames = sample_band_frames(video_path, tmp, fps=fps)
-    except Exception as e:
-        return {"titles": [], "diag": {"ok": False,
-                                      "reason": "sampling-failed: %s" % str(e)[:160]}}
-    if not frames:
-        return {"titles": [], "diag": {"ok": False,
-                                      "reason": "no-frames-sampled"}}
+def _band_candidates(frames, fps, min_persist, progress_cb, tesseract):
+    """Run the per-frame OCR + run-tracking pipeline over one band's
+    frames. Returns (candidates, ocr_frames, completed_runs,
+    persisted_samples, dropped_build_states)."""
     ocr_frames = 0
     runs = {}   # norm_key -> {"title":, "first":, "last":, "count":}
     done = []   # completed runs, in completion order
@@ -275,8 +269,8 @@ def extract_segment_titles(video_path, fps=SAMPLE_FPS, min_persist=3,
     for key, r in list(runs.items()):
         _close_run(key, r)
     merged_runs = _merge_runs(done)
-    cands = [{"title": r["title"], "at": r["first"]} for r in merged_runs
-             if r["count"] >= min_persist]
+    cands = [{"title": r["title"], "at": r["first"], "count": r["count"]}
+             for r in merged_runs if r["count"] >= min_persist]
     cands.sort(key=lambda c: c["at"])
     # Drop word-by-word build states (dangling endings), keeping at least 2.
     full = [c for c in cands
@@ -294,11 +288,68 @@ def extract_segment_titles(video_path, fps=SAMPLE_FPS, min_persist=3,
         if k in seen_keys:
             continue
         seen_keys.add(k)
-        merged.append(c)
-    diag = {"ok": True, "frames": total, "ocr_frames": ocr_frames,
-            "completed_runs": len(done), "candidates": len(merged),
-            "dropped_build_states": dropped_build_states}
-    return {"titles": merged, "diag": diag}
+        merged.append({"title": c["title"], "at": c["at"]})
+    persisted = sum(r["count"] for r in merged_runs if r["count"] >= min_persist)
+    return merged, ocr_frames, len(done), persisted, dropped_build_states
+
+
+def extract_segment_titles(video_path, fps=SAMPLE_FPS, min_persist=3,
+                           progress_cb=None, tesseract=None,
+                           workdir=None, bands=None):
+    """OCR the run artifact's title bands into [title, first_seen_sec].
+
+    Mosaic places the persistent segment title low in the frame for some
+    episodes and high for others, so every band in ``bands`` (default
+    BANDS: bottom + top) is scanned and the band with the most persistent
+    title-grade text wins (bottom wins ties). Returns {"titles": [...],
+    "diag": {...}}; never raises for empty results (empty titles + diag
+    reason instead).
+    """
+    tesseract = tesseract or find_tesseract()
+    if not tesseract:
+        return {"titles": [], "diag": {"ok": False,
+                                      "reason": "tesseract-unavailable"}}
+    if not os.path.isfile(video_path):
+        return {"titles": [], "diag": {"ok": False,
+                                      "reason": "run-file-missing"}}
+    bands = list(bands) if bands else list(BANDS)
+    tmp = workdir or tempfile.mkdtemp(prefix="toc_ocr_")
+    best = None  # (n_cands, persisted, band_name, titles, diag)
+    band_diags = {}
+    for band_name, y0_frac, band_frac in bands:
+        band_dir = os.path.join(tmp, "band_" + str(band_name))
+        try:
+            frames = sample_band_frames(video_path, band_dir, fps=fps,
+                                        y0_frac=y0_frac, band_frac=band_frac,
+                                        tag="f")
+        except Exception as e:
+            band_diags[str(band_name)] = {
+                "error": "sampling-failed: %s" % str(e)[:160]}
+            continue
+        if not frames:
+            band_diags[str(band_name)] = {"error": "no-frames-sampled"}
+            continue
+        titles, ocr_frames, completed, persisted, dropped = _band_candidates(
+            frames, fps, min_persist, progress_cb, tesseract)
+        band_diags[str(band_name)] = {
+            "frames": len(frames), "ocr_frames": ocr_frames,
+            "completed_runs": completed, "candidates": len(titles),
+            "persisted": persisted, "dropped_build_states": dropped}
+        score = (len(titles), persisted)
+        if best is None or score > best[0]:
+            best = (score, str(band_name), titles)
+    if best is None:
+        return {"titles": [], "diag": {"ok": False,
+                                      "reason": "sampling-failed: all bands",
+                                      "bands": band_diags}}
+    titles = best[2]
+    diag = {"ok": True, "band": best[1], "bands": band_diags,
+            "frames": sum(b.get("frames", 0) for b in band_diags.values()
+                          if isinstance(b, dict)),
+            "ocr_frames": sum(b.get("ocr_frames", 0) for b in band_diags.values()
+                              if isinstance(b, dict)),
+            "candidates": len(titles)}
+    return {"titles": titles, "diag": diag}
 
 
 def _merge_runs(done, gap_sec=3.0, family_sec=5.0):
@@ -366,10 +417,11 @@ def cache_entry_matches(cache, run_id, fingerprint):
             and int(cache.get("video_size") or 0) == int(fp.get("size") or 0))
 
 
-def make_cache_entry(run_id, fingerprint, selected):
+def make_cache_entry(run_id, fingerprint, selected, band=None):
     import datetime
     return {"mosaic_run_id": str(run_id or ""),
             "video_sha1": str((fingerprint or {}).get("sha1") or ""),
             "video_size": int((fingerprint or {}).get("size") or 0),
+            "band": str(band or ""),
             "titles": [{"title": s["title"], "at": s["at"]} for s in selected],
             "extracted_at": datetime.datetime.now().isoformat(timespec="seconds")}

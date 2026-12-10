@@ -2499,20 +2499,26 @@ def toc_ocr_cached_or_extract(project_id, clip_num, progress_cb=None):
         return list(cache.get("titles") or []), cache, "cache", None
     res = _ocr_mod.extract_segment_titles(video, progress_cb=progress_cb)
     diag = res.get("diag") or {}
+    _where = "ep %s clip %s (Mosaic run %s)" % (
+        str(project_id).replace("episode_", ""), clip_num,
+        run_id if run_id else "missing")
     if not diag.get("ok"):
         reason = str(diag.get("reason") or "extraction failed")
         if reason == "tesseract-unavailable":
-            return None, None, None, ("Tesseract OCR is not installed on this machine - "
+            return None, None, None, ("TOC/OCR: Tesseract OCR is not installed on this machine - "
                                       "install Tesseract to extract Mosaic segment titles, or type short outline "
                                       "titles (one per line) in the TOC box and press Design this clip.")
-        return None, None, None, ("Mosaic title extraction failed (%s) - type short outline "
-                                  "titles (one per line) in the TOC box and press Design this clip." % reason[:160])
+        return None, None, None, ("TOC/OCR %s: Mosaic title extraction failed (%s) - type short outline "
+                                  "titles (one per line) in the TOC box and press Design this clip."
+                                  % (_where, reason[:160]))
     sel = _ocr_mod.select_outline(res.get("titles") or [])
     if len(sel) < 2:
-        return None, None, None, ("TOC from Mosaic OCR found only %d credible segment title(s) - "
+        return None, None, None, ("TOC/OCR %s: only %d credible segment title(s) from bands %s - "
                                   "the Mosaic render has no readable segment titles; type short outline "
-                                  "titles (one per line) in the TOC box and press Design this clip." % len(sel))
-    entry = _ocr_mod.make_cache_entry(run_id, fp, sel)
+                                  "titles (one per line) in the TOC box and press Design this clip."
+                                  % (_where, len(sel), str(diag.get("band") or "?")))
+    entry = _ocr_mod.make_cache_entry(run_id, fp, sel,
+                                      band=diag.get("band"))
     if os.path.exists(sb_file):
         try:
             with open(sb_file, "r", encoding="utf-8") as _fh:

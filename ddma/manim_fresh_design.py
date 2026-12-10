@@ -1341,9 +1341,20 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
             transcript, title, toc_items, genai_mod, reports, outcome_parts,
             max_words=_directive_word_cap(directive),
             ocr_titles=_ocr_sel or None)
-        _toc_times = [max(0.0, float(c.get("at") or 0.0)) for c in _ocr_sel]
+        _toc_times = [max(0.0, min(float(body_duration or 0.0),
+                             float(c.get("at") or 0.0))) for c in _ocr_sel]
         if len(_toc_times) != len(_toc_items):
             _toc_times = None
+        if _toc_times is not None:
+            _clamped = [(c.get("title"), c.get("at"), t)
+                        for c, t in zip(_ocr_sel, _toc_times)
+                        if abs(float(c.get("at") or 0.0) - t) > 1e-6]
+            for _ct, _ca, _cc in _clamped:
+                _msg = ("toc-reveal: clamped %r from %.1fs to body %.1fs"
+                        % (str(_ct)[:40], float(_ca or 0.0),
+                           float(body_duration or 0.0)))
+                reports.append(_msg)
+                outcome_parts.append(_msg)
         kind_out = "toc"
         _toc_title = (str(toc_title).strip() if (toc_title is not None and str(toc_title).strip()) else str(title or "Deep Dive").strip())
         visual = {"type": "toc", "items": _toc_items, "title": _toc_title}

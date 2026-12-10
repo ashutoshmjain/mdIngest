@@ -639,6 +639,27 @@ def _h2_run_assemble_job(job_id):
             job["finished"] = True
 
 
+def _curator_error_detail(http_err):
+    """Pull the curator's reason out of an HTTPError body.
+
+    The curator returns structured JSON {"success": False, "error": ...}
+    even on HTTP 500; without this the worker can only report the bare
+    status ("HTTP Error 500") and the real reason is lost (Issue 203).
+    """
+    try:
+        body = http_err.read().decode("utf-8", "replace")
+    except Exception:
+        return None
+    try:
+        detail = json.loads(body).get("error")
+        if detail:
+            return str(detail)[:450]
+    except Exception:
+        pass
+    body = (body or "").strip()
+    return body[:450] if body else None
+
+
 def _h2_run_design_group(group_id):
     """Background worker for per-clip Manim design/render + automatic Manim+Mosaic merge.
 
@@ -701,8 +722,17 @@ def _h2_run_design_group(group_id):
                 f"?id=episode_{grp['ep']}&num={job['clip']}&async=1",
                 data=body, headers={"Content-Type": "application/json"},
                 method="POST")
-            with urllib.request.urlopen(req, timeout=60) as r:
-                accept = json.loads(r.read().decode("utf-8"))
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    accept = json.loads(r.read().decode("utf-8"))
+            except Exception as _he:
+                # Issue 203: forward the curator's structured reason
+                # instead of a bare "HTTP Error 500".
+                if hasattr(_he, "read") and hasattr(_he, "code"):
+                    _detail = _curator_error_detail(_he)
+                    if _detail:
+                        raise RuntimeError(_detail)
+                raise
             if not isinstance(accept, dict) or not accept.get("accepted"):
                 raise RuntimeError(
                     str((accept or {}).get("error", "curator refused async"))[:500])
@@ -1472,8 +1502,19 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                         _ocr_req = urllib.request.Request(
                             "%s/extract-mosaic-toc?id=episode_%s&num=%s"
                             % (CURATOR_BASE, ep, clip_num), method="GET")
-                        with urllib.request.urlopen(_ocr_req, timeout=180) as _or:
-                            _ocr_res = json.loads(_or.read().decode("utf-8"))
+                        try:
+                            with urllib.request.urlopen(_ocr_req, timeout=180) as _or:
+                                _ocr_res = json.loads(_or.read().decode("utf-8"))
+                        except Exception as _he2:
+                            # Issue 203: keep the curator's reason for the box hint.
+                            if hasattr(_he2, "read") and hasattr(_he2, "code"):
+                                _detail2 = _curator_error_detail(_he2)
+                                if _detail2:
+                                    _ocr_res = {"success": False, "error": _detail2}
+                                else:
+                                    raise
+                            else:
+                                raise
                         if isinstance(_ocr_res, dict) and _ocr_res.get("success"):
                             _sug_items = [str((_t or {}).get("title") or "")
                                           for _t in (_ocr_res.get("titles") or [])]

@@ -1,6 +1,10 @@
-"""Unit tests for Issue 202 — TOC from Mosaic segment titles via OCR.
+"""Unit tests for Issue 202 — TOC from Mosaic segment titles via OCR
+(contract as amended by Issue 203: titles may live in a top band as well
+as the bottom band; the extractor scans both and picks the productive
+one; curator/beats forward the structured OCR reason instead of a bare
+HTTP 500; reveal times are clamped to the body with a report).
 
-Pins: bottom-band OCR helpers (normalize/strip-numbering/chrome filter);
+Pins: band OCR helpers (normalize/strip-numbering/chrome filter);
 run merging (gap + word-by-word family); even selection incl first/last;
 storyboard cache match; resolution contract (explicit > OCR > visible fail,
 never transcript fragments); reveal-time stage mapping; factory prompt
@@ -278,6 +282,174 @@ class TestEndToEndSynthetic(unittest.TestCase):
             self.assertEqual(ats, sorted(ats))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _syn_video(tmp, titles, size=(1080, 1080), band="bottom", fps=2,
+              total=18):
+    """Render title cards with PIL and mux to mp4. Returns the mp4 path.
+
+    band="bottom" draws at y=850 (segment-title zone low); band="top"
+    draws at y=80 (segment-title zone high).
+    """
+    from PIL import Image, ImageDraw, ImageFont
+    font = None
+    for candidate in (r"C:\Windows\Fonts\arial.ttf",
+                      r"C:\Windows\Fonts\segoeui.ttf"):
+        if os.path.isfile(candidate):
+            try:
+                font = ImageFont.truetype(candidate, 72)
+                break
+            except Exception:
+                continue
+    if font is None:
+        raise unittest.SkipTest("no usable TTF on this machine")
+    frames_dir = os.path.join(tmp, "fr")
+    os.makedirs(frames_dir)
+    y = 80 if band == "top" else 850
+    for i in range(total * fps):
+        t = i / float(fps)
+        title = ""
+        for text, start in titles:
+            if t >= start:
+                title = text
+        im = Image.new("RGB", size, (0, 0, 0))
+        if title:
+            dr = ImageDraw.Draw(im)
+            dr.text((size[0] // 2, y), title, font=font, fill="white",
+                    anchor="mm")
+        im.save(os.path.join(frames_dir, "f%04d.png" % i))
+    mp4 = os.path.join(tmp, "syn_%s.mp4" % band)
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-framerate", str(fps),
+         "-i", os.path.join(frames_dir, "f%04d.png"),
+         "-pix_fmt", "yuv420p", mp4],
+        capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg mux failed: %s" % r.stderr[-500:])
+    return mp4
+
+
+class TestMultiBand(unittest.TestCase):
+    TITLES = [("Alpha Segment", 0), ("Beta Segment", 6), ("Gamma Segment", 12)]
+
+    @unittest.skipUnless(O.find_tesseract() and shutil.which("ffmpeg"),
+                         "tesseract/ffmpeg unavailable")
+    def test_top_band_titles_recovered(self):
+        tmp = tempfile.mkdtemp(prefix="toc203_")
+        try:
+            mp4 = _syn_video(tmp, self.TITLES, band="top")
+            out = O.extract_segment_titles(mp4, fps=1.0, workdir=tmp)
+            self.assertEqual(out["diag"].get("band"), "top")
+            got = [c["title"] for c in out["titles"]]
+            for text, _ in self.TITLES:
+                self.assertIn(text, got)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @unittest.skipUnless(O.find_tesseract() and shutil.which("ffmpeg"),
+                         "tesseract/ffmpeg unavailable")
+    def test_bottom_band_still_wins_for_low_titles(self):
+        tmp = tempfile.mkdtemp(prefix="toc203_")
+        try:
+            mp4 = _syn_video(tmp, self.TITLES, band="bottom")
+            out = O.extract_segment_titles(mp4, fps=1.0, workdir=tmp)
+            self.assertEqual(out["diag"].get("band"), "bottom")
+            got = [c["title"] for c in out["titles"]]
+            for text, _ in self.TITLES:
+                self.assertIn(text, got)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    @unittest.skipUnless(O.find_tesseract() and shutil.which("ffmpeg"),
+                         "tesseract/ffmpeg unavailable")
+    def test_empty_bands_fail_visibly(self):
+        tmp = tempfile.mkdtemp(prefix="toc203_")
+        try:
+            from PIL import Image
+            frames_dir = os.path.join(tmp, "fr")
+            os.makedirs(frames_dir)
+            for i in range(10):
+                Image.new("RGB", (1080, 1080), (0, 0, 0)).save(
+                    os.path.join(frames_dir, "f%04d.png" % i))
+            mp4 = os.path.join(tmp, "blank.mp4")
+            r = subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-framerate", "2",
+                 "-i", os.path.join(frames_dir, "f%04d.png"),
+                 "-pix_fmt", "yuv420p", mp4],
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0)
+            out = O.extract_segment_titles(mp4, fps=1.0, workdir=tmp)
+            self.assertEqual(out["titles"], [])
+            self.assertTrue(out["diag"].get("ok"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestClampReport(unittest.TestCase):
+    TR = ("First hook sentence here. Second follows it. Third ends it. "
+          "Fourth carries on. Fifth concludes the clip. Sixth wraps up.")
+
+    def test_times_beyond_body_clamped_with_report(self):
+        ocr = [{"title": "One", "at": 5.0}, {"title": "Two", "at": 500.0}]
+        art, _ = F.design_clip_artifact(
+            self.TR, "Clip T", 60.0, [], genai_mod=None, clip_num=5,
+            kind="toc", toc_items=None, toc_ocr=ocr)
+        d = art["design"]
+        self.assertEqual(d["toc_reveal_times"], [5.0, 60.0])
+        self.assertTrue(any("toc-reveal: clamped" in r
+                            for r in d.get("reports", [])))
+        stages = [s for s in art["stages"] if s.get("kind") == "toc"]
+        self.assertEqual(stages[-1]["visual"].get("toc_visible"), 2)
+
+
+class TestStructuredErrors(unittest.TestCase):
+    def test_curator_detail_extracted_from_500_body(self):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), ".."))
+        import beats_server as B
+        payload = json.dumps(
+            {"success": False,
+             "error": "TOC/OCR ep 253 clip 0: only 0 credible"}).encode()
+
+        class Fake500(Exception):
+            code = 500
+
+            def read(self):
+                return payload
+
+        self.assertEqual(
+            B._curator_error_detail(Fake500()),
+            "TOC/OCR ep 253 clip 0: only 0 credible")
+
+    def test_curator_detail_none_on_empty_body(self):
+        sys.path.insert(0, os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), ".."))
+        import beats_server as B
+
+        class FakeEmpty(Exception):
+            code = 500
+
+            def read(self):
+                return b""
+
+        self.assertIsNone(B._curator_error_detail(FakeEmpty()))
+
+    def test_missing_run_error_names_clip_and_next_action(self):
+        sys.path.insert(
+            0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "scratch"))
+        import run_curator as rc
+        real_load = rc.load_plan
+        try:
+            rc.load_plan = lambda project_id: [
+                {"num": 0, "title": "Clip Zero"}]
+            sel, entry, src, err = rc.toc_ocr_cached_or_extract(
+                "episode_253", 0)
+        finally:
+            rc.load_plan = real_load
+        self.assertIsNone(sel)
+        self.assertIn("clip 0", err)
+        self.assertIn("run Mosaic", err)
 
 
 if __name__ == "__main__":
