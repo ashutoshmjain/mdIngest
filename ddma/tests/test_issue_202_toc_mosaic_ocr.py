@@ -1,14 +1,17 @@
 """Unit tests for Issue 202 — TOC from Mosaic segment titles via OCR
-(contract as amended by Issue 203: titles may live in a top band as well
-as the bottom band; the extractor scans both and picks the productive
-one; curator/beats forward the structured OCR reason instead of a bare
-HTTP 500; reveal times are clamped to the body with a report).
+(contract as amended by Issue 204: the OCR extraction PATH is removed
+from the TOC flow — design, re-render, suggest and the endpoint now use
+the transcript keyword map. The mosaic_toc_ocr LIBRARY module and its
+pure-unit tests stay: band helpers, run merging, even selection and the
+synthetic end-to-end still pin the module. The resolution contract is
+now explicit typed items > transcript keywords > visible failure, never
+transcript fragments, never Gemini, never OCR).
 
-Pins: band OCR helpers (normalize/strip-numbering/chrome filter);
-run merging (gap + word-by-word family); even selection incl first/last;
-storyboard cache match; resolution contract (explicit > OCR > visible fail,
-never transcript fragments); reveal-time stage mapping; factory prompt
-carries the segment-title rule; re-render preserves the OCR cache.
+Pins: band OCR helpers; run merging; even selection; resolution contract
+(explicit > keywords > visible fail); reveal-time stage mapping from
+keyword/stored times; factory prompt keeps the segment-title rule
+(Mosaic titles remain useful in shared clips); re-render reuses stored
+times.
 """
 import json
 import os
@@ -116,35 +119,52 @@ class TestCacheMatch(unittest.TestCase):
         self.assertFalse(O.cache_entry_matches(None, "r1", fp))
 
 
+def _chunks(text, start=0.0, step=1.0):
+    words, t = [], start
+    for w in str(text).split():
+        words.append({"word": w, "start": round(t, 2), "end": round(t + step, 2)})
+        t += step
+    return [{"start": start, "end": round(t, 2), "text": text, "words": words}]
+
+
 class TestResolveContract(unittest.TestCase):
-    def test_explicit_wins_over_ocr(self):
+    def _tw(self, text):
+        import toc_keywords as K
+        return K.timed_words_from_chunks(_chunks(text))
+
+    def test_explicit_wins_over_keywords(self):
         reports, parts = [], []
-        items = F._resolve_toc_items("tr", "T", ["Typed One", "Typed Two"],
-                                    None, reports, parts,
-                                    ocr_titles=_ocr([("Ocr One", 1.0),
-                                                     ("Ocr Two", 2.0)]))
+        items, times = F._resolve_toc_items(
+            "tr", "T", ["Typed One", "Typed Two"], None,
+            self._tw("alpha beta gamma delta epsilon " * 8),
+            120.0, "", reports, parts)
         self.assertEqual(items, ["Typed One", "Typed Two"])
 
-    def test_ocr_used_and_reported(self):
+    def test_keywords_used_and_reported(self):
         reports, parts = [], []
-        items = F._resolve_toc_items("tr", "T", None, None, reports, parts,
-                                    ocr_titles=_ocr([("Ocr One", 1.0),
-                                                     ("Ocr Two", 2.0)]))
-        self.assertEqual(items, ["Ocr One", "Ocr Two"])
-        self.assertTrue(any("mosaic-ocr" in r for r in reports))
+        tw = self._tw("mind bending dimensional filter quiet ocean "
+                      "aristotle syllogisms truth tables binary decisions "
+                      "algebraic constraints carving reality precondition "
+                      "existence invisible eight dimensional harbor " * 3)
+        items, times = F._resolve_toc_items(
+            "tr", "T", None, None, tw, 200.0, "", reports, parts)
+        self.assertTrue(2 <= len(items) <= 6)
+        self.assertTrue(any("transcript_keywords" in r for r in reports))
 
-    def test_single_credible_title_raises(self):
+    def test_too_few_keywords_raises(self):
         with self.assertRaises(Exception) as ctx:
-            F._resolve_toc_items("tr", "T", None, None, [], [],
-                                 ocr_titles=_ocr([("Lonely", 1.0)]))
-        self.assertIn("only 1 credible", str(ctx.exception))
+            F._resolve_toc_items("tr", "T", None, None,
+                                 self._tw("yeah so like stuff " * 8),
+                                 120.0, "", [], [])
+        self.assertIn("credible keyword", str(ctx.exception))
 
-    def test_no_items_no_ocr_raises_no_fragments(self):
+    def test_no_items_no_words_raises_no_fragments(self):
         long_tr = ("The myth of the single prompt. Your single chat window is "
                    "not giving the AI a will to live. Stateless inference "
                    "freezes every session.")
         with self.assertRaises(Exception) as ctx:
-            F._resolve_toc_items(long_tr, "T", None, None, [], [])
+            F._resolve_toc_items(long_tr, "T", None, None, [], 60.0, "",
+                                 [], [])
         msg = str(ctx.exception)
         self.assertIn("type short outline titles", msg)
         # no transcript sentence may leak through the failure
@@ -156,42 +176,42 @@ class TestRevealTimes(unittest.TestCase):
           "Third ends it. Fourth carries on. Fifth concludes the clip. "
           "Sixth and last wraps up.")
 
-    def _art(self, ocr):
+    def _art(self, items, times=None):
         return F.design_clip_artifact(
             self.TR, "Clip T", 172.0, [], genai_mod=None, clip_num=5,
-            kind="toc", toc_items=None, toc_ocr=_ocr(ocr))[0]
+            kind="toc", toc_items=items, toc_times=times)[0]
 
     def test_times_stored_and_mapped_to_stages(self):
-        ocr = [("One", 0.0), ("Two", 30.0), ("Three", 60.0),
-               ("Four", 100.0), ("Five", 140.0), ("Six", 170.0)]
-        art = self._art(ocr)
+        items = ["One", "Two", "Three", "Four", "Five", "Six"]
+        times = [5.0, 30.0, 60.0, 100.0, 140.0, 170.0]
+        art = self._art(items, times)
         d = art["design"]
-        self.assertEqual(d["toc_reveal_times"],
-                         [0.0, 30.0, 60.0, 100.0, 140.0, 170.0])
-        # title stage (kind "title") shows nothing yet
-        self.assertEqual(art["stages"][0].get("kind"), "title")
+        self.assertEqual(d["toc_reveal_times"], times)
+        # title-only stage shows nothing yet (first reveal after 0)
         self.assertEqual(art["stages"][0]["visual"].get("toc_visible"), 0)
         stages = [s for s in art["stages"] if s.get("kind") == "toc"]
         visibles = [s["visual"].get("toc_visible") for s in stages]
-        # item revealed at 0.0 appears in the first build stage;
+        self.assertEqual(visibles[0], 0)
+        self.assertTrue(visibles[1] >= 1)
         # last stage holds everything
-        self.assertTrue(visibles[0] >= 1)
         self.assertEqual(visibles[-1], 6)
         # monotone reveal across the build stages
         self.assertEqual(visibles, sorted(visibles))
 
     def test_no_times_even_spread_preserved(self):
+        # even spread starts the first item at 0.0, so there is no
+        # title-only stage: the first stage already reveals item one.
         art, _ = F.design_clip_artifact(
             self.TR, "Clip T", 60.0, [], genai_mod=None, clip_num=5,
             kind="toc", toc_items=["one", "two", "three"])
-        self.assertEqual(art["stages"][0]["visual"].get("toc_visible"), 0)
         stages = [s for s in art["stages"] if s.get("kind") == "toc"]
         visibles = [s["visual"].get("toc_visible") for s in stages]
-        self.assertEqual(visibles[0], 1)
-        self.assertEqual(visibles[-1], 3)
+        self.assertEqual(visibles, [1, 2, 3])
+        brights = [s["visual"].get("toc_bright") for s in stages]
+        self.assertEqual(brights, [0, 1, -1])
 
-    def test_rerender_reuses_stored_times_without_ocr(self):
-        art = self._art([("One", 5.0), ("Two", 55.0)])
+    def test_rerender_reuses_stored_times(self):
+        art = self._art(["One", "Two"], [5.0, 55.0])
         sb = {"design": dict(art["design"]),
               "stages": [dict(s) for s in art["stages"]],
               "scenes": [dict(s) for s in art["stages"]]}
@@ -199,9 +219,11 @@ class TestRevealTimes(unittest.TestCase):
             sb, self.TR, "Clip T", 172.0, [], kind="toc")
         self.assertFalse(changed)
 
-    def test_rerender_preserves_cache_entry(self):
-        art = self._art([("One", 5.0), ("Two", 55.0)])
-        art["design"]["toc_ocr"] = {"mosaic_run_id": "r1", "titles": []}
+    def test_rerender_regenerates_without_times(self):
+        # stored items but no stored times: re-render derives even-spread
+        # times (Issue 204: no OCR anywhere in the loop).
+        art = self._art(["One", "Two"], [5.0, 55.0])
+        art["design"].pop("toc_reveal_times", None)
         sb = {"design": dict(art["design"]),
               "stages": [dict(s) for s in art["stages"]],
               "scenes": [dict(s) for s in art["stages"]]}
@@ -209,7 +231,8 @@ class TestRevealTimes(unittest.TestCase):
             sb, self.TR, "Clip T", 172.0, [], kind="toc",
             directive="a new instruction")
         self.assertTrue(changed)
-        self.assertEqual(out["design"]["toc_ocr"]["mosaic_run_id"], "r1")
+        self.assertEqual(len(out["design"]["toc_reveal_times"]), 2)
+        self.assertNotIn("toc_ocr", out["design"])
 
 
 class TestFactoryPrompt(unittest.TestCase):
@@ -390,10 +413,9 @@ class TestClampReport(unittest.TestCase):
           "Fourth carries on. Fifth concludes the clip. Sixth wraps up.")
 
     def test_times_beyond_body_clamped_with_report(self):
-        ocr = [{"title": "One", "at": 5.0}, {"title": "Two", "at": 500.0}]
         art, _ = F.design_clip_artifact(
             self.TR, "Clip T", 60.0, [], genai_mod=None, clip_num=5,
-            kind="toc", toc_items=None, toc_ocr=ocr)
+            kind="toc", toc_items=["One", "Two"], toc_times=[5.0, 500.0])
         d = art["design"]
         self.assertEqual(d["toc_reveal_times"], [5.0, 60.0])
         self.assertTrue(any("toc-reveal: clamped" in r
@@ -434,7 +456,9 @@ class TestStructuredErrors(unittest.TestCase):
 
         self.assertIsNone(B._curator_error_detail(FakeEmpty()))
 
-    def test_missing_run_error_names_clip_and_next_action(self):
+    def test_missing_transcript_error_names_clip_and_next_action(self):
+        # Issue 204: no timestamped transcript words -> visible failure
+        # naming the clip and the next action (transcribe or type items).
         sys.path.insert(
             0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "..", "scratch"))
@@ -443,13 +467,12 @@ class TestStructuredErrors(unittest.TestCase):
         try:
             rc.load_plan = lambda project_id: [
                 {"num": 0, "title": "Clip Zero"}]
-            sel, entry, src, err = rc.toc_ocr_cached_or_extract(
-                "episode_253", 0)
+            sug, err = rc.suggest_toc_keywords("episode_253", 0)
         finally:
             rc.load_plan = real_load
-        self.assertIsNone(sel)
+        self.assertIsNone(sug)
         self.assertIn("clip 0", err)
-        self.assertIn("run Mosaic", err)
+        self.assertIn("type short outline titles", err)
 
 
 if __name__ == "__main__":

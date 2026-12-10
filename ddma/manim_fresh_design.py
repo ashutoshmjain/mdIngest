@@ -951,7 +951,55 @@ def _build_stages(title, kind, visual, transcript, body_duration,
     diag_override = (str(diagram_text).strip()[:220]
                      if (kind == "diagram" and diagram_text is not None and str(diagram_text).strip() != "")
                      else None)
+    _toc_bounds = None
+    if kind == "toc":
+        # Issue 204: stage boundaries come from the keyword reveal times
+        # themselves, not from sentence groups. One stage per interval
+        # between consecutive boundaries; the completed outline holds on
+        # the final interval through the body end.
+        _toc_n = len(visual.get("items") or [])
+        _tt = sorted(set(
+            [max(0.0, min(float(body_duration or 0.0), float(x)))
+             for x in (toc_reveal_times or [])]))
+        if len(_tt) == _toc_n and _toc_n > 0:
+            _toc_bounds = sorted(set([0.0] + _tt + [float(body_duration or 0.0)]))
     stages, t = [], 0.0
+    if _toc_bounds is not None:
+        _seg = [(round(_toc_bounds[i], 2), round(_toc_bounds[i + 1], 2))
+                for i in range(len(_toc_bounds) - 1)
+                if _toc_bounds[i + 1] - _toc_bounds[i] >= 0.5]
+        if not _seg:
+            _seg = [(0.0, round(float(body_duration or 0.0), 2))]
+        _items = [str(x) for x in (visual.get("items") or [])]
+        for gi, (_bs, _be) in enumerate(_seg):
+            if gi == len(_seg) - 1:
+                # final hold: the completed outline holds through the
+                # body end even if a reveal time clamped to the body.
+                _vis = len(_items)
+            else:
+                _vis = max(0, min(len(_items), sum(
+                    1 for _at in _tt if _at <= _bs + 1e-9)))
+            if _vis <= 0:
+                _toc_bright, _toc_visible = -2, 0
+                _text = title
+            elif _vis >= len(_items):
+                _toc_bright, _toc_visible = -1, len(_items)
+                _text = _items[-1]
+            else:
+                _toc_bright, _toc_visible = _vis - 1, _vis
+                _text = _items[_vis - 1]
+            _frac = gi / max(1, len(_seg) - 1) if len(_seg) > 1 else 1.0
+            stages.append({"start": _bs, "end": _be, "kind": "toc",
+                           "title": title, "text": _text,
+                           "labels": [title.upper()[:24]],
+                           "archetype": "fresh-toc",
+                           "footer_label": "TOC",
+                           "visual": dict(visual, progress=round(_frac, 3),
+                                          stage_index=gi,
+                                          stage_count=len(_seg),
+                                          toc_bright=_toc_bright,
+                                          toc_visible=_toc_visible)})
+        return stages, []
     for gi, g in enumerate(groups):
         dur = max(3.0, body_duration * lens[gi] / total)
         start = round(t, 2)
@@ -1012,7 +1060,8 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                          diagram=None, diagram_text=None, anchor_label=None,
                          anchor_hook=None, prompt_override=None,
                          link_platform=None, links_map=None, ep_num=None,
-                         toc_items=None,toc_title=None, toc_ocr=None):
+                         toc_items=None,toc_title=None, toc_times=None, timed_words=None,
+                         other_texts=None):
     """Fresh-cast ONE artifact. Returns (storyboard_design_dict, reports).
 
     Never reads caches or plan scenes. The returned equation (if any) is
@@ -1335,24 +1384,18 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
             "link_url": res_url,
         }
     elif want == "toc":
-        _ocr_sel = [c for c in (toc_ocr or []) if isinstance(c, dict)
-                    and str(c.get("title") or "").strip()]
-        _toc_items = _resolve_toc_items(
-            transcript, title, toc_items, genai_mod, reports, outcome_parts,
+        _toc_items, _toc_times = _resolve_toc_items(
+            transcript, title, toc_items, toc_times, timed_words,
+            body_duration, directive, reports, outcome_parts,
             max_words=_directive_word_cap(directive),
-            ocr_titles=_ocr_sel or None)
-        _toc_times = [max(0.0, min(float(body_duration or 0.0),
-                             float(c.get("at") or 0.0))) for c in _ocr_sel]
-        if len(_toc_times) != len(_toc_items):
-            _toc_times = None
+            other_texts=other_texts)
         if _toc_times is not None:
-            _clamped = [(c.get("title"), c.get("at"), t)
-                        for c, t in zip(_ocr_sel, _toc_times)
-                        if abs(float(c.get("at") or 0.0) - t) > 1e-6]
-            for _ct, _ca, _cc in _clamped:
-                _msg = ("toc-reveal: clamped %r from %.1fs to body %.1fs"
-                        % (str(_ct)[:40], float(_ca or 0.0),
-                           float(body_duration or 0.0)))
+            _raw_times = list(_toc_times)
+            _toc_times = [max(0.0, min(float(body_duration or 0.0),
+                                       float(t or 0.0))) for t in _toc_times]
+            if any(abs(a - b) > 1e-9 for a, b in zip(_raw_times, _toc_times)):
+                _msg = ("toc-reveal: clamped to body %.1fs"
+                        % float(body_duration or 0.0))
                 reports.append(_msg)
                 outcome_parts.append(_msg)
         kind_out = "toc"
@@ -1409,7 +1452,7 @@ def apply_configurator_overrides_to_storyboard(
         diagram=None, diagram_text=None, anchor_label=None, anchor_hook=None,
         directive=None, prompt_override=None, ep_num=None,
         link_platform=None, links_map=None, toc_items=None,toc_title=None,
-        toc_ocr=None):
+        toc_times=None, timed_words=None, other_texts=None):
     """Update a stored storyboard in-place with explicit configurator overrides
     for Re-render (layers 2+3). If no fields changed from the stored design,
     leaves the storyboard dict untouched (pure redraw, byte-identical)."""
@@ -1463,6 +1506,8 @@ def apply_configurator_overrides_to_storyboard(
     else:
         eff_toc_items = list(stored_toc_items)
     eff_toc_title = (str(toc_title).strip() if (toc_title is not None and str(toc_title).strip() != "") else (stored_toc_title or str(title or "Deep Dive").strip()))
+    eff_toc_times = (list(toc_times) if toc_times is not None
+                     else list(stored.get("toc_reveal_times") or []))
     eff_dir = str(directive).strip() if directive is not None else stored_dir
     eff_po = str(prompt_override).strip() if prompt_override is not None else stored_po
 
@@ -1511,12 +1556,10 @@ def apply_configurator_overrides_to_storyboard(
         link_platform=eff_link_platform, links_map=links_map, ep_num=ep_num,
         toc_items=eff_toc_items if req_kind == "toc" else None,
         toc_title=eff_toc_title if req_kind == "toc" else None,
-        toc_ocr=toc_ocr if req_kind == "toc" else None)
+        toc_times=eff_toc_times if req_kind == "toc" else None,
+        timed_words=timed_words,
+        other_texts=other_texts)
     new_design = art["design"]
-    if isinstance(stored.get("toc_ocr"), dict) and "toc_ocr" not in new_design:
-        # Issue 202: the OCR cache belongs to the run file, not the design —
-        # a re-render never invalidates it.
-        new_design["toc_ocr"] = stored["toc_ocr"]
     if new_design.get("kind") == "formula" and new_design.get("equation_norm"):
         eq_idx = new_design.get("equation_ref")
         tex = resolve_catalog_tex(
@@ -1682,99 +1725,12 @@ def _normalize_toc_items(items, max_items=6, max_chars=120):
     return out
 
 
-
-
-_TOC_FILLER = frozenset((
-    "so and but well actually basically yeah okay ok now then just really very quite "
-    "still also even not no do does did have has had will would can could should may "
-    "might must shall it this that these those there here what when where which who "
-    "how why your my our their his her its a an the of to in on for with as at by from never ever is are was were be been"
-).split())
-
-
 def _directive_word_cap(directive, default=5):
     toks = str(directive or '').lower().replace(',', ' ').replace('.', ' ').replace('-', ' ').split()
     for i, t in enumerate(toks):
         if t in ('word', 'words') and i > 0 and toks[i - 1].isdigit():
             return max(1, int(toks[i - 1]))
     return default
-
-
-def _punct_strip(w):
-    w = w.strip()
-    w = w.strip(',')
-    w = w.strip('.')
-    w = w.strip('!')
-    w = w.strip('?')
-    w = w.strip(':')
-    w = w.strip(';')
-    w = w.strip(chr(34))
-    w = w.strip(chr(39))
-    w = w.strip('(').strip(')')
-    return w
-
-
-def _shorten_to_title(sentence, max_words):
-    words = [_punct_strip(x) for x in str(sentence or '').strip().split()]
-    words = [x for x in words if x]
-    while words and words[0].lower() in _TOC_FILLER:
-        words.pop(0)
-    words = words[:max(1, int(max_words))]
-    while len(words) > 1 and words[-1].lower() in _TOC_FILLER:
-        words.pop()
-    return ' '.join(words)
-def _deterministic_toc_items(transcript, title, max_items=6, max_words=5):
-    sents = [s.strip() for s in split_sentences(transcript or '') if s.strip()]
-    items, seen = [], set()
-    for s in sents:
-        t = _shorten_to_title(s, max_words)
-        if not t or t.lower() in seen:
-            continue
-        seen.add(t.lower())
-        items.append(t[0].upper() + t[1:] if t else t)
-        if len(items) >= max_items:
-            break
-    if not items:
-        raise Exception('TOC items could not be generated from this transcript - '
-                        'type short outline titles (one per line) in the TOC box and press Design this clip.')
-    return items
-def _gemini_toc_items(transcript, title, genai_mod, max_items=6, max_words=5):
-    """Ask Gemini for outline items from the transcript only. Returns a
-    cleaned list (possibly empty on any failure — caller falls back)."""
-    if genai_mod is None:
-        return []
-    prompt = (
-        "List the main points of the podcast clip below as a short outline, "
-        "in spoken order. Use ONLY words and ideas from the transcript; never "
-        "invent topics. At most %d items, each one a short outline title of at most %d words.\n\n"
-        "Clip title: %s\n\nTranscript (this clip only):\n%s\n\n"
-        'Return ONLY a JSON array of strings, e.g. ["first point", "second point"].'
-        % (max_items, max_words, str(title or "Deep Dive")[:120], str(transcript or "")[:6000]))
-    items = []
-    for m_name in ["gemini-3.5-flash-lite", "gemini-flash-lite-latest",
-                   "gemini-3.5-flash", "gemini-3.8-flash"]:
-        try:
-            m = genai_mod.GenerativeModel(m_name)
-            res = m.generate_content(prompt)
-            raw = res.text.strip()
-            if "```json" in raw:
-                raw = raw.split("```json")[1].split("```")[0].strip()
-            elif "```" in raw:
-                raw = raw.split("```")[1].split("```")[0].strip()
-            parsed = json.loads(raw)
-            if isinstance(parsed, list):
-                items = parsed
-                break
-        except Exception as e_m:
-            print(f"[FreshDesign] Gemini TOC {m_name} failed: {e_m}")
-            continue
-    if not items:
-        return []
-    short = []
-    for _it in (items or []):
-        _w = str(_it or "").strip().split()
-        short.append(" ".join(_w[:max(1, int(max_words))]) if len(_w) > int(max_words) else str(_it or "").strip())
-    return _normalize_toc_items(short, max_items=max_items)
 
 
 def _directive_forces_toc(directive):
@@ -1796,30 +1752,49 @@ def _directive_forces_toc(directive):
     return False
 
 
-def _resolve_toc_items(transcript, title, toc_items, genai_mod, reports, outcome_parts, max_words=5, ocr_titles=None):
-    """Single resolution site (Issue 202): explicit items, else Mosaic-OCR
-    titles, else a visible failure. Never falls back to transcript
-    sentences/fragments and never to Gemini: a TOC that cannot name the
-    Mosaic segments must say so instead of inventing an outline.
+def _resolve_toc_items(transcript, title, toc_items, toc_times, timed_words,
+                       body_duration, directive, reports, outcome_parts,
+                       max_words=5, other_texts=None):
+    """Single resolution site (Issue 204): explicit typed items, else the
+    transcript keyword map, else a visible failure. Never falls back to
+    transcript sentences/fragments, never to Gemini, never to OCR: a TOC
+    that cannot name credible memory words must say so instead of
+    inventing an outline.
 
-    ocr_titles is the select_outline() list of {"title", "at"} dicts.
+    Returns (items, times). Typed items keep their order and get evenly
+    spread reveal times with a final hold; keyword items carry the
+    selected occurrence word-start times.
     """
+    import toc_keywords as _kw
+    other_texts = [str(t or "") for t in (other_texts or []) if str(t or "").strip()]
     items = _normalize_toc_items(toc_items if toc_items is not None else [])
+    if toc_times is not None:
+        times = [max(0.0, float(t or 0.0)) for t in (toc_times or [])]
+        if len(times) == len(items) and items:
+            reports.append("toc-times: stored design times reused")
+            return items, times
     if items:
-        return items
-    ocr = [c for c in (ocr_titles or []) if isinstance(c, dict)]
-    if ocr:
-        items = _normalize_toc_items([str(c.get("title") or "") for c in ocr])
-        if len(items) >= 2:
-            outcome_parts.append("toc-items: mosaic-ocr (%d titles)" % len(items))
-            reports.append("toc-items: mosaic-ocr (%d titles)" % len(items))
-            return items
-        raise Exception('TOC from Mosaic OCR found only %d credible segment title(s) - '
-                        'the Mosaic render has no readable segment titles; type short outline '
-                        'titles (one per line) in the TOC box and press Design this clip.' % len(items))
-    raise Exception('TOC needs Mosaic segment titles and this clip has no Mosaic run artifact '
-                    '(or its titles could not be read) - run Mosaic for this clip first, '
-                    'or type short outline titles (one per line) in the TOC box and press Design this clip.')
+        times = _kw.even_times_for_typed(len(items), body_duration)
+        outcome_parts.append("toc-items: typed (%d items)" % len(items))
+        reports.append("toc-items: typed (%d items)" % len(items))
+        reports.append("toc-times: even spread with final hold: %s"
+                       % ", ".join("%.1fs" % t for t in times))
+        return items, times
+    if not timed_words:
+        raise Exception('TOC keyword map needs timestamped transcript words and this clip has none - '
+                        'transcribe/caption this clip first, or type short outline '
+                        'titles (one per line) in the TOC box and press Design this clip.')
+    kw = _kw.extract_keyword_toc(
+        timed_words, body_duration, title=title, other_texts=other_texts or None,
+        directive=directive)
+    for _r in kw["reports"]:
+        reports.append(_r)
+        outcome_parts.append(_r)
+    items = _normalize_toc_items(kw["items"])
+    if max_words and max_words > 0:
+        items = _normalize_toc_items(
+            [" ".join(str(x).split()[:max_words]) for x in items])
+    return items, [float(t) for t in kw["times"][:len(items)]]
 
 
 def _deterministic_choice(transcript, title, hook, catalog, prior,

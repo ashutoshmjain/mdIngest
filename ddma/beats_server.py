@@ -697,10 +697,11 @@ def _h2_run_design_group(group_id):
                 _job_toc = _job_toc.splitlines()
             if (str(job.get("kind") or "").strip().lower() == "toc"
                     and not [t for t in (_job_toc or []) if str(t or "").strip()]):
-                # Issue 202: TOC design OCRs the Mosaic run inside the
-                # curator call below; name the phase on the button now.
+                # Issue 204: TOC design derives the keyword map from the
+                # clip transcript inside the curator call below; name the
+                # phase on the button now.
                 with H2_DESIGN_LOCK:
-                    job["stage"] = "extracting mosaic titles"
+                    job["stage"] = "extracting keywords"
             _pc = _by_num.get(int(job["clip"]), {})
             _req_payload = {
                 "ep": grp["ep"], "clip_num": job["clip"],
@@ -1494,16 +1495,16 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 eff_toc_title = str(cur_toc_title or "").strip()
                 suggested_toc = None
                 if str((params.get('toc_suggest', [''])[0] or '')).strip() == '1':
-                    # Issue 202: TOC titles come from the Mosaic run artifact
-                    # via OCR (curator owns extraction + cache). Never from
-                    # transcript fragments.
+                    # Issue 204: TOC suggestions are the transcript keyword
+                    # map (curator derives them from caption word timings).
+                    # Never from transcript fragments, never from OCR.
                     _sug_items, _sug_err = [], None
                     try:
-                        _ocr_req = urllib.request.Request(
-                            "%s/extract-mosaic-toc?id=episode_%s&num=%s"
+                        _kw_req = urllib.request.Request(
+                            "%s/suggest-toc-keywords?id=episode_%s&num=%s"
                             % (CURATOR_BASE, ep, clip_num), method="GET")
                         try:
-                            with urllib.request.urlopen(_ocr_req, timeout=180) as _or:
+                            with urllib.request.urlopen(_kw_req, timeout=180) as _or:
                                 _ocr_res = json.loads(_or.read().decode("utf-8"))
                         except Exception as _he2:
                             # Issue 203: keep the curator's reason for the box hint.
@@ -1516,8 +1517,8 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                             else:
                                 raise
                         if isinstance(_ocr_res, dict) and _ocr_res.get("success"):
-                            _sug_items = [str((_t or {}).get("title") or "")
-                                          for _t in (_ocr_res.get("titles") or [])]
+                            _sug_items = [str(_t or "")
+                                          for _t in (_ocr_res.get("items") or [])]
                             _sug_items = [t for t in _sug_items if t.strip()]
                         else:
                             _sug_err = str((_ocr_res or {}).get("error", "extraction refused"))[:300]

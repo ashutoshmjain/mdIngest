@@ -593,7 +593,7 @@ a { color: var(--accent-indigo); }
                 const tocEpTag = String(cfg.ep || '').trim();
                 const tocFooterRight = tocEpTag ? `deepDive podcast · Ep ${tocEpTag}` : 'deepDive podcast';
                 ctxLines.push(
-                `Progressive-reveal outline titled "${tocT}": reveal one numbered item per stage; current item bright, previous dim; hold the completed outline through the sting.\n` +
+                `Progressive-reveal outline titled "${tocT}": reveal one item per stage; current item bright, previous dim; hold the completed outline through the sting.\n` +
                 `TOC|${tocFooterRight}`
                 );
             }
@@ -690,7 +690,7 @@ a { color: var(--accent-indigo); }
             const ep = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
             const prevPh = ta.placeholder;
-            ta.placeholder = 'Extracting segment titles from the Mosaic render…';
+            ta.placeholder = 'Deriving keywords from the clip transcript…';
             fetch('/api/beats/design_prompt?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum + '&toc_suggest=1&directive=' + encodeURIComponent(dir))
                 .then(r => r.json()).then(d => {
                     const sug = d && d.suggested_toc;
