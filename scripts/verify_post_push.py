@@ -553,6 +553,33 @@ def _parse_unittest_failures(output: str) -> Tuple[int, List[str]]:
     return ran, failed
 
 
+def _resolve_test_python(deepdive: Path) -> str:
+    """Resolve a capable venv Python for Check 5 instead of bare /usr/bin/python3."""
+    ddma_dir = deepdive / "ddma"
+    anchor = ddma_dir / "venv_python.py"
+    if anchor.is_file():
+        ddma_str = str(ddma_dir)
+        added = ddma_str not in sys.path
+        if added:
+            sys.path.insert(0, ddma_str)
+        try:
+            import venv_python  # type: ignore
+            for mods in (("manim", "typer"), ("typer",)):
+                py = venv_python.resolve_python(mods, anchor=str(anchor), fallback="")
+                if py:
+                    return py
+        except Exception:
+            pass
+        finally:
+            if added and ddma_str in sys.path:
+                sys.path.remove(ddma_str)
+    for rel in (".venv/bin/python", ".venv/Scripts/python.exe", "ddma/.venv/bin/python"):
+        cand = deepdive / rel
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return str(cand)
+    return sys.executable
+
+
 def check_relevant_tests(
     deepdive: Path,
     explicit_tests: Optional[Sequence[str]] = None,
@@ -572,11 +599,12 @@ def check_relevant_tests(
             [],
         )
 
+    test_py = _resolve_test_python(deepdive)
     total_ran = 0
     passed_files = 0
     unexpected_failures: List[str] = []
     preexisting_named: List[str] = []
-    details: List[str] = []
+    details: List[str] = [f"Test Python: {test_py}"]
 
     for tf in test_files:
         try:
@@ -596,7 +624,7 @@ def check_relevant_tests(
 
         try:
             res = subprocess.run(
-                [sys.executable, "-m", "unittest", tf.stem],
+                [test_py, "-m", "unittest", tf.stem],
                 cwd=str(tf.parent),
                 env=env,
                 capture_output=True,
@@ -609,6 +637,40 @@ def check_relevant_tests(
 
         combined = res.stderr + "\n" + res.stdout
         ran, failed_methods = _parse_unittest_failures(combined)
+        if res.returncode == 5 and ran == 0 and not failed_methods:
+            # Python 3.12+ unittest exits 5 when a file uses pytest-style def test_*()
+            # functions instead of unittest.TestCase (e.g. test_issue_204_toc_keyword_map.py).
+            try:
+                pres = subprocess.run(
+                    [test_py, "-m", "pytest", "-q", str(tf)],
+                    cwd=str(tf.parent),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_per_file,
+                )
+            except subprocess.TimeoutExpired:
+                unexpected_failures.append(f"{rel}: pytest timed out after {timeout_per_file}s")
+                continue
+            pout = pres.stdout + "\n" + pres.stderr
+            pm = re.search(r"(\d+)\s+passed", pout)
+            fm_cnt = re.search(r"(\d+)\s+failed", pout)
+            total_ran += (int(pm.group(1)) if pm else 0) + (int(fm_cnt.group(1)) if fm_cnt else 0)
+            if pres.returncode == 0:
+                passed_files += 1
+                continue
+            pfailed = re.findall(r"^FAILED\s+[^\s:]+::([^\s]+)", pout, flags=re.M)
+            if not pfailed:
+                unexpected_failures.append(f"{rel}: pytest exited {pres.returncode}")
+            else:
+                known_map = KNOWN_PREEXISTING_FAILURES.get(rel, {})
+                for method in pfailed:
+                    if method in known_map:
+                        preexisting_named.append(f"{rel}::{method} ({known_map[method]})")
+                    else:
+                        unexpected_failures.append(f"{rel}::{method}")
+            continue
+
         total_ran += ran
 
         if res.returncode == 0:
@@ -672,6 +734,7 @@ def format_report(
         f"Scope note    : {untouched_note}",
         f"deepDive path : {deepdive}",
         f"mdIngest path : {mdingest}",
+        f"Test Python   : {_resolve_test_python(deepdive)}",
         "",
     ]
 

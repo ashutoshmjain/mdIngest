@@ -69,6 +69,7 @@ class TestVerifyPostPush(unittest.TestCase):
             for rf in ("bisync-filters.txt", "disable-sync.sh", "sync-gdrive.sh", "sync-lease.sh"):
                 (repo / "rclone" / rf).write_text(f"# {rf}\n", encoding="utf-8")
             (repo / "settings.template.json").write_text('{"dd_hub_root": ""}\n', encoding="utf-8")
+            (repo / "requirements.txt").write_text("pytest\n", encoding="utf-8")
             (repo / "scripts" / "verify_post_push.py").write_text(
                 VERIFY_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
             )

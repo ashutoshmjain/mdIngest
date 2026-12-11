@@ -9,3 +9,8 @@ pillow
 google-generativeai
 pyyaml
 manim==0.22.0
+matplotlib
+segno
+
+# Test runner / verification dependencies
+pytest
