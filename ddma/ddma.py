@@ -1265,16 +1265,8 @@ def cut(
     for c_idx, c in enumerate(plan_data):
         if num is not None and int(c.get("num", -1)) != num:
             continue
-        # Clip-start back-off anchor (Issue 87): the previous clip's end, so the
-        # acoustic back-off is clamped to the silence gap and never eats into
-        # the previous clip's speech. None for the first clip (helper then
-        # backs off without a clamp).
-        prev_clip_end = None
-        if c_idx > 0:
-            try:
-                prev_clip_end = float(plan_data[c_idx - 1].get("end"))
-            except (TypeError, ValueError):
-                prev_clip_end = None
+        # Issue 208: no back-off anchor. Render bounds come from Whisper
+        # precision alignment (word identity), not acoustic back-off.
         # Naming: e.g. 242-1.mp3 or 242-1-title.mp3
         title = c.get("title", "")
         if title:
@@ -1336,64 +1328,51 @@ def cut(
             in_idx = 0
             t_cursor = 0.0
 
-            # Pre-resolve boundaries across all audio segments in this clip.
-            # Issue 87 clip-start back-off plus overlap mutual-boundary first
-            # (stored plan segments are only ever nudged apart, never
-            # rewritten here), then Issue 205 render resolution on EVERY
-            # audio end: speech->music and final-speech ends extend through
-            # sibilance/tail into the RMS valley with a zero-cross snap.
-            # The plan's stored bounds are untouched -- only the CUT moves.
+            # Issue 208: Whisper precision alignment decides EVERY speech
+            # audio bound on the mux-video render path (Clip items 2 and 4).
+            # Selected segment text is authority for word identity/order;
+            # a fresh faster-whisper pass on the bounded source context
+            # gives exact first/last selected-word bounds, polished only by
+            # a zero-cross snap strictly inside the adjacent inter-word gap.
+            # The Issue 87 back-off and Issue 205 valley extension are
+            # retired here (they moved the cut by acoustic energy with no
+            # word identity and could include prior words, e.g. 252-4
+            # "It is"). The plan's stored bounds are untouched -- the CUT
+            # (mux-video speech) uses precision bounds; mux-clip follows by
+            # probing the cut audio; captions use aligned timings.
             audio_indices = [idx for idx, s in enumerate(segments) if s.get("type") == "audio"]
             resolved_bounds = {}
+            try:
+                import whisper_precision as _wp
+                _adj, _rep, _wrn = _wp.apply_precision_to_segments(
+                    segments, audio, progress_prefix=("cut", num),
+                    label="precision(mux)")
+                for _r in _rep:
+                    print(_r)
+                    typer.echo(_r)
+                for _w in _wrn:
+                    print("WARNING %s" % _w)
+                    typer.echo("WARNING %s" % _w)
+                segments = _adj
+            except Exception as _pe:
+                print("WARNING precision(mux): engine failed (%s) - stored bounds kept" % _pe)
+                typer.echo("WARNING precision(mux): engine failed (%s) - stored bounds kept" % _pe)
             for a_pos, s_idx in enumerate(audio_indices):
                 seg = segments[s_idx]
                 s_start = float(seg.get("start", start_val))
                 s_end = float(seg.get("end", end_val))
-                if a_pos == 0:
-                    # Clip-start back-off (Issue 87): back the first cut into the
-                    # preceding silence to capture the true word onset. The plan's
-                    # stored start/source_start is untouched -- only the CUT moves.
-                    s_start = resolve_acoustic_word_start(s_start, prev_word_end=prev_clip_end, audio_path=audio)
                 if a_pos + 1 < len(audio_indices):
                     next_s_idx = audio_indices[a_pos + 1]
-                    next_s_start = float(segments[next_s_idx].get("start", s_end))
+                    try:
+                        next_s_start = float(segments[next_s_idx].get("start", s_end))
+                    except (TypeError, ValueError):
+                        next_s_start = s_end
                     if s_end > next_s_start:
-                        s_end, next_s_start = resolve_segment_boundary(s_end, next_s_start, audio_path=audio)
-                        segments[next_s_idx]["start"] = next_s_start
+                        # Degenerate stored overlap (should not survive the
+                        # precision clamp): deterministic clamp, no acoustic.
+                        s_end = next_s_start - 0.02
+                        print("WARNING precision(mux): seg %d clamped to next source start" % s_idx)
                 resolved_bounds[s_idx] = (s_start, s_end)
-            # Issue 205: render-time end resolution (words anchored when the
-            # clip carries caption_chunks; episode-time shifted by source_start).
-            _clip = next((cc for cc in plan_data
-                          if str(cc.get("num")) == str(num)), {}) if num is not None else {}
-            _chunks = _clip.get("caption_chunks") or []
-            try:
-                _src_off = float(_clip.get("source_start") or 0.0)
-            except (TypeError, ValueError):
-                _src_off = 0.0
-            _chunks_ep = _chunks
-            if _chunks and abs(_src_off) > 1e-9:
-                _chunks_ep = []
-                for _ch in _chunks:
-                    _ww = []
-                    for _w in (_ch.get("words") or []):
-                        try:
-                            _ww.append({"word": _w.get("word"),
-                                        "start": float(_w.get("start")) + _src_off,
-                                        "end": float(_w.get("end")) + _src_off})
-                        except (TypeError, ValueError):
-                            continue
-                    _chunks_ep.append({"words": _ww, "text": _ch.get("text")})
-            _rb, _rb_reports, _rb_warnings = resolved_bounds_for_segments(
-                segments, audio, _chunks_ep or None)
-            for _r in _rb_reports:
-                print(f"acoustic: {_r}")
-            for _wrn in _rb_warnings:
-                print(f"WARNING acoustic: {_wrn}")
-            for _si, (_rs, _re) in _rb.items():
-                _os, _oe = resolved_bounds.get(_si, (_rs, _re))
-                if abs(_re - _oe) > 1e-9:
-                    print(f"acoustic: seg {_si} stored end {_oe:.2f} -> render end {_re:.3f}")
-                resolved_bounds[_si] = (_os, _re)
 
             for s_idx, seg in enumerate(segments):
                 seg_type = seg.get("type")
@@ -1461,8 +1440,11 @@ def cut(
             else:
                 typer.echo(f"Error mixing clip {c['num']}: {res_mix.stderr}", err=True)
         else:
-            # Clip-start back-off (Issue 87), same as the music path's first segment.
-            start_val = resolve_acoustic_word_start(start_val, prev_word_end=prev_clip_end, audio_path=audio)
+            # Issue 208: no acoustic back-off on the plain-cut path either
+            # (it could include prior words with no word identity check).
+            # No selected text exists here to align against, so stored
+            # bounds stand deterministically.
+            print("precision(mux): plain-cut keeps stored bounds (no selected text to align)")
             start_str = to_time_str(start_val)
             cmd = [
                 "ffmpeg", "-y",

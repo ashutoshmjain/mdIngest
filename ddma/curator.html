@@ -4442,23 +4442,28 @@
             const currentSrc = audioElement.getAttribute('src') || audioElement.src || '';
             const needsSourceSwitch = !currentSrc.includes(`/get-project-audio?id=${activeProjectId}`);
             
-            const startPlayback = (resolvedEnd) => {
+            // Issue 208: playback uses Whisper precision bounds (same
+            // authority as the mux-video cut and Draft), not stored bounds.
+            const startPlayback = (resolvedStart, resolvedEnd) => {
                 const stopAt = (typeof resolvedEnd === 'number' && resolvedEnd > startVal)
                     ? resolvedEnd : endVal;
+                const startAt = (typeof resolvedStart === 'number' && resolvedStart >= 0
+                        && resolvedStart < stopAt)
+                    ? resolvedStart : startVal;
                 audioElement.pause();
                 try {
-                    audioElement.currentTime = startVal;
+                    audioElement.currentTime = startAt;
                 } catch (e) {
                     console.warn("Setting currentTime failed:", e);
                 }
 
                 audioElement.play().then(() => {
                     // Double verify currentTime after play starts to prevent browser resetting to 0.0s
-                    if (Math.abs(audioElement.currentTime - startVal) > 1.5) {
-                        audioElement.currentTime = startVal;
+                    if (Math.abs(audioElement.currentTime - startAt) > 1.5) {
+                        audioElement.currentTime = startAt;
                     }
                     playBtn.textContent = '⏸';
-                    nowPlayingTitle.textContent = `🎙 Source Audio Segment (${startVal.toFixed(2)}s - ${stopAt.toFixed(2)}s)`;
+                    nowPlayingTitle.textContent = `🎙 Source Audio Segment (${startAt.toFixed(2)}s - ${stopAt.toFixed(2)}s)`;
                 }).catch(err => {
                     console.log("Audio play error:", err);
                 });
@@ -4505,18 +4510,20 @@
                 const cacheKey = `${activeProjectId}|${startVal.toFixed(2)}|${endVal.toFixed(2)}`;
                 if (!window._abEndCache) window._abEndCache = {};
                 const cached = window._abEndCache[cacheKey];
-                if (typeof cached === 'number' && cached > startVal) {
-                    startPlayback(cached);
+                if (cached && typeof cached.end === 'number' && cached.end > startVal) {
+                    startPlayback(cached.start, cached.end);
                 } else {
                     fetch(`/resolved-segment-end?id=${activeProjectId}&start=${startVal}&end=${endVal}`)
                         .then(r => r.json())
                         .then(d => {
                             const r2 = (d && d.success && typeof d.resolved_end === 'number')
                                 ? d.resolved_end : endVal;
-                            window._abEndCache[cacheKey] = r2;
-                            startPlayback(r2);
+                            const r1 = (d && d.success && typeof d.precision_start === 'number')
+                                ? d.precision_start : startVal;
+                            window._abEndCache[cacheKey] = {start: r1, end: r2};
+                            startPlayback(r1, r2);
                         })
-                        .catch(() => startPlayback(endVal));
+                        .catch(() => startPlayback(startVal, endVal));
                 }
             };
 

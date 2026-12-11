@@ -1,0 +1,436 @@
+"""Whisper precision alignment for mux-video speech bounds (Issue 208).
+
+Precision-clipping principle: selected transcript words are authority.
+Rendered speech must contain exactly the selected words -- no prior/next
+words, no clipped selected phonemes.
+
+Pipeline (per mux-video speech audio segment, i.e. Clip items 2 and 4 --
+never the music stings, intro card, or outro card):
+  1. Extract source-audio context around the stored bounds (bounded
+     padding; Whisper rerun scope is speech audio only).
+  2. Rerun local faster-whisper word timestamps on that short context
+     (same engine family as episode transcription; never the full episode).
+  3. Sequence-align fresh words to the selected words (segment text =
+     authority for word identity/order). Previous/next unselected fresh
+     words are hard guards.
+  4. Derive exact source bounds from the aligned first/last selected
+     words. delta = fresh bound - old mapped bound.
+  5. Polish the cut: nearest zero-crossing strictly INSIDE the
+     inter-word silence gap (guard end .. selected start, selected
+     end .. guard start). The polisher must never cross a word, add or
+     remove words, or override Whisper bounds.
+
+Ambiguous alignment or a missing first/last selected word is a VISIBLE
+failure (warn loudly, keep stored deterministic bounds) -- never a
+silent acoustic fallback.
+
+The acoustic word-start/word-end resolvers are retired as boundary
+authority on the render paths (cut, Draft compile, preview endpoint).
+mhWaveEdit-style zero-crossing survives only as the gap-constrained
+polisher above.
+
+Terminology (authoritative): items 2-5 = mux video; items 1-6 = Clip.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+
+MODEL_DEFAULT = "large-v3-turbo"
+PAD_BEFORE_S = 3.0
+PAD_AFTER_S = 2.0
+CACHE_LIMIT = 200
+
+# Stage progress registry: key -> (pct, stage). The Mosaic initiating
+# button surfaces these through the existing mosaic job-state channel;
+# the Draft button returns the per-segment report in its response.
+progress_registry = {}
+
+_FW_MODELS = {}
+
+
+def _cache_dir():
+    d = os.path.join(tempfile.gettempdir(), "ddma_precision")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def normalize_token(tok):
+    """Lowercase alphanumeric token (same convention as snap_quote_to_words)."""
+    return re.sub(r"[^\w]", "", str(tok or "").lower())
+
+
+def selected_tokens(text):
+    return [t for t in (normalize_token(w) for w in str(text or "").split()) if t]
+
+
+def _fw_model(model_name):
+    if model_name not in _FW_MODELS:
+        from faster_whisper import WhisperModel
+        _FW_MODELS[model_name] = WhisperModel(
+            model_name, device="cpu", compute_type="int8")
+    return _FW_MODELS[model_name]
+
+
+def whisper_words(wav_path, model_name=MODEL_DEFAULT):
+    """Fresh (word, start, end) word timestamps for a short wav context."""
+    model = _fw_model(model_name)
+    out = []
+    segments_gen, _info = model.transcribe(wav_path, word_timestamps=True)
+    for seg in segments_gen:
+        for w in (seg.words or []):
+            try:
+                out.append({"word": str(w.word),
+                            "start": float(w.start), "end": float(w.end)})
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def extract_context(audio_path, start, end,
+                    pad_before=PAD_BEFORE_S, pad_after=PAD_AFTER_S):
+    """Slice [start-pad_before, end+pad_after] to a temp wav.
+
+    Returns (wav_path, offset) where offset is the episode time of wav
+    sample 0. Caller converts fresh times via t_ep = t_wav + offset.
+    """
+    ss = max(0.0, float(start) - pad_before)
+    dur = max(0.5, float(end) - float(start) + pad_before + pad_after)
+    fd, wav = tempfile.mkstemp(prefix="prec_ctx_", suffix=".wav")
+    os.close(fd)
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-ss", "%.3f" % ss, "-t", "%.3f" % dur, "-i", audio_path,
+         "-ac", "1", "-ar", "16000", wav],
+        check=True, capture_output=True)
+    return wav, ss
+
+
+def sequence_align(fresh, selected):
+    """Align fresh Whisper words to the authoritative selected tokens.
+
+    Returns (first_i, last_i, confidence, how) where fresh[first_i..last_i]
+    is the span matching selected[0..n-1]. Guards are fresh[first_i-1]
+    and fresh[last_i+1] (or None at context edges). Raises LookupError on
+    ambiguous/missing alignment (visible failure, never silent).
+    """
+    if not selected:
+        raise LookupError("no selected words to align against")
+    fnorm = [normalize_token(w.get("word")) for w in fresh]
+    n, m = len(selected), len(fnorm)
+    # Pass 1: exact contiguous full match.
+    hits = []
+    for i in range(0, max(0, m - n) + 1):
+        if fnorm[i:i + n] == selected:
+            hits.append(i)
+    if len(hits) == 1:
+        return hits[0], hits[0] + n - 1, 1.0, "exact"
+    if len(hits) > 1:
+        raise LookupError("ambiguous alignment: %d exact matches for "
+                          "selected span starting %r" % (len(hits), selected[0]))
+    # Pass 2: global DP alignment (match +2 / mismatch -1 / gap -1).
+    MATCH, MISMATCH, GAP = 2, -1, -1
+    if m == 0:
+        raise LookupError("fresh transcript empty: cannot align selected "
+                          "span starting %r" % selected[0])
+    NEG = float("-inf")
+    score = [[NEG] * (m + 1) for _ in range(n + 1)]
+    for j in range(m + 1):
+        score[0][j] = GAP * j
+    for i in range(1, n + 1):
+        score[i][0] = GAP * i
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            s = MATCH if selected[i - 1] == fnorm[j - 1] else MISMATCH
+            score[i][j] = max(score[i - 1][j - 1] + s,
+                              score[i - 1][j] + GAP,
+                              score[i][j - 1] + GAP)
+    # Trace back from (n, m): collect fresh indices aligned to selected.
+    aligned = {}
+    i, j = n, m
+    while i > 0 and j > 0:
+        s = MATCH if selected[i - 1] == fnorm[j - 1] else MISMATCH
+        if score[i][j] == score[i - 1][j - 1] + s:
+            aligned[i - 1] = j - 1
+            i -= 1
+            j -= 1
+        elif score[i][j] == score[i - 1][j] + GAP:
+            i -= 1
+        else:
+            j -= 1
+    if 0 not in aligned or (n - 1) not in aligned:
+        raise LookupError("selected first/last word unaligned "
+                          "(first=%r last=%r)" % (selected[0], selected[-1]))
+    first_i, last_i = aligned[0], aligned[n - 1]
+    if last_i < first_i:
+        raise LookupError("inverted alignment span for selected "
+                          "span starting %r" % selected[0])
+    matched = sum(1 for k in range(n)
+                  if k in aligned and fnorm[aligned[k]] == selected[k])
+    identity = matched / n
+    if identity < 0.85:
+        raise LookupError("low alignment identity %.2f for selected span "
+                          "starting %r" % (identity, selected[0]))
+    return first_i, last_i, round(identity, 3), "dp-%.2f" % identity
+
+
+def polish_in_gap(audio_path, bound, lo, hi):
+    """Snap bound to the nearest zero-crossing strictly inside (lo, hi).
+
+    Gap-constrained only: never crosses a word, never leaves the gap.
+    Falls back to the bound itself (rounded to ms) with no movement when
+    the gap is degenerate or undecodable. Returns (cut, moved, note).
+    """
+    try:
+        bound = float(bound)
+        lo = float(lo)
+        hi = float(hi)
+    except (TypeError, ValueError):
+        return round(float(bound), 3), False, "unparseable inputs"
+    if not (lo < bound < hi or abs(hi - lo) < 1e-9):
+        if abs(hi - lo) < 1e-9:
+            return round(bound, 3), False, "zero-width gap: kept Whisper bound"
+    lo_c = min(lo, hi)
+    hi_c = max(lo, hi)
+    if hi_c - lo_c < 0.004:
+        return round(bound, 3), False, "gap < 4ms: kept Whisper bound"
+    try:
+        from acoustic_bounds import snap_to_zero_crossing
+        window = (hi_c - lo_c) / 2.0
+        mid = (lo_c + hi_c) / 2.0
+        snapped, moved = snap_to_zero_crossing(audio_path, mid, window=window)
+        if moved and lo_c < snapped < hi_c:
+            return snapped, True, "zero-cross in gap"
+        return round(bound, 3), False, "no in-gap crossing: kept Whisper bound"
+    except Exception as e:
+        return round(bound, 3), False, "snap failed (%s): kept bound" % str(e)[:80]
+
+
+CACHE_VERSION = "v2-polish-prefers-bound"
+
+def _disk_cache_key(audio_path, start, end, model_name, text):
+    try:
+        st = os.stat(audio_path)
+        fingerprint = "%s|%d|%d" % (audio_path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        fingerprint = str(audio_path)
+    raw = "|".join([CACHE_VERSION, fingerprint, "%.3f" % start, "%.3f" % end,
+                    model_name, hashlib.sha1(str(text or "").encode("utf-8")).hexdigest()])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _disk_cache_get(key):
+    try:
+        p = os.path.join(_cache_dir(), key + ".json")
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return None
+
+
+def _disk_cache_put(key, value):
+    try:
+        d = _cache_dir()
+        with open(os.path.join(d, key + ".json"), "w", encoding="utf-8") as f:
+            json.dump(value, f)
+        files = sorted((os.path.join(d, f) for f in os.listdir(d)),
+                       key=lambda p: os.path.getmtime(p))
+        for stale in files[:-CACHE_LIMIT]:
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
+                                 model_name=MODEL_DEFAULT, cache=True,
+                                 progress_key=None):
+    """Whisper precision bounds for one mux-video speech segment.
+
+    text = authoritative selected words (segment text). Returns a dict:
+    stored_start/stored_end, fresh_start/fresh_end (episode-time Whisper
+    bounds of first/last selected words), guard_before_end/guard_after_start
+    (or None), cut_start/cut_end (gap-polished), delta_start/delta_end,
+    confidence, how, warnings. Raises LookupError on ambiguous alignment.
+    """
+    try:
+        s_start, s_end = float(stored_start), float(stored_end)
+    except (TypeError, ValueError):
+        raise LookupError("unparseable stored bounds %r/%r"
+                          % (stored_start, stored_end))
+    sel = selected_tokens(text)
+    if not sel:
+        raise LookupError("empty selected text: nothing to align")
+
+    def _prog(pct, stage):
+        if progress_key is not None:
+            progress_registry[progress_key] = (pct, stage)
+
+    key = _disk_cache_key(audio_path, s_start, s_end, model_name, text)
+    if cache:
+        hit = _disk_cache_get(key)
+        if hit:
+            hit = dict(hit)
+            hit["cached"] = True
+            return hit
+    _prog(5, "extract-context")
+    wav, offset = extract_context(audio_path, s_start, s_end)
+    try:
+        _prog(20, "whisper-transcribe")
+        fresh = whisper_words(wav, model_name)
+        fresh_ep = [dict(w, start=w["start"] + offset, end=w["end"] + offset)
+                    for w in fresh]
+        _prog(70, "sequence-align")
+        first_i, last_i, conf, how = sequence_align(fresh_ep, sel)
+        f_start = float(fresh_ep[first_i]["start"])
+        f_end = float(fresh_ep[last_i]["end"])
+        g_before = fresh_ep[first_i - 1] if first_i > 0 else None
+        g_after = fresh_ep[last_i + 1] if last_i + 1 < len(fresh_ep) else None
+        g_before_end = float(g_before["end"]) if g_before else None
+        g_after_start = float(g_after["start"]) if g_after else None
+        _prog(85, "polish-cut")
+        warnings = []
+        if g_before_end is not None and g_before_end < f_start:
+            cut_start, moved, note = polish_in_gap(
+                audio_path, f_start, g_before_end, f_start)
+        elif g_before_end is not None:
+            cut_start, moved, note = round(f_start, 3), False, \
+                "no pre-gap: kept Whisper onset"
+            warnings.append("selected onset touches guard word %r"
+                            % g_before.get("word"))
+        else:
+            lo = max(offset, f_start - 0.5)
+            cut_start, moved, note = polish_in_gap(audio_path, f_start, lo, f_start)
+            warnings.append("no guard word before selection (context edge)")
+        start_note = note
+        if g_after_start is not None and f_end < g_after_start:
+            cut_end, moved_e, note_e = polish_in_gap(
+                audio_path, f_end, f_end, g_after_start)
+        elif g_after_start is not None:
+            cut_end, moved_e, note_e = round(f_end, 3), False, \
+                "no post-gap: kept Whisper end"
+            warnings.append("selected end touches guard word %r"
+                            % g_after.get("word"))
+        else:
+            hi = f_end + 0.5
+            cut_end, moved_e, note_e = polish_in_gap(audio_path, f_end, f_end, hi)
+            warnings.append("no guard word after selection (context edge)")
+        end_note = note_e
+        out = {
+            "stored_start": s_start, "stored_end": s_end,
+            "fresh_start": round(f_start, 3), "fresh_end": round(f_end, 3),
+            "guard_before": (g_before.get("word") if g_before else None),
+            "guard_before_end": g_before_end,
+            "guard_after": (g_after.get("word") if g_after else None),
+            "guard_after_start": g_after_start,
+            "cut_start": cut_start, "cut_end": cut_end,
+            "delta_start": round(f_start - s_start, 3),
+            "delta_end": round(f_end - s_end, 3),
+            "confidence": conf, "how": how,
+            "start_note": start_note, "end_note": end_note,
+            "warnings": warnings, "cached": False,
+        }
+        _prog(100, "done")
+        if cache:
+            _disk_cache_put(key, out)
+        return out
+    finally:
+        try:
+            os.remove(wav)
+        except OSError:
+            pass
+
+
+def apply_precision_to_segments(segments, audio_path, texts=None,
+                                model_name=MODEL_DEFAULT, cache=True,
+                                progress_prefix=None, label="precision"):
+    """Apply Whisper precision bounds to every audio segment with text.
+
+    segments: plan-style [{"type","start","end","text"...}] (episode time
+    base, matching audio_path). texts: optional {seg_index: text} override
+    (authoritative selected words) for segments whose own "text" is absent.
+    Returns (adjusted_segments, report_lines, warn_lines). Adjusted segments
+    are copies with start/end replaced by gap-polished Whisper bounds.
+    Segments without usable text keep stored bounds with a loud warning
+    (visible failure, never silent acoustic fallback). Stored input is
+    never mutated.
+    """
+    adjusted, reports, warns = [], [], []
+    audio_idx = [i for i, s in enumerate(segments or [])
+                 if str(s.get("type") or "") == "audio"]
+    for pos, i in enumerate(audio_idx):
+        seg = dict(segments[i])
+        try:
+            s_start = float(seg.get("start"))
+            s_end = float(seg.get("end"))
+        except (TypeError, ValueError):
+            warns.append("%s: seg %d unparseable bounds kept" % (label, i))
+            adjusted.append(seg)
+            continue
+        text = (texts.get(i) if texts and texts.get(i) else seg.get("text")) or ""
+        if not selected_tokens(text):
+            warns.append("%s: seg %d no selected text: stored bounds kept "
+                         "(%.2f-%.2f)" % (label, i, s_start, s_end))
+            adjusted.append(seg)
+            continue
+        pkey = ((progress_prefix or label), i) if progress_prefix else None
+        try:
+            r = precision_bounds_for_segment(
+                audio_path, s_start, s_end, text,
+                model_name=model_name, cache=cache, progress_key=pkey)
+        except LookupError as e:
+            warns.append("%s: seg %d ALIGNMENT FAILED (%s): stored bounds "
+                         "kept (%.2f-%.2f)" % (label, i, e, s_start, s_end))
+            adjusted.append(seg)
+            continue
+        except Exception as e:
+            warns.append("%s: seg %d precision error (%s): stored bounds kept"
+                         % (label, i, str(e)[:120]))
+            adjusted.append(seg)
+            continue
+        # Deterministic clamp against the neighboring source segment so a
+        # fresh bound can never cross into adjacent source audio.
+        if pos + 1 < len(audio_idx):
+            try:
+                nxt = float(segments[audio_idx[pos + 1]].get("start"))
+                if r["cut_end"] > nxt - 0.02:
+                    r["cut_end"] = round(nxt - 0.02, 3)
+                    r["warnings"] = list(r.get("warnings") or []) + \
+                        ["clamped to next source start"]
+            except (TypeError, ValueError):
+                pass
+        if r["cut_end"] < r["cut_start"]:
+            warns.append("%s: seg %d degenerate precision span: stored "
+                         "bounds kept" % (label, i))
+            adjusted.append(seg)
+            continue
+        seg["start"], seg["end"] = r["cut_start"], r["cut_end"]
+        try:
+            seg["duration"] = round(r["cut_end"] - r["cut_start"], 3)
+        except Exception:
+            pass
+        g = "guard<%s|%s>" % (r["guard_before"], r["guard_after"])
+        reports.append(
+            "%s: seg %d stored %.2f-%.2f -> whisper %.3f-%.3f "
+            "(delta %+0.3f/%+0.3f) cut %.3f-%.3f [%s conf=%s %s]%s" % (
+                label, i, s_start, s_end, r["fresh_start"], r["fresh_end"],
+                r["delta_start"], r["delta_end"], r["cut_start"], r["cut_end"],
+                g, r["confidence"], r["how"],
+                (" cached" if r.get("cached") else "")))
+        for w in (r.get("warnings") or []):
+            warns.append("%s: seg %d: %s" % (label, i, w))
+        adjusted.append(seg)
+    # Preserve non-audio segments in place.
+    out = [dict(s) for s in (segments or [])]
+    for pos, i in enumerate(audio_idx):
+        out[i] = adjusted[pos]
+    return out, reports, warns

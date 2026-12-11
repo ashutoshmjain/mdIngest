@@ -1,4 +1,16 @@
-"""Shared acoustic word-boundary resolvers (Issue 205).
+"""Shared acoustic boundary helpers (Issues 87/205, ingest-time use).
+
+RETIRED on the render paths (Issue 208): the mux-video cut, Draft
+compile, and transcript preview no longer call the word-start / word-end /
+segment-boundary / render-end decision functions below. Whisper precision
+alignment (ddma/whisper_precision.py) decides every speech bound from
+selected-word identity; the ONLY acoustic step at render is the
+gap-constrained zero-crossing polish (snap_to_zero_crossing, via the
+precision polisher -- strictly inside the inter-word gap, never across
+a word). The decision functions below remain SOLELY for ingest-time plan
+building (parse_spoken_cue_tripartite_plan, cast_tripartite_plan_with_
+gemini, build_rough_cut_segments), which is out of the Issue 208 scope.
+
 
 Single source of truth for speech start/end resolution used by the CLI
 cut path, the Draft compile path, the preview endpoint and the tests.

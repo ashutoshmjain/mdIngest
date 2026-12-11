@@ -644,15 +644,17 @@ def preview_clip_captions(project_id, clip_num):
 
 
 def resolve_segment_end_for_preview(project_id, clip_num, start, end):
-    """Shared resolved bound for the transcript preview stop (Issue 205).
+    """Shared precision bounds for the transcript preview (Issue 208).
 
-    Same resolver as the cut/Draft render paths; never triggers work.
-    clip_num may be None/"" (then the clip is matched by its stored
-    episode-time [start, end] range). Returns {"stored_end", "resolved_end",
-    "reports", "warning"}. Raises on unusable input (refuse, never
-    substitute).
+    Whisper precision alignment (same authority as the mux-video cut and
+    Draft paths); never triggers work. clip_num may be None/"" (then the
+    clip is matched by its stored episode-time [start, end] range).
+    Returns {"stored_start","stored_end","precision_start","precision_end",
+    "resolved_end" (= precision_end, legacy key), "reports","warning",
+    "delta_start","delta_end","confidence"}. Raises on unusable input
+    (refuse, never substitute).
     """
-    import acoustic_bounds as _ab
+    import whisper_precision as _wp
     try:
         start = float(start)
         end = float(end)
@@ -686,33 +688,20 @@ def resolve_segment_end_for_preview(project_id, clip_num, start, end):
                 break
         if not clip:
             raise Exception("no plan segment matches %.2f-%.2f" % (start, end))
-    segs = clip.get("segments") or []
-    guard = None
-    for _s in segs:
+    # match the specific audio segment for its authoritative text
+    seg = None
+    for _s in (clip.get("segments") or []):
         if str(_s.get("type") or "") != "audio":
             continue
         try:
             _ss = float(_s.get("start"))
+            _se = float(_s.get("end"))
         except (TypeError, ValueError):
             continue
-        if _ss > start + 0.01 and (guard is None or _ss < guard):
-            guard = _ss + 0.02
-    try:
-        _off = float(clip.get("source_start") or 0.0)
-    except (TypeError, ValueError):
-        _off = 0.0
-    words = None
-    _raw = clip.get("caption_chunks") or []
-    if _raw:
-        words = []
-        for _ch in _raw:
-            for _w in (_ch.get("words") or []):
-                try:
-                    words.append({"word": _w.get("word"),
-                                  "start": float(_w.get("start")) + _off,
-                                  "end": float(_w.get("end")) + _off})
-                except (TypeError, ValueError):
-                    continue
+        if abs(_ss - start) < 0.05 and abs(_se - end) < 0.5:
+            seg = _s
+            break
+    text = ((seg or {}).get("text") or "").strip()
     # resolve against the canonical project audio (episode time base,
     # same as the segments). No work is triggered.
     _audio = None
@@ -726,10 +715,41 @@ def resolve_segment_end_for_preview(project_id, clip_num, start, end):
             _audio = None
     except Exception:
         _audio = None
-    rend, rep_list, warn = _ab.resolve_segment_end_for_render(
-        end, guard, _audio, words)
-    return {"stored_end": end, "resolved_end": rend,
-            "reports": rep_list, "warning": warn}
+    if not text:
+        return {"stored_start": start, "stored_end": end,
+                "precision_start": round(start, 3),
+                "precision_end": round(end, 3), "resolved_end": round(end, 3),
+                "reports": [], "warning": "no selected text: stored bounds kept",
+                "delta_start": 0.0, "delta_end": 0.0, "confidence": 0.0}
+    if not _audio:
+        return {"stored_start": start, "stored_end": end,
+                "precision_start": round(start, 3),
+                "precision_end": round(end, 3), "resolved_end": round(end, 3),
+                "reports": [], "warning": "no audio to align against: stored bounds kept",
+                "delta_start": 0.0, "delta_end": 0.0, "confidence": 0.0}
+    try:
+        r = _wp.precision_bounds_for_segment(
+            _audio, start, end, text,
+            progress_key=("preview", str(project_id), str(clip.get("num"))))
+    except LookupError as e:
+        return {"stored_start": start, "stored_end": end,
+                "precision_start": round(start, 3),
+                "precision_end": round(end, 3), "resolved_end": round(end, 3),
+                "reports": [], "warning": "ALIGNMENT FAILED (%s): stored bounds kept" % e,
+                "delta_start": 0.0, "delta_end": 0.0, "confidence": 0.0}
+    rep = ["preview: stored %.2f-%.2f -> whisper %.3f-%.3f (delta %+0.3f/%+0.3f) "
+           "cut %.3f-%.3f [guard<%s|%s> conf=%s %s]%s" % (
+               start, end, r["fresh_start"], r["fresh_end"],
+               r["delta_start"], r["delta_end"], r["cut_start"], r["cut_end"],
+               r["guard_before"], r["guard_after"], r["confidence"], r["how"],
+               (" cached" if r.get("cached") else ""))]
+    warn = "; ".join(r.get("warnings") or []) or None
+    return {"stored_start": start, "stored_end": end,
+            "precision_start": r["cut_start"], "precision_end": r["cut_end"],
+            "resolved_end": r["cut_end"], "reports": rep, "warning": warn,
+            "delta_start": r["delta_start"], "delta_end": r["delta_end"],
+            "confidence": r["confidence"]}
+
 
 
 def save_plan(project_id, plan_data, writer="curator", expected_rev=None):
@@ -1488,11 +1508,19 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
                         print(f"[{project_id}][Clip {clip_num}] Resolved audio source via fallback: {audio_path}")
                         break
 
-            # Slice fresh audio clip for this specific clip
+            # Slice fresh audio clip for this specific clip. Issue 208:
+            # the mux-video cut first runs Whisper precision alignment
+            # (selected words = authority) -- surfaced on the Mosaic button
+            # through the existing job-state progress channel.
+            update_mosaic_job_state(project_id, clip_num, "precision-aligning word bounds", 5, run_id=run_id)
+            print(f"[{project_id}][Clip {clip_num}] Precision-aligning mux-video speech bounds (Whisper)...")
             cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_path, "--plan-file", plan_file_path, "--out-dir", "clips", "--num", str(clip_num)]
             res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
             if res_cut.returncode != 0:
                 raise Exception(f"Audio cut failed for Clip {clip_num}: {res_cut.stderr}")
+            for _pl in (res_cut.stdout or "").splitlines():
+                if "precision(mux)" in _pl or "precision: seg" in _pl:
+                    print(f"[{project_id}][Clip {clip_num}] {_pl.strip()}")
                 
             # Mux clean solid black canvas draft body video (exact audio duration, NO intro/outro cards)
             mux_draft_cmd = [_ddma_python(), "ddma.py", "mux-clip", "--num", str(clip_num), "--plan-file", plan_file_path, "--out-dir", "clips"]
@@ -1819,7 +1847,7 @@ def get_project_canonical_audio_path(project_dir: str, project_id: str = None, i
 
     return None
 
-def compile_segments_helper(segments, output_path, audio_source_path, chunks=None):
+def compile_segments_helper(segments, output_path, audio_source_path, chunks=None, texts=None):
     """
     Compiles clip segments preview using exact sample-accurate timeline mixing:
     - Hook speech: 0 to h_dur
@@ -1828,32 +1856,38 @@ def compile_segments_helper(segments, output_path, audio_source_path, chunks=Non
     - Outro Sting: 0.2s silence gap after body speech, 2.0s fade out
     - Normalized to -16 LUFS
 
-    Issue 205: every audio segment end is render-resolved (acoustic word
-    end -> RMS valley -> zero-cross snap) from the same shared resolver
-    the CLI cut path uses. chunks (caption_chunks in the same time base
-    as the segments) anchor the forward search past the last word.
-    Stored plan segments are never mutated.
+    Issue 208: Whisper precision alignment decides every speech audio
+    bound on the Draft path (same authority as the mux-video cut path).
+    texts maps seg index -> authoritative selected words when a posted
+    segment carries no text of its own. Stored segments are never mutated.
     """
     try:
-        import acoustic_bounds as _ab
-        _rb, _rb_reports, _rb_warnings = _ab.resolved_bounds_for_segments(
-            segments, audio_source_path, chunks)
-        for _r in _rb_reports:
-            print("acoustic(draft): %s" % _r)
-        for _wrn in _rb_warnings:
-            print("WARNING acoustic(draft): %s" % _wrn)
+        import whisper_precision as _wp
+        _adj, _rep, _wrn = _wp.apply_precision_to_segments(
+            segments, audio_source_path, texts=texts,
+            label="precision(draft)")
+        for _r in _rep:
+            print(_r)
+        for _w in _wrn:
+            print("WARNING %s" % _w)
         segments = [dict(s) for s in (segments or [])]
-        for _si, (_rs, _re) in _rb.items():
+        for _si, _ad in enumerate(_adj):
             try:
-                _os = float(segments[_si].get("end"))
+                _os = segments[_si].get("start")
+                _oe = segments[_si].get("end")
+                _ns = _ad.get("start", _os)
+                _ne = _ad.get("end", _oe)
+                segments[_si]["start"] = _ns
+                segments[_si]["end"] = _ne
+                if (None not in (_os, _oe, _ns, _ne)
+                        and (abs(float(_ns) - float(_os)) > 1e-9
+                             or abs(float(_ne) - float(_oe)) > 1e-9)):
+                    print("precision(draft): seg %d stored %s-%s -> render %.3f-%.3f"
+                          % (_si, _os, _oe, float(_ns), float(_ne)))
             except (TypeError, ValueError):
-                _os = _re
-            segments[_si]["end"] = _re
-            if abs(_re - _os) > 1e-9:
-                print("acoustic(draft): seg %d stored end %.2f -> render end %.3f"
-                      % (_si, _os, _re))
+                continue
     except Exception as _e:
-        print("WARNING acoustic(draft): resolution failed (%s) - stored ends kept" % _e)
+        print("WARNING precision(draft): engine failed (%s) - stored bounds kept" % _e)
     if not segments:
         cmd = [
             "ffmpeg", "-y",
@@ -2596,8 +2630,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Expires', '0')
         super().end_headers()
 
-    def compile_segments(self, segments, output_path, audio_source_path, chunks=None):
-        compile_segments_helper(segments, output_path, audio_source_path, chunks)
+    def compile_segments(self, segments, output_path, audio_source_path, chunks=None, texts=None):
+        compile_segments_helper(segments, output_path, audio_source_path, chunks, texts=texts)
 
     def do_POST(self):
         import re
@@ -3842,40 +3876,46 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 os.makedirs("previews", exist_ok=True)
                 output_path = f"previews/preview_{project_id}_{clip_idx}.mp3"
 
-                # Issue 205: word-anchor the render resolution when the clip
-                # carries caption_chunks (shifted to episode time).
-                _chunks_ep = None
+                # Issue 208: authoritative selected text per posted segment.
+                # Posted segments mirror the plan; fill any missing text from
+                # the plan clip's segments matched by type+start+end so the
+                # precision path always aligns against selected words.
+                _texts = {}
                 try:
                     _plan = load_plan(project_id) or []
                     _clip = next((c for c in _plan
                                   if str(c.get("num")) == str(clip_idx)), None) or {}
-                    _raw_chunks = _clip.get("caption_chunks") or []
-                    try:
-                        _off = float(_clip.get("source_start") or 0.0)
-                    except (TypeError, ValueError):
-                        _off = 0.0
-                    if _raw_chunks and abs(_off) > 1e-9:
-                        _chunks_ep = []
-                        for _ch in _raw_chunks:
-                            _ww = []
-                            for _w in (_ch.get("words") or []):
-                                try:
-                                    _ww.append({"word": _w.get("word"),
-                                                "start": float(_w.get("start")) + _off,
-                                                "end": float(_w.get("end")) + _off})
-                                except (TypeError, ValueError):
-                                    continue
-                            _chunks_ep.append({"words": _ww, "text": _ch.get("text")})
-                    else:
-                        _chunks_ep = _raw_chunks or None
+                    for _pi, _ps in enumerate(_clip.get("segments") or []):
+                        _pt = (_ps.get("text") or "").strip()
+                        if not _pt or str(_ps.get("type") or "") != "audio":
+                            continue
+                        try:
+                            _pss, _pse = float(_ps.get("start")), float(_ps.get("end"))
+                        except (TypeError, ValueError):
+                            continue
+                        for _si, _s in enumerate(segments or []):
+                            if str(_s.get("type") or "") != "audio":
+                                continue
+                            if (_s.get("text") or "").strip():
+                                continue
+                            try:
+                                _ss = float(_s.get("start"))
+                                _se = float(_s.get("end"))
+                            except (TypeError, ValueError):
+                                continue
+                            if abs(_ss - _pss) < 0.05 and abs(_se - _pse) < 0.5:
+                                _texts[_si] = _pt
+                                break
                 except Exception as _ce:
-                    print("WARNING acoustic(draft): chunk load failed (%s)" % _ce)
+                    print("WARNING precision(draft): text map failed (%s)" % _ce)
 
                 # Perform compilation
-                self.compile_segments(segments, output_path, audio_path, _chunks_ep)
+                self.compile_segments(segments, output_path, audio_path, None, _texts)
+                _prec_note = ("precision(draft) applied; see server log for per-segment deltas")
                 
                 response_data = {
-                    "preview_url": f"previews/preview_{project_id}_{clip_idx}.mp3?t={int(time.time() * 1000)}"
+                    "preview_url": f"previews/preview_{project_id}_{clip_idx}.mp3?t={int(time.time() * 1000)}",
+                    "precision": _prec_note,
                 }
                 
                 self.send_response(200)
@@ -3891,8 +3931,9 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 return
 
         elif parsed_url.path == '/resolved-segment-end':
-            # Issue 205: shared resolved bound for the transcript preview
-            # stop. Same resolver as cut/Draft; never triggers work.
+            # Issue 208: shared precision bounds for the transcript preview
+            # (start + stop). Same Whisper authority as cut/Draft; never
+            # triggers work.
             # Also served as GET (the preview page fetches with GET).
             # Query: ?id=episode_252&clip=2&start=392.6&end=470.46
             try:
@@ -6235,9 +6276,9 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
 
         elif parsed_url.path == '/resolved-segment-end':
-            # Issue 205: shared resolved bound for the transcript preview
-            # stop (GET form; the page fetches with GET). Same resolver as
-            # cut/Draft; never triggers work.
+            # Issue 208: shared precision bounds for the transcript preview
+            # (GET form; the page fetches with GET). Same Whisper authority
+            # as cut/Draft; never triggers work.
             # Query: ?id=episode_252&clip=2&start=392.6&end=470.46
             try:
                 out = resolve_segment_end_for_preview(
