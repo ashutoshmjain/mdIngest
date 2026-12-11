@@ -17,8 +17,8 @@ Cutroom is the extension inside this repo (the `ddma/` folder: Curator/Clip Stud
 - **OS:** Windows 10/11, macOS 12+, or Ubuntu 20.04+ (or any modern Linux).
 - **CPU:** Quad-core (Intel Core i5 8th Gen+ / AMD Ryzen 5 3000+ / Apple Silicon M1+). Whisper runs on 8 threads.
 - **RAM:** 8 GB minimum, 16 GB recommended.
-- **Disk:** 10 GB free (Python packages, the ~1.6 GB Whisper model, ffmpeg, and your media).
-- **GPU:** Optional. An NVIDIA GPU with CUDA speeds up transcription; without one it runs on CPU.
+- **Disk:** 5 GB free (Python packages ~1 GB without PyTorch/CUDA, the ~1.6 GB faster-whisper model, ffmpeg, and your media). Clone on a regular filesystem (not a small RAM-backed `/tmp` tmpfs).
+- **GPU:** Not required. `faster-whisper` runs on CPU (`int8`, 8 threads) with no PyTorch/CUDA install.
 
 ## Installation — 1-Prompt Setup
 

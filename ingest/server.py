@@ -1639,7 +1639,7 @@ _FASTER_WHISPER_CACHE = {}
 def run_faster_whisper_transcription(audio_path, model_name="large-v3-turbo", word_timestamps=True, initial_prompt=None):
     """
     Transcribe audio using faster-whisper (CTranslate2 INT8 with AVX-512 optimization on Ryzen).
-    Falls back gracefully to openai-whisper if faster-whisper encounters an error.
+    Fails loudly on error (Issue 212: openai-whisper/Torch fallback removed; no silent degraded transcription).
     Returns standard Whisper-format result dict: {"text": str, "segments": list, "language": str}.
     """
     global _FASTER_WHISPER_CACHE
@@ -1668,11 +1668,6 @@ def run_faster_whisper_transcription(audio_path, model_name="large-v3-turbo", wo
         model = _FASTER_WHISPER_CACHE[fw_model_name]
 
         audio_input = str(audio_path)
-        try:
-            import whisper.audio
-            audio_input = whisper.audio.load_audio(str(audio_path))
-        except Exception:
-            pass
 
         transcribe_kwargs = {"word_timestamps": word_timestamps}
         if initial_prompt:
@@ -1714,11 +1709,9 @@ def run_faster_whisper_transcription(audio_path, model_name="large-v3-turbo", wo
             "language": getattr(info, "language", "en")
         }
     except Exception as e:
-        print(f"[TRANSCRIPTION] faster-whisper error ({e}); falling back to openai-whisper...")
-        import whisper
-        fallback_mname = fw_model_name if fw_model_name != "large-v3-turbo" else "small.en"
-        wmodel = whisper.load_model(fallback_mname)
-        return wmodel.transcribe(str(audio_path), fp16=False, word_timestamps=word_timestamps)
+        msg = f"faster-whisper transcription failed for model '{fw_model_name}': {e}"
+        print(f"[TRANSCRIPTION] ERROR: {msg}")
+        raise RuntimeError(msg) from e
 
 CANONICAL_PODCAST_STINGS = [
     "deepDive-strong.mp3",

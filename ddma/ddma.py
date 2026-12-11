@@ -1,8 +1,4 @@
 import typer
-try:
-    import whisper
-except ImportError:
-    whisper = None
 import json
 import os
 import re
@@ -806,13 +802,7 @@ def transcribe(
 
     typer.echo(f"Transcribing {audio} with faster-whisper (word_timestamps={word_timestamps})...")
     transcribe_start = time.time()
-    audio_input = audio
-    try:
-        import whisper.audio
-        audio_input = whisper.audio.load_audio(audio)
-    except Exception as ex_load:
-        print(f"Notice: Falling back to direct path '{audio}' for transcribe: {ex_load}")
-    segments_gen, info = model.transcribe(audio_input, word_timestamps=word_timestamps)
+    segments_gen, info = model.transcribe(audio, word_timestamps=word_timestamps)
     result = format_faster_whisper_result(segments_gen, info)
     typer.echo(f"Transcription finished in {time.time() - transcribe_start:.2f} seconds.")
 
