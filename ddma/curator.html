@@ -1620,6 +1620,53 @@
         </div>
     </div>
 
+    <!-- Issue 214: Dedicated Clip Audio Preview Modal (independent from bottom full-episode bar) -->
+    <div class="export-modal-overlay" id="clipAudioModalOverlay" style="display: none; z-index: 3200;">
+        <div class="export-modal" style="max-width: 640px; width: 92vw; padding: 0; overflow: hidden;">
+            <div class="export-modal-header" style="padding: 1rem 1.25rem; border-bottom: 1px solid var(--border-color); margin-bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;">
+                <div style="display: flex; flex-direction: column; gap: 0.15rem; min-width: 0;">
+                    <h3 id="clipAudioModalTitle" style="margin: 0; font-size: 0.98rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">🎵 Clip Audio Preview</h3>
+                    <span id="clipAudioStatusText" style="font-size: 0.76rem; color: var(--text-muted); font-family: var(--font-mono);">Ready</span>
+                </div>
+                <button class="icon-btn" id="closeClipAudioModalBtn" style="font-size: 1.15rem; cursor: pointer;" title="Close & stop clip preview (Esc)">✖</button>
+            </div>
+            <div style="padding: 1.15rem 1.25rem; display: flex; flex-direction: column; gap: 0.9rem;">
+                <div id="clipAudioErrorBanner" style="display: none; padding: 0.55rem 0.75rem; border-radius: 6px; background: rgba(220,38,38,0.10); border: 1px solid rgba(220,38,38,0.35); color: #b91c1c; font-size: 0.8rem;"></div>
+
+                <!-- Segment Markers & Labels -->
+                <div style="display: flex; flex-direction: column; gap: 0.35rem;">
+                    <div style="font-size: 0.72rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em;">Clip Segments (click to jump)</div>
+                    <div id="clipAudioMarkers" style="display: flex; flex-wrap: wrap; gap: 0.35rem;"></div>
+                </div>
+
+                <!-- Scrub Bar + Time -->
+                <div style="display: flex; flex-direction: column; gap: 0.35rem;">
+                    <input type="range" class="player-slider" id="clipAudioSlider" value="0" min="0" max="100" step="0.1" style="width: 100%;" title="Scrub clip audio">
+                    <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-muted);">
+                        <span id="clipAudioCurrTime">00:00</span>
+                        <span id="clipAudioTotTime">00:00</span>
+                    </div>
+                </div>
+
+                <!-- Transport Controls -->
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap;">
+                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <button type="button" class="icon-btn media-control-btn" id="clipAudioRwBtn" style="font-size: 0.88rem; padding: 0.35rem 0.6rem; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-light); color: var(--text-main); font-weight: 600; font-family: var(--font-mono); cursor: pointer;" title="Rewind 10s (Left Arrow)">⏪ 10s</button>
+                        <button type="button" class="icon-btn media-control-btn" id="clipAudioPlayBtn" style="font-size: 1.2rem; width: 42px; height: 42px; border-radius: 50%; background: var(--primary); color: white; border: none; box-shadow: 0 2px 8px rgba(99,102,241,0.35); display: flex; align-items: center; justify-content: center; cursor: pointer;" title="Play / Pause (Space)">▶</button>
+                        <button type="button" class="icon-btn media-control-btn" id="clipAudioStopBtn" style="font-size: 0.9rem; padding: 0.35rem 0.6rem; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-light); color: var(--text-main); font-weight: 600; font-family: var(--font-mono); cursor: pointer;" title="Stop & reset to 00:00">⏹</button>
+                        <button type="button" class="icon-btn media-control-btn" id="clipAudioFfBtn" style="font-size: 0.88rem; padding: 0.35rem 0.6rem; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-light); color: var(--text-main); font-weight: 600; font-family: var(--font-mono); cursor: pointer;" title="Forward 10s (Right Arrow)">10s ⏩</button>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 0.45rem;">
+                        <button type="button" class="btn btn-secondary btn-mini" id="clipAudioRebuildBtn" style="padding: 0.32rem 0.65rem; font-size: 0.74rem;" title="Force recompile clip audio preview">↻ Rebuild</button>
+                        <a href="#" id="clipAudioDownloadBtn" download style="display: none; font-size: 0.76rem; color: var(--text-main); text-decoration: none; padding: 0.3rem 0.55rem; border: 1px solid var(--border-color); border-radius: 6px;" title="Download clip preview MP3">📥 MP3</a>
+                    </div>
+                </div>
+                <div style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);">Shortcuts: Space Play/Pause · ◄/► ±10s · Esc Close</div>
+                <audio id="clipPreviewAudioEl" preload="metadata" style="display: none;"></audio>
+            </div>
+        </div>
+    </div>
+
     <!-- Audio Player Bar -->
     <div class="player-bar">
         <div class="player-info">
@@ -3769,15 +3816,28 @@
             currTime.textContent = '00:00';
         });
 
-        // Audio Player Controls
-        playBtn.addEventListener('click', function() {
+        // Audio Player Controls (Issue 214: Bottom bar is FULL EPISODE AUDIO ONLY;
+        // starting playback pauses any active Clip Audio modal preview so two tracks never overlap.)
+        function ensureFullEpisodeAudioSrc() {
+            if (!activeProjectId) return;
             const src = audioElement.getAttribute('src') || audioElement.src || '';
-            if ((!src || src === '' || src.endsWith('#') || src.endsWith('curator.html')) && activeProjectId) {
-                audioElement.src = `/get-project-audio?id=${activeProjectId}`;
+            const expected = `/get-project-audio?id=${activeProjectId}`;
+            if (!src.includes(expected)) {
+                audioElement.src = expected;
+                audioElement.load();
                 nowPlayingTitle.textContent = `🎙 Episode Audio (${activeProjectId})`;
             }
+        }
+
+        playBtn.addEventListener('click', function() {
+            ensureFullEpisodeAudioSrc();
             if (audioElement.paused) {
-                audioElement.play().catch(e => console.log("Audio play error:", e));
+                if (typeof pauseClipAudioModal === 'function') pauseClipAudioModal();
+                if (typeof stopWebAudioPreview === 'function') stopWebAudioPreview();
+                audioElement.play().catch(e => {
+                    console.log("Audio play error:", e);
+                    updateStateBar("Full audio play error");
+                });
             } else {
                 audioElement.pause();
             }
@@ -3785,24 +3845,22 @@
 
         if (rwBtn) {
             rwBtn.addEventListener('click', function() {
-                const src = audioElement.getAttribute('src') || audioElement.src || '';
-                if ((!src || src === '' || src.endsWith('#') || src.endsWith('curator.html')) && activeProjectId) {
-                    audioElement.src = `/get-project-audio?id=${activeProjectId}`;
-                }
+                ensureFullEpisodeAudioSrc();
                 if (audioElement.duration && !isNaN(audioElement.duration)) {
                     audioElement.currentTime = Math.max(0, audioElement.currentTime - 10);
+                    currTime.textContent = formatTime(audioElement.currentTime);
+                    playerSlider.value = (audioElement.currentTime / audioElement.duration) * 100;
                 }
             });
         }
 
         if (ffBtn) {
             ffBtn.addEventListener('click', function() {
-                const src = audioElement.getAttribute('src') || audioElement.src || '';
-                if ((!src || src === '' || src.endsWith('#') || src.endsWith('curator.html')) && activeProjectId) {
-                    audioElement.src = `/get-project-audio?id=${activeProjectId}`;
-                }
+                ensureFullEpisodeAudioSrc();
                 if (audioElement.duration && !isNaN(audioElement.duration)) {
                     audioElement.currentTime = Math.min(audioElement.duration, audioElement.currentTime + 10);
+                    currTime.textContent = formatTime(audioElement.currentTime);
+                    playerSlider.value = (audioElement.currentTime / audioElement.duration) * 100;
                 }
             });
         }
@@ -3813,8 +3871,10 @@
                 try {
                     audioElement.currentTime = 0;
                 } catch (e) {}
+                playBtn.textContent = '▶';
                 playerSlider.value = 0;
                 currTime.textContent = '00:00';
+                updateStateBar("Ready");
             });
         }
 
@@ -3842,11 +3902,31 @@
             });
         }
 
-        // Global Keyboard Media Shortcuts (Space for Play/Pause, ArrowLeft for Rewind 5s, ArrowRight for Fast Forward 5s)
+        // Global Keyboard Media Shortcuts (Issue 214: routed to Clip Audio modal when open,
+        // otherwise to the bottom full-episode audio bar)
         document.addEventListener('keydown', function(e) {
             const activeTag = document.activeElement ? document.activeElement.tagName.toUpperCase() : '';
-            if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement.isContentEditable) {
+            if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || (document.activeElement && document.activeElement.isContentEditable)) {
                 return; // Do not intercept typing inside form inputs
+            }
+
+            const clipModal = document.getElementById('clipAudioModalOverlay');
+            const clipModalOpen = clipModal && clipModal.classList.contains('active');
+            if (clipModalOpen) {
+                if (e.code === 'Escape') {
+                    e.preventDefault();
+                    closeClipAudioModal();
+                } else if (e.code === 'Space') {
+                    e.preventDefault();
+                    toggleClipAudioPlay();
+                } else if (e.code === 'ArrowLeft') {
+                    e.preventDefault();
+                    seekClipAudio(-10);
+                } else if (e.code === 'ArrowRight') {
+                    e.preventDefault();
+                    seekClipAudio(10);
+                }
+                return;
             }
 
             if (e.code === 'Space') {
@@ -3855,12 +3935,12 @@
             } else if (e.code === 'ArrowLeft') {
                 e.preventDefault();
                 if (audioElement.duration) {
-                    audioElement.currentTime = Math.max(0, audioElement.currentTime - 5);
+                    audioElement.currentTime = Math.max(0, audioElement.currentTime - 10);
                 }
             } else if (e.code === 'ArrowRight') {
                 e.preventDefault();
                 if (audioElement.duration) {
-                    audioElement.currentTime = Math.min(audioElement.duration, audioElement.currentTime + 5);
+                    audioElement.currentTime = Math.min(audioElement.duration, audioElement.currentTime + 10);
                 }
             }
         });
@@ -5154,67 +5234,329 @@
             }
         }
 
-        function playFFmpegPreview(clipIdx, btnEl, event) {
-            if (event) event.stopPropagation();
-            const clip = clips[clipIdx];
-            if (!clip) return;
+        // =========================================================================
+        // Issue 214: Dedicated Clip Audio Preview Modal Controller
+        // =========================================================================
+        const clipAudioState = {
+            clipIdx: null,
+            projectId: null,
+            segmentsFp: null,
+            previewUrl: null,
+            compiling: false,
+            segmentOffsets: [],
+        };
+        const clipPreviewAudioEl = document.getElementById('clipPreviewAudioEl');
+        const clipAudioModalOverlay = document.getElementById('clipAudioModalOverlay');
+        const clipAudioModalTitle = document.getElementById('clipAudioModalTitle');
+        const clipAudioStatusText = document.getElementById('clipAudioStatusText');
+        const clipAudioErrorBanner = document.getElementById('clipAudioErrorBanner');
+        const clipAudioMarkers = document.getElementById('clipAudioMarkers');
+        const clipAudioSlider = document.getElementById('clipAudioSlider');
+        const clipAudioCurrTime = document.getElementById('clipAudioCurrTime');
+        const clipAudioTotTime = document.getElementById('clipAudioTotTime');
+        const clipAudioPlayBtn = document.getElementById('clipAudioPlayBtn');
+        const clipAudioStopBtn = document.getElementById('clipAudioStopBtn');
+        const clipAudioRwBtn = document.getElementById('clipAudioRwBtn');
+        const clipAudioFfBtn = document.getElementById('clipAudioFfBtn');
+        const clipAudioRebuildBtn = document.getElementById('clipAudioRebuildBtn');
+        const clipAudioDownloadBtn = document.getElementById('clipAudioDownloadBtn');
+        const closeClipAudioModalBtn = document.getElementById('closeClipAudioModalBtn');
 
-            // Toggle pause if currently playing this exact clip preview
-            const currentSrc = audioElement.getAttribute('src') || audioElement.src || '';
-            const isPlayingThisClip = currentSrc.includes(`preview_${activeProjectId}_${clipIdx}`);
-            if (isPlayingThisClip && activeClipPlayIdx === clipIdx && !audioElement.paused) {
+        function pauseFullEpisodeAudio() {
+            if (typeof audioElement !== 'undefined' && audioElement && !audioElement.paused) {
                 audioElement.pause();
-                btnEl.innerHTML = '▶ Audio';
-                playBtn.textContent = '▶';
-                return;
             }
-
             if (typeof stopWebAudioPreview === 'function') {
                 stopWebAudioPreview();
             }
+        }
 
-            btnEl.disabled = true;
-            btnEl.innerHTML = '⏳ Compiling...';
-            updateStateBar(`Preparing clip audio preview for Part ${clip.num}: "${clip.title}"...`);
+        function pauseClipAudioModal() {
+            if (clipPreviewAudioEl && !clipPreviewAudioEl.paused) {
+                clipPreviewAudioEl.pause();
+            }
+            if (clipAudioPlayBtn) clipAudioPlayBtn.textContent = '▶';
+            if (clipAudioStatusText && clipAudioState.previewUrl) {
+                clipAudioStatusText.textContent = 'Paused';
+            }
+        }
+
+        function stopClipAudioModal() {
+            if (clipPreviewAudioEl) {
+                clipPreviewAudioEl.pause();
+                try { clipPreviewAudioEl.currentTime = 0; } catch (e) {}
+            }
+            if (clipAudioPlayBtn) clipAudioPlayBtn.textContent = '▶';
+            if (clipAudioSlider) clipAudioSlider.value = 0;
+            if (clipAudioCurrTime) clipAudioCurrTime.textContent = '00:00';
+            if (clipAudioStatusText && !clipAudioState.compiling) {
+                clipAudioStatusText.textContent = clipAudioState.previewUrl ? 'Stopped' : 'Ready';
+            }
+            highlightClipAudioMarker(-1);
+        }
+
+        function closeClipAudioModal() {
+            stopClipAudioModal();
+            if (clipAudioModalOverlay) {
+                clipAudioModalOverlay.classList.remove('active');
+                clipAudioModalOverlay.style.display = 'none';
+            }
+        }
+
+        function seekClipAudio(deltaSec) {
+            if (!clipPreviewAudioEl || !clipPreviewAudioEl.duration || isNaN(clipPreviewAudioEl.duration)) return;
+            const nextT = Math.max(0, Math.min(clipPreviewAudioEl.duration, clipPreviewAudioEl.currentTime + deltaSec));
+            clipPreviewAudioEl.currentTime = nextT;
+            if (clipAudioCurrTime) clipAudioCurrTime.textContent = formatTime(nextT);
+            if (clipAudioSlider) clipAudioSlider.value = (nextT / clipPreviewAudioEl.duration) * 100;
+            highlightClipAudioMarker(nextT);
+        }
+
+        function toggleClipAudioPlay() {
+            if (!clipPreviewAudioEl || clipAudioState.compiling) return;
+            if (!clipAudioState.previewUrl) {
+                if (clipAudioState.clipIdx !== null) openClipAudioModal(clipAudioState.clipIdx, false);
+                return;
+            }
+            if (clipPreviewAudioEl.paused) {
+                pauseFullEpisodeAudio();
+                clipPreviewAudioEl.play().catch(err => {
+                    showClipAudioError("Playback failed: " + (err && err.message ? err.message : err));
+                });
+            } else {
+                clipPreviewAudioEl.pause();
+            }
+        }
+
+        function showClipAudioError(msg) {
+            if (clipAudioErrorBanner) {
+                clipAudioErrorBanner.textContent = msg;
+                clipAudioErrorBanner.style.display = 'block';
+            }
+            if (clipAudioStatusText) clipAudioStatusText.textContent = 'Error';
+        }
+
+        function clearClipAudioError() {
+            if (clipAudioErrorBanner) {
+                clipAudioErrorBanner.textContent = '';
+                clipAudioErrorBanner.style.display = 'none';
+            }
+        }
+
+        function computeClipSegmentsFp(clip) {
+            try {
+                return JSON.stringify((clip && clip.segments) || []);
+            } catch (e) {
+                return String(Date.now());
+            }
+        }
+
+        function renderClipAudioMarkers(clip) {
+            clipAudioState.segmentOffsets = [];
+            if (!clipAudioMarkers) return;
+            clipAudioMarkers.innerHTML = '';
+            const segs = (clip && clip.segments) || [];
+            let cursor = 0;
+            segs.forEach((seg, idx) => {
+                const isMusic = seg.type === 'music';
+                const dur = isMusic
+                    ? Math.max(0.5, parseFloat(seg.duration || seg.music_duration || 5.5))
+                    : Math.max(0.1, (parseFloat(seg.end || 0) - parseFloat(seg.start || 0)));
+                const startT = cursor;
+                const endT = cursor + dur;
+                cursor = endT;
+                clipAudioState.segmentOffsets.push({ idx, startT, endT, type: seg.type || 'audio' });
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.dataset.segIdx = String(idx);
+                const label = isMusic
+                    ? `🎵 ${(seg.music_file || 'Sting').split('/').pop().split('\\').pop().replace(/\.mp3$/i, '').slice(0, 18)}`
+                    : `🎙 Speech ${idx + 1}`;
+                btn.textContent = `${label} (${formatTime(startT)})`;
+                btn.style.cssText = 'font-size: 0.72rem; padding: 0.22rem 0.5rem; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-light); color: var(--text-main); cursor: pointer; font-family: var(--font-mono);';
+                btn.addEventListener('click', () => {
+                    if (clipPreviewAudioEl && clipPreviewAudioEl.duration && !isNaN(clipPreviewAudioEl.duration)) {
+                        const target = Math.min(clipPreviewAudioEl.duration, startT);
+                        clipPreviewAudioEl.currentTime = target;
+                        if (clipAudioCurrTime) clipAudioCurrTime.textContent = formatTime(target);
+                        if (clipAudioSlider) clipAudioSlider.value = (target / clipPreviewAudioEl.duration) * 100;
+                        highlightClipAudioMarker(target);
+                    }
+                });
+                clipAudioMarkers.appendChild(btn);
+            });
+        }
+
+        function highlightClipAudioMarker(currentSec) {
+            if (!clipAudioMarkers) return;
+            const btns = clipAudioMarkers.querySelectorAll('button[data-seg-idx]');
+            btns.forEach(btn => {
+                const idx = parseInt(btn.dataset.segIdx, 10);
+                const info = clipAudioState.segmentOffsets[idx];
+                const active = info && currentSec >= info.startT && currentSec < info.endT;
+                btn.style.background = active ? 'var(--primary)' : 'var(--bg-light)';
+                btn.style.color = active ? '#ffffff' : 'var(--text-main)';
+                btn.style.borderColor = active ? 'var(--primary)' : 'var(--border-color)';
+            });
+        }
+
+        if (clipPreviewAudioEl) {
+            clipPreviewAudioEl.addEventListener('play', () => {
+                pauseFullEpisodeAudio();
+                if (clipAudioPlayBtn) clipAudioPlayBtn.textContent = '⏸';
+                if (clipAudioStatusText) clipAudioStatusText.textContent = 'Playing';
+            });
+            clipPreviewAudioEl.addEventListener('pause', () => {
+                if (clipAudioPlayBtn) clipAudioPlayBtn.textContent = '▶';
+                if (clipAudioStatusText && !clipAudioState.compiling) {
+                    clipAudioStatusText.textContent = clipPreviewAudioEl.currentTime > 0 ? 'Paused' : 'Stopped';
+                }
+            });
+            clipPreviewAudioEl.addEventListener('ended', () => {
+                if (clipAudioPlayBtn) clipAudioPlayBtn.textContent = '▶';
+                if (clipAudioSlider) clipAudioSlider.value = 0;
+                if (clipAudioCurrTime) clipAudioCurrTime.textContent = '00:00';
+                if (clipAudioStatusText) clipAudioStatusText.textContent = 'Ended';
+                highlightClipAudioMarker(-1);
+            });
+            clipPreviewAudioEl.addEventListener('loadedmetadata', () => {
+                if (clipAudioTotTime && clipPreviewAudioEl.duration && !isNaN(clipPreviewAudioEl.duration)) {
+                    clipAudioTotTime.textContent = formatTime(clipPreviewAudioEl.duration);
+                }
+            });
+            clipPreviewAudioEl.addEventListener('timeupdate', () => {
+                if (clipPreviewAudioEl.duration && !isNaN(clipPreviewAudioEl.duration)) {
+                    if (clipAudioSlider) clipAudioSlider.value = (clipPreviewAudioEl.currentTime / clipPreviewAudioEl.duration) * 100;
+                    if (clipAudioCurrTime) clipAudioCurrTime.textContent = formatTime(clipPreviewAudioEl.currentTime);
+                    highlightClipAudioMarker(clipPreviewAudioEl.currentTime);
+                }
+            });
+            clipPreviewAudioEl.addEventListener('error', () => {
+                showClipAudioError('Audio element failed to load compiled clip preview.');
+            });
+        }
+
+        if (clipAudioPlayBtn) clipAudioPlayBtn.addEventListener('click', toggleClipAudioPlay);
+        if (clipAudioStopBtn) clipAudioStopBtn.addEventListener('click', stopClipAudioModal);
+        if (clipAudioRwBtn) clipAudioRwBtn.addEventListener('click', () => seekClipAudio(-10));
+        if (clipAudioFfBtn) clipAudioFfBtn.addEventListener('click', () => seekClipAudio(10));
+        if (closeClipAudioModalBtn) closeClipAudioModalBtn.addEventListener('click', closeClipAudioModal);
+        if (clipAudioRebuildBtn) {
+            clipAudioRebuildBtn.addEventListener('click', () => {
+                if (clipAudioState.clipIdx !== null) openClipAudioModal(clipAudioState.clipIdx, true);
+            });
+        }
+        if (clipAudioSlider) {
+            clipAudioSlider.addEventListener('input', () => {
+                if (clipPreviewAudioEl && clipPreviewAudioEl.duration && !isNaN(clipPreviewAudioEl.duration)) {
+                    const target = (parseFloat(clipAudioSlider.value) / 100) * clipPreviewAudioEl.duration;
+                    clipPreviewAudioEl.currentTime = target;
+                    if (clipAudioCurrTime) clipAudioCurrTime.textContent = formatTime(target);
+                    highlightClipAudioMarker(target);
+                }
+            });
+        }
+        if (clipAudioModalOverlay) {
+            clipAudioModalOverlay.addEventListener('click', (e) => {
+                if (e.target === clipAudioModalOverlay) closeClipAudioModal();
+            });
+        }
+
+        function openClipAudioModal(clipIdx, forceRebuild = false) {
+            const clip = clips[clipIdx];
+            if (!clip) return;
+
+            pauseFullEpisodeAudio();
+            clearClipAudioError();
+
+            if (clipAudioModalTitle) {
+                clipAudioModalTitle.textContent = `🎵 Part ${clip.num}: ${clip.title || 'Clip Audio'}`;
+            }
+            renderClipAudioMarkers(clip);
+            if (clipAudioModalOverlay) {
+                clipAudioModalOverlay.style.display = 'flex';
+                clipAudioModalOverlay.classList.add('active');
+            }
+
+            const fp = computeClipSegmentsFp(clip);
+            const sameCompiled = (
+                !forceRebuild
+                && clipAudioState.previewUrl
+                && clipAudioState.projectId === activeProjectId
+                && clipAudioState.clipIdx === clipIdx
+                && clipAudioState.segmentsFp === fp
+            );
+            if (sameCompiled) {
+                // Resume/reuse existing compiled clip preview without recompiling!
+                if (clipPreviewAudioEl && clipPreviewAudioEl.paused) {
+                    clipPreviewAudioEl.play().catch(err => {
+                        showClipAudioError("Playback failed: " + (err && err.message ? err.message : err));
+                    });
+                }
+                return;
+            }
+
+            if (clipPreviewAudioEl) {
+                clipPreviewAudioEl.pause();
+                try { clipPreviewAudioEl.currentTime = 0; } catch (e) {}
+            }
+            clipAudioState.clipIdx = clipIdx;
+            clipAudioState.projectId = activeProjectId;
+            clipAudioState.segmentsFp = fp;
+            clipAudioState.previewUrl = null;
+            clipAudioState.compiling = true;
+            if (clipAudioPlayBtn) { clipAudioPlayBtn.disabled = true; clipAudioPlayBtn.textContent = '⏳'; }
+            if (clipAudioStatusText) clipAudioStatusText.textContent = `Compiling clip audio for Part ${clip.num}...`;
+            if (clipAudioSlider) clipAudioSlider.value = 0;
+            if (clipAudioCurrTime) clipAudioCurrTime.textContent = '00:00';
+            if (clipAudioTotTime) clipAudioTotTime.textContent = '00:00';
+            if (clipAudioDownloadBtn) clipAudioDownloadBtn.style.display = 'none';
 
             fetch(`/compile-project-preview?id=${activeProjectId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    clip_idx: clipIdx,
+                    clip_idx: clip.num !== undefined ? clip.num : clipIdx,
                     segments: clip.segments
                 })
             })
             .then(res => {
-                if (!res.ok) return res.json().then(data => { throw new Error(data.error || "Preview compilation failed"); });
+                if (!res.ok) return res.json().then(data => { throw new Error(data.error || `HTTP ${res.status}`); });
                 return res.json();
             })
             .then(data => {
-                btnEl.classList.remove('btn-status-gray', 'btn-status-warning');
-                btnEl.classList.add('btn-status-success');
-                btnEl.innerHTML = '⏸ Pause';
-
-                // Assign the compiled clip preview MP3 directly to HTML5 audioElement!
-                audioElement.src = data.preview_url;
-                audioElement.volume = 1.0;
-                nowPlayingTitle.textContent = `🎵 Part ${clip.num} Audio: ${clip.title}`;
-                activeClipPlayIdx = clipIdx;
-
-                audioElement.play().then(() => {
-                    playBtn.textContent = '⏸';
-                    updateStateBar(`Playing clip audio preview for Part ${clip.num}: "${clip.title}"`);
-                }).catch(err => {
-                    console.log("Audio play error, falling back to WebAudio:", err);
-                    playBrowserClipAudio(clipIdx, btnEl, event);
-                });
+                clipAudioState.compiling = false;
+                clipAudioState.previewUrl = data.preview_url;
+                if (clipAudioPlayBtn) { clipAudioPlayBtn.disabled = false; clipAudioPlayBtn.textContent = '▶'; }
+                if (clipAudioDownloadBtn) {
+                    clipAudioDownloadBtn.href = data.preview_url;
+                    clipAudioDownloadBtn.download = `preview_${activeProjectId}_${clip.num}.mp3`;
+                    clipAudioDownloadBtn.style.display = 'inline-flex';
+                }
+                if (clipPreviewAudioEl) {
+                    clipPreviewAudioEl.src = data.preview_url;
+                    clipPreviewAudioEl.volume = 1.0;
+                    clipPreviewAudioEl.load();
+                    // Only auto-play if user hasn't closed the modal while compiling
+                    if (clipAudioModalOverlay && clipAudioModalOverlay.classList.contains('active')) {
+                        pauseFullEpisodeAudio();
+                        clipPreviewAudioEl.play().catch(err => {
+                            showClipAudioError("Playback blocked/failed: " + (err && err.message ? err.message : err));
+                        });
+                    }
+                }
             })
             .catch(err => {
-                console.warn("Server preview compilation failed, falling back to WebAudio:", err);
-                playBrowserClipAudio(clipIdx, btnEl, event);
-            })
-            .finally(() => {
-                btnEl.disabled = false;
+                clipAudioState.compiling = false;
+                if (clipAudioPlayBtn) { clipAudioPlayBtn.disabled = false; clipAudioPlayBtn.textContent = '▶'; }
+                showClipAudioError("Preview compile failed: " + (err && err.message ? err.message : err));
             });
+        }
+
+        function playFFmpegPreview(clipIdx, btnEl, event) {
+            if (event) event.stopPropagation();
+            openClipAudioModal(clipIdx, false);
         }
 
         // Export Individual Clip File

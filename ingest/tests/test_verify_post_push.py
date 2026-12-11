@@ -73,6 +73,7 @@ class TestVerifyPostPush(unittest.TestCase):
             (repo / "scripts" / "verify_post_push.py").write_text(
                 VERIFY_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
             )
+            (repo / "scripts" / "smoke_regression.py").write_text("# smoke v1\n", encoding="utf-8")
             (repo / "ingest" / "tests" / "test_smoke.py").write_text(
                 "import unittest\n\nclass Smoke(unittest.TestCase):\n"
                 "    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",

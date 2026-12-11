@@ -880,9 +880,7 @@ def ensure_audio_slice_cache(ep, c_num):
             return
 
 def get_mosaic_jobs_file(project_id):
-    proj_dir = os.path.join("projects", project_id)
-    os.makedirs(proj_dir, exist_ok=True)
-    return os.path.join(proj_dir, "mosaic_jobs.json")
+    return os.path.join("projects", project_id, "mosaic_jobs.json")
 
 def _curator_hub_writes_allowed():
     """Hub-first Phase 3: lazy hub_lease import (curator runs standalone)."""
@@ -992,6 +990,7 @@ def load_mosaic_jobs(project_id):
 def save_mosaic_jobs(project_id, jobs_dict):
     try:
         jobs_file = get_mosaic_jobs_file(project_id)
+        os.makedirs(os.path.dirname(jobs_file), exist_ok=True)
         serializable = {str(k): v for k, v in jobs_dict.items()}
         with open(jobs_file, "w", encoding="utf-8") as f:
             json.dump(serializable, f, indent=2)
@@ -2622,6 +2621,111 @@ def suggest_toc_keywords(project_id, clip_num):
             "source": kw["source"]}, None
 
 
+def _resolve_hub_audio_readonly(ep_str, hub_root=None):
+    """Issue 213: Locate canonical episode audio on dd_hub without copying/writing.
+    Prefers continuous .m4a (GEMINI.md invariant) over .mp3/.wav."""
+    if not ep_str:
+        return None
+    hr = hub_root if hub_root is not None else resolve_dd_hub_root()
+    if not hr:
+        return None
+    cand_dirs = [
+        os.path.join(hr, "inputs", str(ep_str)),
+        os.path.join(hr, "agy_inputs", str(ep_str)),
+        os.path.join(hr, "episodes", str(ep_str)),
+    ]
+    for d in cand_dirs:
+        if not os.path.isdir(d):
+            continue
+        files = sorted(os.listdir(d))
+        for ext in (".m4a", ".wav", ".mp3"):
+            exact = f"{ep_str}{ext}"
+            if exact in files:
+                return os.path.join(d, exact)
+            for fn in files:
+                if fn.lower().endswith(ext) and not fn.startswith(f"{ep_str}-"):
+                    return os.path.join(d, fn)
+    return None
+
+
+def _hub_project_info_readonly(ep_str, hub_root=None):
+    """Issue 213: Synthesize a read-only Cutroom project descriptor for a hub episode."""
+    hr = hub_root if hub_root is not None else resolve_dd_hub_root()
+    pid = ep_str if str(ep_str).startswith("episode_") else f"episode_{ep_str}"
+    audio_p = _resolve_hub_audio_readonly(ep_str, hub_root=hr)
+    audio_fname = os.path.basename(audio_p) if audio_p else f"{ep_str}.m4a"
+    return {
+        "id": pid,
+        "name": f"Episode {ep_str}",
+        "title": f"Episode {ep_str}",
+        "audio_filename": audio_fname,
+        "audio_file": audio_fname,
+        "status": "ready",
+        "source": "hub",
+    }
+
+
+def discover_projects(projects_dir="projects", hub_root=None):
+    """Issue 213: Hub-first read-only project discovery (parity with Beats list_workspace_episodes).
+
+    Returns local projects merged with hub episodes/<ep>/plan.json entries, sorted
+    ascending by numeric episode id then non-numeric id. Never writes, heals, or
+    renders. Surfaces malformed hub plan.json visibly as status='error'.
+    """
+    by_id = {}
+    if projects_dir and os.path.isdir(projects_dir):
+        for folder in sorted(os.listdir(projects_dir)):
+            info_path = os.path.join(projects_dir, folder, "project_info.json")
+            if os.path.isfile(info_path):
+                try:
+                    with open(info_path, "r", encoding="utf-8") as f:
+                        info = json.load(f)
+                    if isinstance(info, dict):
+                        pid = str(info.get("id") or folder)
+                        info.setdefault("id", pid)
+                        by_id[pid] = info
+                except Exception as e:
+                    print(f"Error reading info for project {folder}: {e}")
+
+    hr = hub_root if hub_root is not None else resolve_dd_hub_root()
+    hub_eps_dir = os.path.join(hr, "episodes") if hr else None
+    if hub_eps_dir and os.path.isdir(hub_eps_dir):
+        for name in sorted(os.listdir(hub_eps_dir)):
+            ep_dir = os.path.join(hub_eps_dir, name)
+            plan_file = os.path.join(ep_dir, "plan.json")
+            if not os.path.isfile(plan_file):
+                continue
+            ep_str = name[len("episode_"):] if name.startswith("episode_") else name
+            pid = f"episode_{ep_str}"
+            plan_err = None
+            try:
+                with open(plan_file, "r", encoding="utf-8-sig") as pf:
+                    parsed = json.load(pf)
+                if not isinstance(parsed, list):
+                    plan_err = f"Malformed plan.json on hub for Episode {ep_str}: expected JSON list"
+            except Exception as pe:
+                plan_err = f"Malformed plan.json on hub for Episode {ep_str}: {pe}"
+
+            if pid not in by_id:
+                entry = _hub_project_info_readonly(ep_str, hub_root=hr)
+                if plan_err:
+                    entry["status"] = "error"
+                    entry["error"] = plan_err
+                by_id[pid] = entry
+            elif plan_err:
+                entry = dict(by_id[pid])
+                entry["status"] = "error"
+                entry["error"] = plan_err
+                by_id[pid] = entry
+
+    def _sort_key(item):
+        pid = str(item.get("id") or "")
+        tail = pid[len("episode_"):] if pid.startswith("episode_") else pid
+        return (0, int(tail), pid) if tail.isdigit() else (1, 0, pid)
+
+    return sorted(by_id.values(), key=_sort_key)
+
+
 class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Access-Control-Allow-Origin', '*')
@@ -3862,10 +3966,19 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 
                 project_dir = os.path.join("projects", project_id)
                 info_path = os.path.join(project_dir, "project_info.json")
-                with open(info_path, "r", encoding="utf-8") as f:
-                    info = json.load(f)
-                
-                audio_path = get_project_canonical_audio_path(project_dir, project_id, info)
+                ep_match = re.search(r"\d+", project_id)
+                ep_str = ep_match.group(0) if ep_match else None
+                if os.path.isfile(info_path):
+                    with open(info_path, "r", encoding="utf-8") as f:
+                        info = json.load(f)
+                elif ep_str:
+                    info = _hub_project_info_readonly(ep_str)
+                else:
+                    raise Exception(f"Project info for {project_id} not found.")
+
+                audio_path = get_project_canonical_audio_path(project_dir, project_id, info) if os.path.isdir(project_dir) else None
+                if (not audio_path or not os.path.exists(audio_path)) and ep_str:
+                    audio_path = _resolve_hub_audio_readonly(ep_str)
                 if not audio_path or not os.path.exists(audio_path):
                     raise Exception(f"Audio file for project {project_id} not found.")
                 
@@ -6183,6 +6296,54 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         self.send_error(404, "Not Found")
 
+    def _resolve_project_audio_path(self, project_id):
+        if not project_id:
+            return None
+        project_dir = os.path.join("projects", project_id)
+        info_path = os.path.join(project_dir, "project_info.json")
+        info = {}
+        if os.path.exists(info_path):
+            with open(info_path, "r", encoding="utf-8") as f:
+                info = json.load(f)
+        audio_file_name = info.get("audio_filename") or info.get("audio_file")
+        audio_path = os.path.join(project_dir, audio_file_name) if (audio_file_name and os.path.isdir(project_dir)) else None
+        if not audio_path or not os.path.exists(audio_path):
+            ep_num = project_id.replace("episode_", "")
+            for ext in [".m4a", ".mp3", ".wav"]:
+                cand = os.path.join(project_dir, f"{ep_num}{ext}")
+                if os.path.exists(cand):
+                    audio_path = cand
+                    break
+            if not audio_path or not os.path.exists(audio_path):
+                audio_path = _resolve_hub_audio_readonly(ep_num)
+        if audio_path and os.path.exists(audio_path):
+            return os.path.abspath(audio_path)
+        return None
+
+    def do_HEAD(self):
+        parsed_url = urlparse(self.path)
+        params = parse_qs(parsed_url.query)
+        if parsed_url.path == '/get-project-audio':
+            project_id = params.get('id', [None])[0]
+            try:
+                abs_audio = self._resolve_project_audio_path(project_id)
+                if not abs_audio:
+                    self.send_error(404, f"Audio file for project {project_id} not found.")
+                    return
+                file_size = os.path.getsize(abs_audio)
+                ext_low = os.path.splitext(abs_audio)[1].lower()
+                ctype = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}.get(ext_low, "application/octet-stream")
+                self.send_response(200)
+                self.send_header("Content-type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(file_size))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+            except Exception as e:
+                self.send_error(500, str(e))
+            return
+        return super().do_HEAD()
+
     def do_GET(self):
         parsed_url = urlparse(self.path)
         params = parse_qs(parsed_url.query)
@@ -6192,17 +6353,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             return super().do_GET()
 
         if parsed_url.path == '/list-projects':
-            projects_list = []
-            projects_dir = "projects"
-            if os.path.exists(projects_dir):
-                for folder in sorted(os.listdir(projects_dir)):
-                    info_path = os.path.join(projects_dir, folder, "project_info.json")
-                    if os.path.exists(info_path):
-                        try:
-                            with open(info_path, "r", encoding="utf-8") as f:
-                                projects_list.append(json.load(f))
-                        except Exception as e:
-                            print(f"Error reading info for project {folder}: {e}")
+            projects_list = discover_projects(projects_dir="projects")
             
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
@@ -6378,12 +6529,12 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     raise Exception("Missing project id.")
                 project_dir = os.path.join("projects", project_id)
                 info_path = os.path.join(project_dir, "project_info.json")
-                if not os.path.exists(info_path):
-                    raise Exception(f"Project info for {project_id} not found.")
-                with open(info_path, "r", encoding="utf-8") as f:
-                    info = json.load(f)
+                info = {}
+                if os.path.exists(info_path):
+                    with open(info_path, "r", encoding="utf-8") as f:
+                        info = json.load(f)
                 audio_file_name = info.get("audio_filename") or info.get("audio_file")
-                audio_path = os.path.join(project_dir, audio_file_name) if audio_file_name else None
+                audio_path = os.path.join(project_dir, audio_file_name) if (audio_file_name and os.path.isdir(project_dir)) else None
                 if not audio_path or not os.path.exists(audio_path):
                     ep_num = project_id.replace("episode_", "")
                     for ext in [".m4a", ".mp3", ".wav"]:
@@ -6391,35 +6542,59 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         if os.path.exists(cand):
                             audio_path = cand
                             break
-                    # Automatic fallback to workspace dd_hub/inputs/<ep_num> (and legacy agy_inputs/<ep_num>)
+                    # Issue 213: read-only fallback to dd_hub audio (never copies/writes on view)
                     if not audio_path or not os.path.exists(audio_path):
-                        for hub_base in [
-                            os.path.join(resolve_dd_hub_root(), "inputs"),
-                            os.path.join(resolve_dd_hub_root(), "agy_inputs"),
-                        ]:
-                            hub_dir = os.path.join(hub_base, str(ep_num))
-                            if os.path.exists(hub_dir):
-                                for fn in sorted(os.listdir(hub_dir)):
-                                    if fn.lower().endswith((".m4a", ".mp3", ".wav")):
-                                        ext = os.path.splitext(fn)[1].lower()
-                                        dest_cand = os.path.join(project_dir, f"{ep_num}{ext}")
-                                        try:
-                                            shutil.copy2(os.path.join(hub_dir, fn), dest_cand)
-                                            audio_path = dest_cand
-                                            print(f"[Hub Audio Sync] Copied {fn} -> {dest_cand}")
-                                            break
-                                        except Exception as ge:
-                                            print(f"[Hub Audio Sync] Error copying {fn}: {ge}")
-                            if audio_path and os.path.exists(audio_path):
-                                break
+                        audio_path = _resolve_hub_audio_readonly(ep_num)
                 if not audio_path or not os.path.exists(audio_path):
                     self.send_error(404, f"Audio file for project {project_id} not found.")
                     return
-                
-                # Delegate to super().do_GET() with path set to static audio file
-                # This automatically provides full HTTP 206 Range request support for seeking!
-                self.path = "/" + audio_path.replace("\\", "/")
-                return super().do_GET()
+
+                # If audio lives inside CWD, use static handler; if it lives on dd_hub
+                # (outside CWD), stream directly with HTTP 206 Range support (read-only).
+                abs_audio = os.path.abspath(audio_path)
+                abs_cwd = os.path.abspath(".")
+                if abs_audio.startswith(abs_cwd + os.sep):
+                    rel_audio = os.path.relpath(abs_audio, abs_cwd).replace("\\", "/")
+                    self.path = "/" + rel_audio
+                    return super().do_GET()
+
+                file_size = os.path.getsize(abs_audio)
+                ext_low = os.path.splitext(abs_audio)[1].lower()
+                ctype = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}.get(ext_low, "application/octet-stream")
+                range_hdr = self.headers.get("Range")
+                start, end = 0, file_size - 1
+                status = 200
+                if range_hdr and range_hdr.startswith("bytes="):
+                    try:
+                        rspec = range_hdr[len("bytes="):].split(",")[0].strip()
+                        r_s, r_e = rspec.split("-", 1)
+                        if r_s:
+                            start = int(r_s)
+                        if r_e:
+                            end = min(int(r_e), file_size - 1)
+                        if start <= end < file_size:
+                            status = 206
+                    except Exception:
+                        start, end, status = 0, file_size - 1, 200
+                length = max(0, end - start + 1)
+                self.send_response(status)
+                self.send_header("Content-type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                self.send_header("Content-Length", str(length))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                with open(abs_audio, "rb") as af:
+                    af.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = af.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                return
             except Exception as e:
                 self.send_error(500, f"Error getting project audio: {e}")
                 return
@@ -6596,64 +6771,72 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 info_path = os.path.join(project_dir, "project_info.json")
                 plan_path = os.path.join(project_dir, "plan.json")
                 trans_path = os.path.join(project_dir, "transcription.json")
-                
-                if not os.path.exists(project_dir):
-                    raise Exception("Project directory not found.")
-                
-                with open(info_path, "r", encoding="utf-8") as f:
-                    info = json.load(f)
-                
-                # Sync from dd_hub vault or src/.../plan.json if projects/ is missing or out-of-date
+
                 import re
                 ep_match = re.search(r"\d+", project_id)
                 ep_str = ep_match.group(0) if ep_match else None
-                if ep_str:
-                    hub_root = resolve_dd_hub_root()
-                    hub_plan = os.path.join(hub_root, "episodes", ep_str, "plan.json") if hub_root else None
-                    src_plan = os.path.join("..", "src", "ddma", "docs", "episodes", ep_str, "plan.json")
-                    docs_plan = os.path.join("docs", "episodes", ep_str, "plan.json")
-                    sync_src = None
-                    if hub_plan and os.path.exists(hub_plan):
-                        if not os.path.exists(plan_path) or os.path.getmtime(hub_plan) > os.path.getmtime(plan_path):
-                            sync_src = hub_plan
-                    elif src_plan and os.path.exists(src_plan):
-                        if not os.path.exists(plan_path) or os.path.getmtime(src_plan) > os.path.getmtime(plan_path):
-                            sync_src = src_plan
-                    elif docs_plan and os.path.exists(docs_plan):
-                        if not os.path.exists(plan_path) or os.path.getmtime(docs_plan) > os.path.getmtime(plan_path):
-                            sync_src = docs_plan
-                    if sync_src:
-                        try:
-                            shutil.copy2(sync_src, plan_path)
-                            print(f"[{project_id}] Synced plan.json from {sync_src} to {plan_path}")
-                        except Exception as se:
-                            print(f"Warning syncing plan: {se}")
+                hub_root = resolve_dd_hub_root()
+                hub_ep_dir = os.path.join(hub_root, "episodes", ep_str) if (hub_root and ep_str) else None
+                hub_plan = os.path.join(hub_ep_dir, "plan.json") if hub_ep_dir else None
+                hub_trans = os.path.join(hub_ep_dir, "transcription.json") if hub_ep_dir else None
 
-                plan_data = []
-                if os.path.exists(plan_path):
-                    with open(plan_path, "r", encoding="utf-8-sig") as f:
+                has_local_dir = os.path.isdir(project_dir)
+                has_hub_dir = bool(hub_ep_dir and os.path.isdir(hub_ep_dir))
+                if not has_local_dir and not has_hub_dir:
+                    raise Exception(f"Project '{project_id}' not found in local projects or dd_hub.")
+
+                if has_local_dir and os.path.isfile(info_path):
+                    with open(info_path, "r", encoding="utf-8") as f:
+                        info = json.load(f)
+                elif ep_str and has_hub_dir:
+                    info = _hub_project_info_readonly(ep_str, hub_root=hub_root)
+                else:
+                    raise Exception(f"project_info.json not found for '{project_id}'.")
+
+                # Issue 213: Hub-first read-only plan load (never writes/heals on view).
+                plan_src = None
+                if hub_plan and os.path.isfile(hub_plan):
+                    plan_src = hub_plan
+                elif os.path.isfile(plan_path):
+                    plan_src = plan_path
+                elif ep_str:
+                    for cand in (
+                        os.path.join("..", "src", "ddma", "docs", "episodes", ep_str, "plan.json"),
+                        os.path.join("docs", "episodes", ep_str, "plan.json"),
+                    ):
+                        if os.path.isfile(cand):
+                            plan_src = cand
+                            break
+
+                if not plan_src:
+                    raise Exception(f"plan.json missing for '{project_id}' (checked hub and local projects).")
+
+                try:
+                    with open(plan_src, "r", encoding="utf-8-sig") as f:
                         plan_data = json.load(f)
-                    try:
-                        shutil.copy2(plan_path, "plan.json")
-                        if os.path.exists("docs"):
-                            shutil.copy2("plan.json", os.path.join("docs", "plan.json"))
-                    except Exception as copy_err:
-                        print(f"Error syncing project plan to root/docs: {copy_err}")
-                        
+                    if not isinstance(plan_data, list):
+                        raise ValueError("plan.json must be a JSON list")
+                except Exception as pe:
+                    raise Exception(f"Malformed plan.json for '{project_id}' ({plan_src}): {pe}")
+
                 trans_data = None
-                if os.path.exists(trans_path):
-                    with open(trans_path, "r", encoding="utf-8") as f:
-                        trans_data = json.load(f)
-                
-                has_snapshot = os.path.exists(os.path.join(project_dir, "plan_snapshot.json"))
+                trans_src = hub_trans if (hub_trans and os.path.isfile(hub_trans)) else (trans_path if os.path.isfile(trans_path) else None)
+                if trans_src:
+                    try:
+                        with open(trans_src, "r", encoding="utf-8") as f:
+                            trans_data = json.load(f)
+                    except Exception as te:
+                        print(f"[{project_id}] Warning reading transcription.json ({trans_src}): {te}")
+
+                has_snapshot = has_local_dir and os.path.exists(os.path.join(project_dir, "plan_snapshot.json"))
                 
                 # Scan for compiled videos matching this project (e.g. episode 244 -> "244-*.mp4")
                 compiled_videos_dict = {}
-                import re
                 ep_num_match = re.search(r'\d+', project_id)
 
-                # Comprehensive Self-healing & Auto-Resume check (polling, downloads, interrupted compiles)
-                heal_mosaic_project_state(project_id, plan_data)
+                # Hub-first Phase 0 / Issue 213: viewing is read-only; never heal/write on hub-only view.
+                if has_local_dir:
+                    heal_mosaic_project_state(project_id, plan_data)
                 if ep_num_match:
                     ep_num = ep_num_match.group(0)
                     clips_dir = "clips"
