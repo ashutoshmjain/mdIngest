@@ -2780,7 +2780,36 @@ def _draft_clip_sig(clip, ep_title=""):
     }, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _draft_sig_path(ep_num, clip_num):
+    return os.path.join("clips", f"{ep_num}-{clip_num}.draft.sig")
+
+
+def _read_draft_sig(ep_num, clip_num):
+    p = _draft_sig_path(ep_num, clip_num)
+    try:
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                return f.read().strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _write_draft_sig(ep_num, clip_num, sig):
+    try:
+        os.makedirs("clips", exist_ok=True)
+        with open(_draft_sig_path(ep_num, clip_num), "w", encoding="utf-8") as f:
+            f.write(str(sig or ""))
+    except Exception:
+        pass
+
+
 def _draft_job_snapshot(project_id, clip_num):
+    """Issue 219: Single non-contradictory Draft status + fingerprint cache validity.
+
+    Statuses: 'ready' (only when cache_valid), 'running' (with live %), 'failed', 'idle'.
+    Never emits contradictory 'Stale Draft + Draft ready'.
+    """
     key = (str(project_id), str(clip_num))
     ep_num = str(project_id).replace("episode_", "")
     out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
@@ -2788,48 +2817,78 @@ def _draft_job_snapshot(project_id, clip_num):
     with _DRAFT_JOBS_LOCK:
         job = dict(_DRAFT_JOBS.get(key) or {})
 
-    # Determine staleness against current canonical plan
-    stale = False
+    current_sig = ""
     try:
         _ep, plan_path, p_info, _af = _resolve_canonical_plan_and_audio(project_id)
         with open(plan_path, "r", encoding="utf-8") as pf:
             pdata = json.load(pf)
         clip = next((c for c in pdata if str(c.get("num")) == str(clip_num)), None)
-        if clip and job.get("compiled_sig"):
+        if clip:
             ep_title = p_info.get("title") or p_info.get("name") or ""
-            stale = (_draft_clip_sig(clip, ep_title) != job.get("compiled_sig"))
+            current_sig = _draft_clip_sig(clip, ep_title)
     except Exception:
         pass
 
-    if not job:
+    stored_sig = job.get("compiled_sig") or _read_draft_sig(ep_num, clip_num)
+    cache_valid = bool(has_file and current_sig and stored_sig and (stored_sig == current_sig))
+
+    if job.get("status") == "running":
+        job["cache_valid"] = False
+        job["stale"] = False
+        return job
+
+    if job.get("status") == "failed":
+        job["cache_valid"] = False
+        job["stale"] = False
+        return job
+
+    if cache_valid:
         return {
-            "status": "ready" if has_file else "idle",
-            "progress": 100 if has_file else 0,
-            "stage": "Draft ready" if has_file else "Not compiled yet",
-            "video_url": f"/clips/{ep_num}-{clip_num}.mp4?t={int(os.path.getmtime(out_mp4) * 1000)}" if has_file else "",
+            "status": "ready",
+            "cache_valid": True,
+            "stale": False,
+            "progress": 100,
+            "stage": "Ready",
+            "video_url": f"/clips/{ep_num}-{clip_num}.mp4?t={int(os.path.getmtime(out_mp4) * 1000)}",
             "error": "",
-            "stale": stale,
+            "compiled_sig": stored_sig,
         }
-    job["stale"] = stale
-    return job
+
+    return {
+        "status": "idle",
+        "cache_valid": False,
+        "stale": False,
+        "progress": 0,
+        "stage": "Compile needed" if has_file else "Not compiled yet",
+        "video_url": "",
+        "error": "",
+        "compiled_sig": "",
+    }
 
 
 def _start_async_draft_compile(project_id, clip_num, force=False):
     key = (str(project_id), str(clip_num))
     ep_num = str(project_id).replace("episode_", "")
+
+    if not force:
+        snap = _draft_job_snapshot(project_id, clip_num)
+        if snap.get("status") == "ready" and snap.get("cache_valid"):
+            return snap
+
     with _DRAFT_JOBS_LOCK:
         existing = _DRAFT_JOBS.get(key)
         if existing and existing.get("status") == "running":
             return dict(existing)
         state = {
             "status": "running",
+            "cache_valid": False,
             "progress": 5,
             "stage": "Resolving canonical hub plan & audio...",
             "video_url": "",
             "error": "",
             "stale": False,
             "started_at": time.time(),
-            "compiled_sig": existing.get("compiled_sig") if existing else "",
+            "compiled_sig": "",
         }
         _DRAFT_JOBS[key] = state
 
@@ -2853,18 +2912,8 @@ def _start_async_draft_compile(project_id, clip_num, force=False):
                 raise ValueError(f"Clip {clip_num} not found in canonical plan {plan_path}.")
             ep_title = p_info.get("title") or p_info.get("name") or ""
             sig = _draft_clip_sig(clip, ep_title)
-            out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
 
-            if (not force) and os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000:
-                with _DRAFT_JOBS_LOCK:
-                    prev_sig = (_DRAFT_JOBS.get(key) or {}).get("compiled_sig")
-                if prev_sig == sig:
-                    _set(100, "Draft up to date", status="ready",
-                         video_url=f"/clips/{ep_num}-{clip_num}.mp4?t={int(time.time() * 1000)}",
-                         compiled_sig=sig, stale=False)
-                    return
-
-            _set(25, "Running Whisper precision alignment (cached)...")
+            _set(25, "Running Whisper precision alignment (2nd pass)...")
             try:
                 import draft_waveform as _dw
                 _dw.build_mux_timeline_and_waveforms(audio_file, clip, pad_s=2.5, num_bins=64, run_precision=True)
@@ -2883,17 +2932,19 @@ def _start_async_draft_compile(project_id, clip_num, force=False):
             if proc.returncode != 0:
                 raise RuntimeError(f"Draft compile failed: {(proc.stderr or proc.stdout).strip()[:400]}")
 
+            _write_draft_sig(ep_num, clip_num, sig)
             _set(
                 100,
-                "Draft ready",
+                "Ready",
                 status="ready",
+                cache_valid=True,
                 video_url=f"/clips/{ep_num}-{clip_num}.mp4?t={int(time.time() * 1000)}",
                 compiled_sig=sig,
                 stale=False,
                 error="",
             )
         except Exception as exc:
-            _set(0, "Failed", status="failed", error=str(exc))
+            _set(0, "Error", status="failed", cache_valid=False, error=str(exc))
 
     threading.Thread(target=_worker, daemon=True).start()
     return dict(state)

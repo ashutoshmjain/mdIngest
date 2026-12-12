@@ -354,5 +354,167 @@ def build_mux_timeline_and_waveforms(
         "intro_duration": round(float(intro_duration_s), 3),
         "total_mux_duration": round(mux_cursor, 3),
         "segments": out_segs,
+        "transitions": build_transition_windows(
+            audio_path, out_segs, half_window_s=3.0, num_bins=num_bins, intro_duration_s=intro_duration_s
+        ),
+        "caption_lines": _build_compact_caption_lines(out_segs, intro_duration_s=intro_duration_s),
         "provenance": clip.get("_precision_provenance") or {},
     }
+
+
+def _build_compact_caption_lines(
+    out_segs: List[Dict[str, Any]],
+    intro_duration_s: float = 2.0,
+) -> List[Dict[str, Any]]:
+    """Split speech segment text into short ~8-word timed caption lines for the compact strip."""
+    lines: List[Dict[str, Any]] = []
+    for seg in out_segs:
+        if seg.get("type") != "audio":
+            continue
+        words = str(seg.get("text") or "").split()
+        if not words:
+            continue
+        seg_start_clip = float(intro_duration_s) + float(seg.get("mux_start") or 0.0)
+        seg_dur = max(0.2, float(seg.get("duration") or 0.2))
+        chunk_size = 8
+        total_w = len(words)
+        for i in range(0, total_w, chunk_size):
+            chunk = words[i:i + chunk_size]
+            t0 = seg_start_clip + (i / total_w) * seg_dur
+            t1 = seg_start_clip + (min(total_w, i + len(chunk)) / total_w) * seg_dur
+            lines.append({
+                "start": round(t0, 3),
+                "end": round(t1, 3),
+                "text": " ".join(chunk),
+                "seg_index": seg.get("seg_index"),
+            })
+    return lines
+
+
+def build_transition_windows(
+    audio_path: str,
+    out_segs: List[Dict[str, Any]],
+    half_window_s: float = 3.0,
+    num_bins: int = 480,
+    intro_duration_s: float = 2.0,
+) -> List[Dict[str, Any]]:
+    """Build ordered 6-second (3s before + 3s after) transition windows for the Draft Scalpel.
+
+    Lists real clip transitions (e.g. Intro -> Audio 1, Audio 1 -> Bluesy,
+    Bluesy -> Audio 2, Audio 2 -> Conclusions, etc.) rather than whole segments.
+    """
+    transitions: List[Dict[str, Any]] = []
+    if not out_segs:
+        return transitions
+
+    def _make_transition(tid: str, label: str, seg: Dict[str, Any], side: str, other_label: str) -> Dict[str, Any]:
+        anchor_s = float(seg["start"] if side == "start" else seg["end"])
+        mux_edge = float(seg["mux_start"] if side == "start" else seg["mux_end"])
+        win_start = max(0.0, round(anchor_s - half_window_s, 3))
+        win_end = round(win_start + (2.0 * half_window_s), 3)
+        wf = (
+            extract_waveform_peaks(audio_path, win_start, win_end, num_bins=num_bins)
+            if (audio_path and os.path.exists(audio_path))
+            else {"win_start": win_start, "win_end": win_end, "bins": 0, "peaks": []}
+        )
+        p = seg.get("precision") or {}
+        if side == "start":
+            guard_word = p.get("guard_before")
+            guard_bound = p.get("guard_before_end")
+            selected_word = seg.get("selected_first") or ""
+            selected_bound = p.get("fresh_start")
+            gap = seg.get("start_gap") or [max(win_start, anchor_s - 0.3), anchor_s]
+        else:
+            guard_word = p.get("guard_after")
+            guard_bound = p.get("guard_after_start")
+            selected_word = seg.get("selected_last") or ""
+            selected_bound = p.get("fresh_end")
+            gap = seg.get("end_gap") or [anchor_s, min(win_end, anchor_s + 0.3)]
+
+        return {
+            "id": tid,
+            "label": label,
+            "seg_index": seg["seg_index"],
+            "seg_label": seg["label"],
+            "side": side,  # "start" | "end"
+            "other_label": other_label,
+            "anchor_s": round(anchor_s, 3),
+            "whisper_ref_s": round(anchor_s, 3),
+            "seg_start": seg["start"],
+            "seg_end": seg["end"],
+            "mux_t": round(mux_edge, 3),
+            "clip_t": round(float(intro_duration_s) + mux_edge, 3),
+            "win_start": win_start,
+            "win_end": win_end,
+            "window_duration": round(win_end - win_start, 3),
+            "gap": gap,
+            "guard_word": guard_word,
+            "guard_bound_s": guard_bound,
+            "selected_word": selected_word,
+            "selected_bound_s": selected_bound,
+            "precision": seg.get("precision"),
+            "alignment_error": seg.get("alignment_error") or "",
+            "waveform": wf,
+        }
+
+    # 1. Leading transition: Intro -> first segment (when first is speech)
+    first = out_segs[0]
+    if first.get("type") == "audio":
+        transitions.append(_make_transition(
+            f"intro_to_{first['seg_index']}",
+            f"Intro → {first['label']}",
+            first,
+            "start",
+            "Intro",
+        ))
+
+    # 2. Internal transitions between adjacent mux segments
+    for i in range(len(out_segs) - 1):
+        prev_s = out_segs[i]
+        next_s = out_segs[i + 1]
+        p_is_audio = prev_s.get("type") == "audio"
+        n_is_audio = next_s.get("type") == "audio"
+        if p_is_audio and not n_is_audio:
+            transitions.append(_make_transition(
+                f"{prev_s['seg_index']}_to_{next_s['seg_index']}",
+                f"{prev_s['label']} → {next_s['label']}",
+                prev_s,
+                "end",
+                next_s["label"],
+            ))
+        elif (not p_is_audio) and n_is_audio:
+            transitions.append(_make_transition(
+                f"{prev_s['seg_index']}_to_{next_s['seg_index']}",
+                f"{prev_s['label']} → {next_s['label']}",
+                next_s,
+                "start",
+                prev_s["label"],
+            ))
+        elif p_is_audio and n_is_audio:
+            transitions.append(_make_transition(
+                f"{prev_s['seg_index']}_end_to_{next_s['seg_index']}",
+                f"{prev_s['label']} (end) → {next_s['label']}",
+                prev_s,
+                "end",
+                next_s["label"],
+            ))
+            transitions.append(_make_transition(
+                f"{prev_s['seg_index']}_to_{next_s['seg_index']}_start",
+                f"{prev_s['label']} → {next_s['label']} (start)",
+                next_s,
+                "start",
+                prev_s["label"],
+            ))
+
+    # 3. Trailing transition: last segment -> Outro (when last is speech)
+    last = out_segs[-1]
+    if last.get("type") == "audio":
+        transitions.append(_make_transition(
+            f"{last['seg_index']}_to_outro",
+            f"{last['label']} → Outro",
+            last,
+            "end",
+            "Outro",
+        ))
+
+    return transitions

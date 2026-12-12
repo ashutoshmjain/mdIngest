@@ -1667,61 +1667,53 @@
         </div>
     </div>
 
-    <!-- Issue 209: Draft Studio — Mux Video Left, Audio Waveform Fine-Tuner Right -->
+    <!-- Issue 209 / 219: Draft Transition Scalpel — Mux Video Left, 6s Transition Waveform Right -->
     <div class="export-modal-overlay" id="draftStudioModalOverlay" style="display: none; z-index: 3300; background: rgba(9, 11, 16, 0.82); backdrop-filter: blur(5px);">
         <div class="export-modal" style="max-width: 1180px; width: 95vw; max-height: 92vh; padding: 0; overflow: hidden; background: #14161d; color: #f3f4f6; border: 1px solid #2b3040; display: flex; flex-direction: column;">
             <div class="export-modal-header" style="padding: 0.85rem 1.25rem; border-bottom: 1px solid #262b38; margin-bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; background: #111319;">
                 <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0;">
-                    <h3 id="draftStudioTitle" style="margin: 0; font-size: 1.02rem; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Draft — mux video left, waveform fine-tuner right</h3>
-                    <span id="draftStaleBadge" style="display: none; font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px; background: rgba(245, 158, 11, 0.2); border: 1px solid #f59e0b; color: #fbbf24; font-family: var(--font-mono);">⚠ Stale Draft</span>
-                    <span id="draftJobStageBadge" style="font-size: 0.74rem; color: #93c5fd; font-family: var(--font-mono);">Ready</span>
+                    <h3 id="draftStudioTitle" style="margin: 0; font-size: 1.02rem; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Draft — mux video left, transition scalpel right</h3>
+                    <span id="draftSingleStatusPill" style="font-size: 0.73rem; padding: 0.16rem 0.58rem; border-radius: 999px; background: rgba(34, 197, 94, 0.16); border: 1px solid #22c55e; color: #86efac; font-family: var(--font-mono); white-space: nowrap;">Ready</span>
                 </div>
                 <button type="button" class="icon-btn" id="closeDraftStudioBtn" style="font-size: 1.15rem; color: #cbd5e1; cursor: pointer;" title="Cancel & close (Esc)">✖</button>
             </div>
             <div style="display: grid; grid-template-columns: minmax(270px, 340px) 1fr; gap: 1rem; padding: 1rem 1.25rem; overflow-y: auto; flex: 1;">
-                <!-- Left Pane: MUX VIDEO + CAPTIONS -->
-                <div style="background: #1a1d26; border: 1px solid #2c3242; border-radius: 10px; padding: 0.85rem; display: flex; flex-direction: column; gap: 0.7rem;">
+                <!-- Left Pane: MUX VIDEO + COMPACT CURRENT-CAPTION STRIP -->
+                <div style="background: #1a1d26; border: 1px solid #2c3242; border-radius: 10px; padding: 0.85rem; display: flex; flex-direction: column; gap: 0.65rem;">
                     <div style="display: flex; align-items: center; justify-content: space-between;">
                         <span style="font-size: 0.76rem; font-weight: 700; letter-spacing: 0.05em; color: #7db4f8;">MUX VIDEO + CAPTIONS</span>
                         <span id="draftVideoTimeReadout" style="font-size: 0.74rem; font-family: var(--font-mono); color: #e2e8f0;">00:00 / 00:00</span>
                     </div>
                     <div style="position: relative; width: 100%; aspect-ratio: 9 / 16; max-height: 460px; background: #000000; border-radius: 8px; border: 1px solid #2c3242; overflow: hidden; display: flex; align-items: center; justify-content: center;">
                         <video id="draftMuxVideo" controls playsinline style="width: 100%; height: 100%; object-fit: contain; background: #000;"></video>
-                        <div id="draftVideoCompilingOverlay" style="display: none; position: absolute; inset: 0; background: rgba(9, 11, 16, 0.82); flex-direction: column; align-items: center; justify-content: center; gap: 0.55rem; padding: 1rem; text-align: center;">
-                            <div id="draftVideoCompilingPct" style="font-size: 1.35rem; font-weight: 700; font-family: var(--font-mono); color: #60a5fa;">0%</div>
-                            <div id="draftVideoCompilingMsg" style="font-size: 0.78rem; color: #cbd5e1;">Compiling Draft Baseline...</div>
-                            <div style="font-size: 0.7rem; color: #94a3b8;">You can close this modal — progress stays on the Draft button.</div>
-                        </div>
                     </div>
-                    <div id="draftLiveCaptionBox" style="background: #0b0d12; border: 1px solid #262b38; border-radius: 6px; padding: 0.55rem 0.7rem; font-size: 0.82rem; color: #fde68a; min-height: 2.6rem; line-height: 1.35;">Select a speech segment or press Space to preview mux captions...</div>
+                    <div id="draftLiveCaptionBox" style="background: #0b0d12; border: 1px solid #262b38; border-radius: 6px; padding: 0.4rem 0.65rem; font-size: 0.82rem; color: #fde68a; height: 52px; max-height: 52px; overflow: hidden; display: flex; align-items: center; justify-content: center; text-align: center; line-height: 1.28;">Press Space to inspect captions</div>
                 </div>
 
-                <!-- Right Pane: AUDIO WAVEFORM FINE-TUNER -->
+                <!-- Right Pane: TRANSITION SCALPEL (3s + 3s WINDOW) -->
                 <div style="background: #1a1d26; border: 1px solid #2c3242; border-radius: 10px; padding: 0.85rem 1rem; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0;">
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
-                        <span style="font-size: 0.76rem; font-weight: 700; letter-spacing: 0.05em; color: #7db4f8;">AUDIO WAVEFORM FINE-TUNER</span>
+                        <span style="font-size: 0.76rem; font-weight: 700; letter-spacing: 0.05em; color: #7db4f8;">TRANSITION SCALPEL (3s + 3s WINDOW)</span>
                         <div style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.74rem;">
-                            <span style="color: #94a3b8;">Active bound:</span>
-                            <button type="button" id="draftBoundStartBtn" style="padding: 0.2rem 0.5rem; border-radius: 5px; border: 1px solid #3b82f6; background: #1d4ed8; color: #fff; font-size: 0.72rem; cursor: pointer;">Left (L)</button>
-                            <button type="button" id="draftBoundEndBtn" style="padding: 0.2rem 0.5rem; border-radius: 5px; border: 1px solid #374151; background: #1f2430; color: #cbd5e1; font-size: 0.72rem; cursor: pointer;">Right (R)</button>
-                            <span id="draftZoomReadout" style="font-family: var(--font-mono); color: #94a3b8; margin-left: 0.25rem;">1.0x</span>
+                            <span id="draftEdgeRoleBadge" style="font-family: var(--font-mono); color: #facc15; padding: 0.14rem 0.45rem; border-radius: 4px; background: rgba(250, 204, 21, 0.12); border: 1px solid rgba(250, 204, 21, 0.35);">Start edge</span>
+                            <span id="draftZoomReadout" style="font-family: var(--font-mono); color: #94a3b8; margin-left: 0.2rem;">1.0x</span>
                             <label style="display: inline-flex; align-items: center; gap: 0.25rem; color: #fca5a5; cursor: pointer; margin-left: 0.35rem;" title="Explicitly allow trimming across selected or guard words">
                                 <input type="checkbox" id="draftOverrideGuardChk"> Override guard
                             </label>
                         </div>
                     </div>
 
-                    <!-- Mux Segment Strip (Audio 1 | Bluesy | Audio 2 | Conclusions) -->
-                    <div id="draftSegBar" style="display: flex; width: 100%; border-radius: 6px; overflow: hidden; border: 1px solid #2c3242; min-height: 28px;"></div>
+                    <!-- Transition Ribbon (Intro → Audio 1 | Audio 1 → Music | Music → Audio 2 | Audio 2 → Outro) -->
+                    <div id="draftSegBar" style="display: flex; width: 100%; border-radius: 6px; overflow-x: auto; border: 1px solid #2c3242; min-height: 30px; background: #11131a;"></div>
 
                     <!-- Guard vs Selected Words Row -->
                     <div id="draftGuardRow" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; font-size: 0.8rem; font-family: var(--font-mono); padding: 0.2rem 0.35rem;">
                         <span id="draftGuardLeftLabel" style="color: #f87171;">guard: —</span>
                         <span id="draftSelectedLabel" style="color: #4ade80; font-weight: 600;">selected: —</span>
-                        <span id="draftGuardRightLabel" style="color: #f87171;">guard: —</span>
+                        <span id="draftGuardRightLabel" style="color: #93c5fd;">window: 6.0s</span>
                     </div>
 
-                    <!-- Interactive Waveform Canvas -->
+                    <!-- Interactive 6-second Transition Waveform Canvas -->
                     <div style="position: relative; width: 100%; height: 260px; background: #11131a; border: 1px solid #2c3242; border-radius: 8px; overflow: hidden;">
                         <canvas id="draftWaveformCanvas" width="760" height="260" style="width: 100%; height: 100%; display: block; cursor: crosshair;"></canvas>
                     </div>
@@ -1730,24 +1722,24 @@
                     <div id="draftWarnBanner" style="display: none; padding: 0.45rem 0.7rem; border-radius: 6px; background: rgba(220, 38, 38, 0.16); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; font-size: 0.78rem;"></div>
 
                     <!-- Cursor / Source Timestamp / Snap Note Readout -->
-                    <div id="draftReadoutLine" style="font-size: 0.82rem; font-family: var(--font-mono); color: #e2e8f0;">Cursor 00:00.00 • Source 0.000s • ready</div>
+                    <div id="draftReadoutLine" style="font-size: 0.82rem; font-family: var(--font-mono); color: #e2e8f0;">Cursor 00:00.00 • Source 0.000s • Ready</div>
 
-                    <!-- Snap & Fine-Tune Controls + Keyboard Legend -->
+                    <!-- Scalpel Controls + Keyboard Legend -->
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
                         <div style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
-                            <button type="button" id="draftTrimLeftBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #e2e8f0; font-size: 0.74rem; cursor: pointer;" title="Set segment start to cursor (L)">[L] Trim Left</button>
-                            <button type="button" id="draftTrimRightBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #e2e8f0; font-size: 0.74rem; cursor: pointer;" title="Set segment end to cursor (R)">[R] Trim Right</button>
-                            <button type="button" id="draftSnapZeroBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #93c5fd; font-size: 0.74rem; cursor: pointer;" title="Snap active bound to zero-crossing in inter-word gap (Z)">[Z] Zero-Cross</button>
-                            <button type="button" id="draftSnapSilenceBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #93c5fd; font-size: 0.74rem; cursor: pointer;" title="Snap active bound to closest silence in inter-word gap (S)">[S] Silence</button>
-                            <button type="button" id="draftPreviewSegBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #86efac; font-size: 0.74rem; cursor: pointer;" title="Preview trimmed speech segment audio">▶ Preview Seg</button>
+                            <button type="button" id="draftTrimLeftBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #e2e8f0; font-size: 0.74rem; cursor: pointer;" title="Trim active transition edge to cursor (L)">[L] Trim</button>
+                            <button type="button" id="draftTrimRightBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #e2e8f0; font-size: 0.74rem; cursor: pointer;" title="Trim end edge to cursor (R)">[R] Trim End</button>
+                            <button type="button" id="draftSnapZeroBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #93c5fd; font-size: 0.74rem; cursor: pointer;" title="Snap active transition edge to zero-crossing in inter-word gap (Z)">[Z] Zero-Cross</button>
+                            <button type="button" id="draftSnapSilenceBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #93c5fd; font-size: 0.74rem; cursor: pointer;" title="Snap active transition edge to closest silence in inter-word gap (S)">[S] Silence</button>
+                            <button type="button" id="draftPreviewSegBtn" style="padding: 0.25rem 0.55rem; border-radius: 5px; border: 1px solid #374151; background: #232838; color: #86efac; font-size: 0.74rem; cursor: pointer;" title="Preview 6s transition audio window">▶ Preview Trans</button>
                         </div>
                         <div style="font-size: 0.7rem; color: #94a3b8; font-family: var(--font-mono);">Space play/pause · ←/→ cursor (+Shift fine) · [] nudge · L/R trim · Z zero · S silence · +/- zoom · Tab next · Enter accept · Esc cancel</div>
                     </div>
 
-                    <!-- Primary Action Buttons (matching mock) -->
+                    <!-- Primary Action Buttons -->
                     <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; margin-top: 0.15rem;">
-                        <button type="button" id="draftAcceptBtn" style="padding: 0.5rem 1.05rem; border-radius: 7px; border: none; background: #16a34a; color: #ffffff; font-weight: 700; font-size: 0.84rem; cursor: pointer;" title="Persist bounds & provenance and rebuild mux + captions (Enter)">Accept Draft</button>
-                        <button type="button" id="draftRebuildBtn" style="padding: 0.5rem 1.05rem; border-radius: 7px; border: none; background: #2563eb; color: #ffffff; font-weight: 700; font-size: 0.84rem; cursor: pointer;" title="Rebuild Draft Baseline mux + captions">Rebuild Mux</button>
+                        <button type="button" id="draftAcceptBtn" style="padding: 0.5rem 1.05rem; border-radius: 7px; border: none; background: #16a34a; color: #ffffff; font-weight: 700; font-size: 0.84rem; cursor: pointer;" title="Save adjusted transition bounds & rebuild mux + captions (Enter)">Accept Draft</button>
+                        <button type="button" id="draftRebuildBtn" style="padding: 0.5rem 1.05rem; border-radius: 7px; border: none; background: #2563eb; color: #ffffff; font-weight: 700; font-size: 0.84rem; cursor: pointer;" title="Rebuild Draft Baseline mux + captions without saving edits">Rebuild Mux</button>
                         <button type="button" id="draftCancelBtn" style="padding: 0.5rem 1.05rem; border-radius: 7px; border: 1px solid #4b5563; background: #374151; color: #f3f4f6; font-weight: 600; font-size: 0.84rem; cursor: pointer;" title="Close without changing plan (Esc)">Cancel</button>
                     </div>
                     <audio id="draftSegPreviewAudio" preload="none" style="display: none;"></audio>
@@ -5655,7 +5647,7 @@
         }
 
         // =========================================================================
-        // Issue 209 Part B: Draft Studio — Mux Video + Audio Waveform Fine-Tuner
+        // Issue 209 / 219: Draft Transition Scalpel — Button Legwork + 6s Windows
         // =========================================================================
         const draftStudioState = {
             clipIdx: null,
@@ -5663,14 +5655,14 @@
             projectId: null,
             data: null,
             speechSegs: [],
-            activeSpeechPos: 0,
-            activeBound: 'start',
+            transitions: [],
+            activeTransPos: 0,
             cursorSourceS: 0,
             zoom: 1.0,
-            snapNote: 'ready',
+            snapNote: 'Ready',
             dirtyBounds: false,
-            pollTimer: null,
-            draftEdits: {}
+            pollTimers: {}, // clipNum -> intervalId (reattachable per clip!)
+            draftEdits: {}  // seg_index -> { start, end, snap_note, override }
         };
 
         const draftStudioOverlay = document.getElementById('draftStudioModalOverlay');
@@ -5682,17 +5674,12 @@
         const draftWarnBanner = document.getElementById('draftWarnBanner');
         const draftLiveCaptionBox = document.getElementById('draftLiveCaptionBox');
         const draftVideoTimeReadout = document.getElementById('draftVideoTimeReadout');
-        const draftStaleBadge = document.getElementById('draftStaleBadge');
-        const draftJobStageBadge = document.getElementById('draftJobStageBadge');
-        const draftVideoCompilingOverlay = document.getElementById('draftVideoCompilingOverlay');
-        const draftVideoCompilingPct = document.getElementById('draftVideoCompilingPct');
-        const draftVideoCompilingMsg = document.getElementById('draftVideoCompilingMsg');
+        const draftSingleStatusPill = document.getElementById('draftSingleStatusPill');
+        const draftEdgeRoleBadge = document.getElementById('draftEdgeRoleBadge');
         const draftAcceptBtn = document.getElementById('draftAcceptBtn');
         const draftRebuildBtn = document.getElementById('draftRebuildBtn');
         const draftCancelBtn = document.getElementById('draftCancelBtn');
         const closeDraftStudioBtn = document.getElementById('closeDraftStudioBtn');
-        const draftBoundStartBtn = document.getElementById('draftBoundStartBtn');
-        const draftBoundEndBtn = document.getElementById('draftBoundEndBtn');
         const draftZoomReadout = document.getElementById('draftZoomReadout');
         const draftOverrideGuardChk = document.getElementById('draftOverrideGuardChk');
         const draftGuardLeftLabel = document.getElementById('draftGuardLeftLabel');
@@ -5708,6 +5695,26 @@
             return `${String(m).padStart(2, '0')}:${r}`;
         }
 
+        function _draftSetStatusPill(kind, text) {
+            if (!draftSingleStatusPill) return;
+            if (kind === 'edited') {
+                draftSingleStatusPill.textContent = text || 'Edited — rebuild needed';
+                draftSingleStatusPill.style.background = 'rgba(245, 158, 11, 0.18)';
+                draftSingleStatusPill.style.borderColor = '#f59e0b';
+                draftSingleStatusPill.style.color = '#fbbf24';
+            } else if (kind === 'error') {
+                draftSingleStatusPill.textContent = text || 'Error';
+                draftSingleStatusPill.style.background = 'rgba(239, 68, 68, 0.18)';
+                draftSingleStatusPill.style.borderColor = '#ef4444';
+                draftSingleStatusPill.style.color = '#fca5a5';
+            } else {
+                draftSingleStatusPill.textContent = text || 'Ready';
+                draftSingleStatusPill.style.background = 'rgba(34, 197, 94, 0.16)';
+                draftSingleStatusPill.style.borderColor = '#22c55e';
+                draftSingleStatusPill.style.color = '#86efac';
+            }
+        }
+
         function _draftShowWarn(msg) {
             if (!draftWarnBanner) return;
             if (!msg) {
@@ -5719,11 +5726,17 @@
             }
         }
 
+        function _draftActiveTransition() {
+            if (!draftStudioState.transitions.length) return null;
+            const pos = Math.max(0, Math.min(draftStudioState.transitions.length - 1, draftStudioState.activeTransPos));
+            draftStudioState.activeTransPos = pos;
+            return draftStudioState.transitions[pos];
+        }
+
         function _draftActiveSpeechSeg() {
-            if (!draftStudioState.speechSegs.length) return null;
-            const pos = Math.max(0, Math.min(draftStudioState.speechSegs.length - 1, draftStudioState.activeSpeechPos));
-            draftStudioState.activeSpeechPos = pos;
-            return draftStudioState.speechSegs[pos];
+            const tr = _draftActiveTransition();
+            if (!tr) return null;
+            return draftStudioState.speechSegs.find(s => s.seg_index === tr.seg_index) || null;
         }
 
         function _draftSegBounds(seg) {
@@ -5731,20 +5744,15 @@
             return {
                 start: ed ? ed.start : seg.start,
                 end: ed ? ed.end : seg.end,
-                snap_note: ed ? ed.snap_note : (seg.precision ? (seg.precision.start_note || 'whisper precision') : 'stored bounds')
+                snap_note: ed ? ed.snap_note : 'Whisper precision'
             };
         }
 
-        function _draftSetActiveBound(bound) {
-            draftStudioState.activeBound = bound === 'end' ? 'end' : 'start';
-            if (draftBoundStartBtn && draftBoundEndBtn) {
-                const isStart = draftStudioState.activeBound === 'start';
-                draftBoundStartBtn.style.background = isStart ? '#1d4ed8' : '#1f2430';
-                draftBoundStartBtn.style.borderColor = isStart ? '#3b82f6' : '#374151';
-                draftBoundEndBtn.style.background = !isStart ? '#1d4ed8' : '#1f2430';
-                draftBoundEndBtn.style.borderColor = !isStart ? '#3b82f6' : '#374151';
-            }
-            renderDraftWaveform();
+        function _draftTransEdgeValue(tr) {
+            const seg = draftStudioState.speechSegs.find(s => s.seg_index === tr.seg_index);
+            if (!seg) return tr.anchor_s;
+            const b = _draftSegBounds(seg);
+            return tr.side === 'start' ? b.start : b.end;
         }
 
         function _draftValidateBoundLocal(seg, side, valS) {
@@ -5770,125 +5778,111 @@
             return { blocked: warns.length > 0 && !override, warnings: warns };
         }
 
-        function _draftSourceToMuxTime(seg, sourceS) {
-            const b = _draftSegBounds(seg);
-            const offsetInSeg = Math.max(0, Math.min(Math.max(0, b.end - b.start), sourceS - b.start));
-            const introDur = (draftStudioState.data && draftStudioState.data.intro_duration) || 2.0;
-            return introDur + (seg.mux_start || 0) + offsetInSeg;
+        function _draftUpdateCompactCaption(clipT) {
+            if (!draftLiveCaptionBox || !draftStudioState.data) return;
+            const lines = draftStudioState.data.caption_lines || [];
+            if (!lines.length) {
+                draftLiveCaptionBox.textContent = 'No captions for this clip';
+                return;
+            }
+            const hit = lines.find(l => clipT >= l.start - 0.15 && clipT <= l.end + 0.15)
+                || lines.reduce((best, l) => (!best || Math.abs(l.start - clipT) < Math.abs(best.start - clipT) ? l : best), null);
+            draftLiveCaptionBox.textContent = hit ? hit.text : '—';
         }
 
         function _draftSyncVideoToCursor() {
-            const seg = _draftActiveSpeechSeg();
-            if (!seg || !draftMuxVideo || !draftMuxVideo.duration || isNaN(draftMuxVideo.duration)) return;
-            const targetClipT = _draftSourceToMuxTime(seg, draftStudioState.cursorSourceS);
+            const tr = _draftActiveTransition();
+            if (!tr || !draftMuxVideo || !draftMuxVideo.duration || isNaN(draftMuxVideo.duration)) return;
+            const edgeS = _draftTransEdgeValue(tr);
+            const delta = draftStudioState.cursorSourceS - edgeS;
+            const targetClipT = Math.max(0, Math.min(draftMuxVideo.duration, (tr.clip_t || 0) + delta));
             if (Math.abs(draftMuxVideo.currentTime - targetClipT) > 0.04) {
-                try { draftMuxVideo.currentTime = Math.max(0, Math.min(draftMuxVideo.duration, targetClipT)); } catch (e) {}
+                try { draftMuxVideo.currentTime = targetClipT; } catch (e) {}
             }
+            _draftUpdateCompactCaption(targetClipT);
         }
 
         function _draftSyncCursorFromVideo() {
             if (!draftStudioState.data || !draftMuxVideo) return;
-            const introDur = draftStudioState.data.intro_duration || 2.0;
-            const muxT = Math.max(0, draftMuxVideo.currentTime - introDur);
+            const clipT = draftMuxVideo.currentTime || 0;
             if (draftVideoTimeReadout) {
-                draftVideoTimeReadout.textContent = `${formatTime(draftMuxVideo.currentTime)} / ${formatTime(draftMuxVideo.duration || 0)}`;
+                draftVideoTimeReadout.textContent = `${formatTime(clipT)} / ${formatTime(draftMuxVideo.duration || 0)}`;
             }
-            for (let i = 0; i < draftStudioState.speechSegs.length; i++) {
-                const s = draftStudioState.speechSegs[i];
-                const b = _draftSegBounds(s);
-                const segDur = Math.max(0.01, b.end - b.start);
-                if (muxT >= s.mux_start && muxT <= s.mux_start + segDur + 0.05) {
-                    if (draftStudioState.activeSpeechPos !== i) {
-                        draftStudioState.activeSpeechPos = i;
-                        renderDraftSegBar();
-                        renderDraftGuardLabels();
-                    }
-                    draftStudioState.cursorSourceS = Math.min(b.end, b.start + Math.max(0, muxT - s.mux_start));
-                    if (draftLiveCaptionBox && s.text) draftLiveCaptionBox.textContent = s.text;
-                    renderDraftWaveform();
-                    return;
-                }
+            _draftUpdateCompactCaption(clipT);
+            const tr = _draftActiveTransition();
+            if (!tr) return;
+            const edgeS = _draftTransEdgeValue(tr);
+            const rel = clipT - (tr.clip_t || 0);
+            if (rel >= -3.05 && rel <= 3.05) {
+                draftStudioState.cursorSourceS = Math.max(tr.win_start, Math.min(tr.win_end, roundMs(edgeS + rel)));
+                renderDraftWaveform();
             }
         }
 
         function renderDraftSegBar() {
-            if (!draftSegBar || !draftStudioState.data) return;
+            if (!draftSegBar || !draftStudioState.transitions) return;
             draftSegBar.innerHTML = '';
-            const allSegs = draftStudioState.data.segments || [];
-            const totalDur = Math.max(0.1, draftStudioState.data.total_mux_duration || 1.0);
-            const activeSeg = _draftActiveSpeechSeg();
-            allSegs.forEach(seg => {
+            const activeTr = _draftActiveTransition();
+            draftStudioState.transitions.forEach((tr, idx) => {
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                const pct = Math.max(10, ((seg.duration || 1) / totalDur) * 100);
-                const isSpeech = seg.type === 'audio';
-                const isActive = activeSeg && activeSeg.seg_index === seg.seg_index;
-                const bg = isSpeech
-                    ? (isActive ? '#2563eb' : '#1d4ed8')
-                    : (String(seg.label || '').toLowerCase().includes('conclusion') ? '#8b5cf6' : '#b45309');
-                btn.style.cssText = `flex: ${pct} 1 0; border: none; border-right: 1px solid #14161d; background: ${bg}; color: #fff; font-size: 0.74rem; font-weight: 700; padding: 0.35rem 0.5rem; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: ${isSpeech ? 'pointer' : 'default'}; outline: ${isActive ? '2px solid #4ade80' : 'none'}; outline-offset: -2px;`;
-                btn.textContent = seg.label;
-                btn.title = `${seg.label} (${seg.duration}s)`;
-                if (isSpeech) {
-                    btn.addEventListener('click', () => {
-                        const pos = draftStudioState.speechSegs.findIndex(s => s.seg_index === seg.seg_index);
-                        if (pos >= 0) {
-                            draftStudioState.activeSpeechPos = pos;
-                            const b = _draftSegBounds(seg);
-                            draftStudioState.cursorSourceS = b.start;
-                            renderDraftSegBar();
-                            renderDraftGuardLabels();
-                            renderDraftWaveform();
-                            _draftSyncVideoToCursor();
-                        }
-                    });
-                }
+                const isActive = activeTr && activeTr.id === tr.id;
+                const isMusic = /music|bluesy|howling|conclusion|outro/i.test(tr.other_label || '');
+                const bg = isActive ? '#2563eb' : (isMusic ? '#3b2b1d' : '#1e293b');
+                btn.style.cssText = `flex: 1 0 auto; border: none; border-right: 1px solid #14161d; background: ${bg}; color: #f8fafc; font-size: 0.74rem; font-weight: 700; padding: 0.38rem 0.65rem; white-space: nowrap; cursor: pointer; outline: ${isActive ? '2px solid #facc15' : 'none'}; outline-offset: -2px;`;
+                btn.textContent = tr.label;
+                btn.title = `${tr.label} (${tr.window_duration || 6}s window around ${tr.anchor_s}s)`;
+                btn.addEventListener('click', () => {
+                    draftStudioState.activeTransPos = idx;
+                    draftStudioState.zoom = 1.0;
+                    draftStudioState.cursorSourceS = _draftTransEdgeValue(tr);
+                    renderDraftSegBar();
+                    renderDraftGuardLabels();
+                    renderDraftWaveform();
+                    _draftSyncVideoToCursor();
+                });
                 draftSegBar.appendChild(btn);
             });
         }
 
         function renderDraftGuardLabels() {
-            const seg = _draftActiveSpeechSeg();
-            if (!seg) return;
-            const p = seg.precision || {};
+            const tr = _draftActiveTransition();
+            if (!tr) return;
+            if (draftEdgeRoleBadge) {
+                draftEdgeRoleBadge.textContent = `${tr.side === 'start' ? 'Start' : 'End'} edge · ${tr.label}`;
+            }
             if (draftGuardLeftLabel) {
-                draftGuardLeftLabel.textContent = p.guard_before ? `guard: "${p.guard_before}"` : 'guard: (edge)';
+                draftGuardLeftLabel.textContent = tr.guard_word ? `guard: "${tr.guard_word}"` : `edge: ${tr.other_label}`;
             }
             if (draftSelectedLabel) {
-                const first = seg.selected_first || '…';
-                const last = seg.selected_last || '…';
-                draftSelectedLabel.textContent = `selected: "${first} … ${last}"`;
+                draftSelectedLabel.textContent = tr.selected_word ? `selected: "${tr.selected_word}"` : `selected: ${tr.seg_label}`;
             }
             if (draftGuardRightLabel) {
-                draftGuardRightLabel.textContent = p.guard_after ? `guard: "${p.guard_after}"` : 'guard: (edge)';
+                draftGuardRightLabel.textContent = `window: ${tr.win_start.toFixed(2)}s–${tr.win_end.toFixed(2)}s (${(tr.win_end - tr.win_start).toFixed(1)}s)`;
             }
-            if (draftLiveCaptionBox) {
-                draftLiveCaptionBox.textContent = seg.text || '(no transcript text for this segment)';
-            }
-            if (seg.alignment_error) {
-                _draftShowWarn(`Whisper precision alignment warning (${seg.label}): ${seg.alignment_error} — stored bounds kept (no acoustic fallback).`);
-            } else if (p.warnings && p.warnings.length) {
-                _draftShowWarn(`${seg.label}: ${p.warnings.join(' · ')}`);
+            if (tr.alignment_error) {
+                _draftShowWarn(`Whisper precision alignment warning (${tr.label}): ${tr.alignment_error} — stored bounds kept (no acoustic fallback).`);
             } else {
                 _draftShowWarn('');
             }
         }
 
-        function _draftViewWindow(seg) {
-            const wf = seg.waveform || { win_start: seg.start - 2, win_end: seg.end + 2 };
-            const fullSpan = Math.max(0.2, wf.win_end - wf.win_start);
+        function _draftViewWindow(tr) {
+            const fullStart = tr.win_start;
+            const fullEnd = tr.win_end;
+            const fullSpan = Math.max(0.2, fullEnd - fullStart);
             const viewSpan = fullSpan / Math.max(1.0, draftStudioState.zoom);
-            const center = draftStudioState.cursorSourceS || seg.start;
+            const center = draftStudioState.cursorSourceS || _draftTransEdgeValue(tr);
             let vStart = center - viewSpan / 2;
             let vEnd = center + viewSpan / 2;
-            if (vStart < wf.win_start) { vStart = wf.win_start; vEnd = Math.min(wf.win_end, vStart + viewSpan); }
-            if (vEnd > wf.win_end) { vEnd = wf.win_end; vStart = Math.max(wf.win_start, vEnd - viewSpan); }
-            return { vStart, vEnd, fullStart: wf.win_start, fullEnd: wf.win_end };
+            if (vStart < fullStart) { vStart = fullStart; vEnd = Math.min(fullEnd, vStart + viewSpan); }
+            if (vEnd > fullEnd) { vEnd = fullEnd; vStart = Math.max(fullStart, vEnd - viewSpan); }
+            return { vStart, vEnd, fullStart, fullEnd };
         }
 
         function renderDraftWaveform() {
-            const seg = _draftActiveSpeechSeg();
-            if (!seg || !draftWaveformCanvas) return;
+            const tr = _draftActiveTransition();
+            if (!tr || !draftWaveformCanvas) return;
             const ctx = draftWaveformCanvas.getContext('2d');
             const W = draftWaveformCanvas.width;
             const H = draftWaveformCanvas.height;
@@ -5896,18 +5890,22 @@
             ctx.fillStyle = '#11131a';
             ctx.fillRect(0, 0, W, H);
 
-            const wf = seg.waveform || { win_start: seg.start - 2, win_end: seg.end + 2, peaks: [] };
-            const { vStart, vEnd } = _draftViewWindow(seg);
+            const wf = tr.waveform || { win_start: tr.win_start, win_end: tr.win_end, peaks: [] };
+            const { vStart, vEnd } = _draftViewWindow(tr);
             const span = Math.max(0.05, vEnd - vStart);
             const xOf = (t) => ((t - vStart) / span) * W;
-            const b = _draftSegBounds(seg);
+            const edgeS = _draftTransEdgeValue(tr);
 
-            ctx.fillStyle = 'rgba(239, 68, 68, 0.10)';
-            const xStart = xOf(b.start);
-            const xEnd = xOf(b.end);
-            if (xStart > 0) ctx.fillRect(0, 0, Math.min(W, xStart), H);
-            if (xEnd < W) ctx.fillRect(Math.max(0, xEnd), 0, W - Math.max(0, xEnd), H);
+            // Shade excluded/guard side of the transition
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+            const xEdge = xOf(edgeS);
+            if (tr.side === 'start') {
+                if (xEdge > 0) ctx.fillRect(0, 0, Math.min(W, xEdge), H);
+            } else {
+                if (xEdge < W) ctx.fillRect(Math.max(0, xEdge), 0, W - Math.max(0, xEdge), H);
+            }
 
+            // Center axis
             ctx.strokeStyle = '#2c3547';
             ctx.lineWidth = 1;
             ctx.beginPath();
@@ -5915,6 +5913,7 @@
             ctx.lineTo(W, H / 2);
             ctx.stroke();
 
+            // Symmetric blue waveform peaks (6s window)
             const peaks = wf.peaks || [];
             if (peaks.length > 0) {
                 const binDur = (wf.win_end - wf.win_start) / peaks.length;
@@ -5930,37 +5929,46 @@
                 }
             }
 
-            ctx.strokeStyle = draftStudioState.activeBound === 'start' ? '#facc15' : '#38bdf8';
+            // Full-height BLUE Whisper reference boundary line
+            const xRef = xOf(tr.whisper_ref_s);
+            ctx.strokeStyle = '#38bdf8';
             ctx.lineWidth = 2;
-            ctx.beginPath(); ctx.moveTo(xStart, 0); ctx.lineTo(xStart, H); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(xRef, 0); ctx.lineTo(xRef, H); ctx.stroke();
 
-            ctx.strokeStyle = draftStudioState.activeBound === 'end' ? '#facc15' : '#38bdf8';
-            ctx.lineWidth = 2;
-            ctx.beginPath(); ctx.moveTo(xEnd, 0); ctx.lineTo(xEnd, H); ctx.stroke();
+            // Full-height YELLOW active editable boundary line
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath(); ctx.moveTo(xEdge, 0); ctx.lineTo(xEdge, H); ctx.stroke();
 
+            // Full-height GREEN playhead cursor line
             const xCur = xOf(draftStudioState.cursorSourceS);
             ctx.strokeStyle = '#4ade80';
-            ctx.lineWidth = 2.5;
+            ctx.lineWidth = 2;
             ctx.beginPath(); ctx.moveTo(xCur, 0); ctx.lineTo(xCur, H); ctx.stroke();
 
-            const cursorMux = Math.max(0, draftStudioState.cursorSourceS - b.start);
+            const relMs = (draftStudioState.cursorSourceS - edgeS);
+            const relSign = relMs >= 0 ? '+' : '';
             if (draftReadoutLine) {
-                draftReadoutLine.textContent = `Cursor ${_draftFmtMs(cursorMux)} • Source ${draftStudioState.cursorSourceS.toFixed(3)}s • Bounds ${b.start.toFixed(3)}s–${b.end.toFixed(3)}s • ${draftStudioState.snapNote || b.snap_note}`;
+                draftReadoutLine.textContent = `Cursor ${_draftFmtMs(Math.max(0, (tr.clip_t || 0) + relMs))} (${relSign}${relMs.toFixed(3)}s) • Source ${draftStudioState.cursorSourceS.toFixed(3)}s • Edge ${edgeS.toFixed(3)}s • ${draftStudioState.snapNote || 'Ready'}`;
             }
             if (draftZoomReadout) draftZoomReadout.textContent = `${draftStudioState.zoom.toFixed(1)}x`;
         }
 
         function _draftApplyBoundEdit(side, newValS, note) {
+            const tr = _draftActiveTransition();
             const seg = _draftActiveSpeechSeg();
-            if (!seg) return false;
+            if (!tr || !seg) return false;
+            const effSide = side || tr.side;
+            // Clamp strictly inside the active 6s transition window (scalpel only!)
+            const clampedS = Math.max(tr.win_start, Math.min(tr.win_end, roundMs(newValS)));
             const cur = _draftSegBounds(seg);
-            const nextStart = side === 'start' ? roundMs(newValS) : cur.start;
-            const nextEnd = side === 'end' ? roundMs(newValS) : cur.end;
+            const nextStart = effSide === 'start' ? clampedS : cur.start;
+            const nextEnd = effSide === 'end' ? clampedS : cur.end;
             if (nextEnd <= nextStart + 0.05) {
                 _draftShowWarn('Cannot invert or collapse segment bounds (< 50ms).');
                 return false;
             }
-            const chk = _draftValidateBoundLocal(seg, side, side === 'start' ? nextStart : nextEnd);
+            const chk = _draftValidateBoundLocal(seg, effSide, clampedS);
             if (chk.blocked) {
                 _draftShowWarn(`Blocked: ${chk.warnings.join(' · ')} — check "Override guard" to force.`);
                 return false;
@@ -5968,24 +5976,22 @@
             draftStudioState.draftEdits[seg.seg_index] = {
                 start: nextStart,
                 end: nextEnd,
-                snap_note: note || 'manual trim',
+                snap_note: note || 'scalpel trim',
                 override: Boolean(draftOverrideGuardChk && draftOverrideGuardChk.checked)
             };
             draftStudioState.dirtyBounds = true;
-            draftStudioState.snapNote = note || 'manual trim';
-            if (draftStaleBadge) draftStaleBadge.style.display = 'inline-block';
+            draftStudioState.snapNote = note || 'scalpel trim';
+            _draftSetStatusPill('edited', 'Edited — rebuild needed');
             _draftShowWarn(chk.warnings.length ? `Override active: ${chk.warnings.join(' · ')}` : '');
             renderDraftWaveform();
             return true;
         }
 
         async function draftSnapActiveBound(mode) {
-            const seg = _draftActiveSpeechSeg();
-            if (!seg || !draftStudioState.projectId) return;
-            const side = draftStudioState.activeBound;
-            const gap = side === 'start' ? (seg.start_gap || [seg.start - 0.3, seg.start]) : (seg.end_gap || [seg.end, seg.end + 0.3]);
-            const cur = _draftSegBounds(seg);
-            const target = side === 'start' ? cur.start : cur.end;
+            const tr = _draftActiveTransition();
+            if (!tr || !draftStudioState.projectId) return;
+            const gap = tr.gap || [tr.win_start, tr.win_end];
+            const target = _draftTransEdgeValue(tr);
             try {
                 const res = await fetch(`/draft-snap?id=${encodeURIComponent(draftStudioState.projectId)}`, {
                     method: 'POST',
@@ -5995,7 +6001,7 @@
                 const d = await res.json();
                 if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
                 draftStudioState.cursorSourceS = d.snapped_s;
-                _draftApplyBoundEdit(side, d.snapped_s, d.note || `${mode} snap`);
+                _draftApplyBoundEdit(tr.side, d.snapped_s, d.note || `${mode} snap`);
                 _draftSyncVideoToCursor();
             } catch (err) {
                 _draftShowWarn(`Snap (${mode}) failed: ${err.message}`);
@@ -6007,80 +6013,136 @@
             const clipIdx = clips.findIndex(c => String(c.num) === String(clipNum));
             const btn = clipIdx >= 0 ? document.getElementById(`playVideoBtn_${clipIdx}`) : null;
             if (job.status === 'running') {
-                window.activeCompilingDrafts[clipNum] = job.progress || 5;
-                if (btn) btn.innerHTML = `⏳ ${job.progress || 5}%`;
-                if (draftRebuildBtn && String(draftStudioState.clipNum) === String(clipNum)) {
-                    draftRebuildBtn.textContent = `⏳ Rebuilding ${job.progress || 5}%`;
-                    draftRebuildBtn.disabled = true;
+                const pct = job.progress || 5;
+                window.activeCompilingDrafts[clipNum] = pct;
+                if (btn) {
+                    btn.innerHTML = `⏳ ${pct}%`;
+                    btn.title = job.stage || `Compiling Draft (${pct}%)`;
                 }
-                if (draftVideoCompilingOverlay && String(draftStudioState.clipNum) === String(clipNum)) {
-                    draftVideoCompilingOverlay.style.display = 'flex';
-                    if (draftVideoCompilingPct) draftVideoCompilingPct.textContent = `${job.progress || 5}%`;
-                    if (draftVideoCompilingMsg) draftVideoCompilingMsg.textContent = job.stage || 'Compiling Draft...';
+            } else if (job.status === 'failed') {
+                delete window.activeCompilingDrafts[clipNum];
+                if (btn) {
+                    btn.innerHTML = '⚠ Draft Err';
+                    btn.title = job.error || 'Draft compile failed';
                 }
             } else {
                 delete window.activeCompilingDrafts[clipNum];
-                if (btn) btn.innerHTML = job.stale ? '📹 Draft ⚠' : '📹 Draft';
-                if (draftRebuildBtn && String(draftStudioState.clipNum) === String(clipNum)) {
-                    draftRebuildBtn.textContent = 'Rebuild Mux';
-                    draftRebuildBtn.disabled = false;
+                if (btn) {
+                    btn.innerHTML = '📹 Draft';
+                    btn.title = 'Inspect Draft Transition Scalpel (mux + 6s transition windows)';
                 }
-                if (draftVideoCompilingOverlay && String(draftStudioState.clipNum) === String(clipNum)) {
-                    draftVideoCompilingOverlay.style.display = 'none';
-                }
-            }
-            if (draftJobStageBadge && String(draftStudioState.clipNum) === String(clipNum)) {
-                draftJobStageBadge.textContent = job.status === 'failed' ? `Failed: ${job.error}` : (job.stage || job.status);
-            }
-            if (draftStaleBadge && String(draftStudioState.clipNum) === String(clipNum)) {
-                draftStaleBadge.style.display = (job.stale || draftStudioState.dirtyBounds) ? 'inline-block' : 'none';
             }
         }
 
-        function _draftStartPolling(projectId, clipNum) {
-            if (draftStudioState.pollTimer) clearInterval(draftStudioState.pollTimer);
-            draftStudioState.pollTimer = setInterval(async () => {
+        async function _draftOpenReadyDialog(projectId, clipIdx, job) {
+            const clip = clips[clipIdx];
+            if (!clip) return;
+            const res = await fetch(`/draft-waveform?id=${encodeURIComponent(projectId)}&num=${encodeURIComponent(clip.num)}`);
+            const payload = await res.json();
+            if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+            if (!payload.transitions || !payload.transitions.length) {
+                throw new Error('No transition windows available for this clip.');
+            }
+            if (!job || !job.video_url) {
+                throw new Error('Draft video URL not ready.');
+            }
+
+            pauseFullEpisodeAudio();
+            pauseClipAudioModal();
+
+            draftStudioState.clipIdx = clipIdx;
+            draftStudioState.clipNum = clip.num;
+            draftStudioState.projectId = projectId;
+            draftStudioState.data = payload;
+            draftStudioState.speechSegs = (payload.segments || []).filter(s => s.type === 'audio');
+            draftStudioState.transitions = payload.transitions || [];
+            draftStudioState.activeTransPos = 0;
+            draftStudioState.draftEdits = {};
+            draftStudioState.dirtyBounds = false;
+            draftStudioState.zoom = 1.0;
+            draftStudioState.snapNote = 'Ready';
+            _draftShowWarn('');
+            if (draftOverrideGuardChk) draftOverrideGuardChk.checked = false;
+
+            const titleEl = document.getElementById('draftStudioTitle');
+            if (titleEl) titleEl.textContent = `Draft — Part ${clip.num}: ${clip.title || 'Clip'}`;
+            _draftSetStatusPill('ready', 'Ready');
+
+            const firstTr = draftStudioState.transitions[0];
+            draftStudioState.cursorSourceS = firstTr ? firstTr.anchor_s : 0;
+
+            if (draftMuxVideo) {
+                draftMuxVideo.src = job.video_url;
+                draftMuxVideo.load();
+            }
+            renderDraftSegBar();
+            renderDraftGuardLabels();
+            renderDraftWaveform();
+            _draftUpdateCompactCaption(firstTr ? (firstTr.clip_t || 0) : 0);
+
+            if (draftStudioOverlay) {
+                draftStudioOverlay.style.display = 'flex';
+                draftStudioOverlay.classList.add('active');
+            }
+        }
+
+        function _draftPollUntilReady(projectId, clipIdx, clipNum, openWhenReady = true) {
+            if (draftStudioState.pollTimers[clipNum]) {
+                clearInterval(draftStudioState.pollTimers[clipNum]);
+            }
+            draftStudioState.pollTimers[clipNum] = setInterval(async () => {
                 try {
                     const res = await fetch(`/draft-status?id=${encodeURIComponent(projectId)}&num=${encodeURIComponent(clipNum)}`);
                     const job = await res.json();
                     _draftUpdateCardButtonPct(clipNum, job);
-                    if (job.status === 'ready') {
-                        clearInterval(draftStudioState.pollTimer);
-                        draftStudioState.pollTimer = null;
-                        if (draftMuxVideo && job.video_url && String(draftStudioState.clipNum) === String(clipNum)) {
-                            draftMuxVideo.src = job.video_url;
-                            draftMuxVideo.load();
+                    if (job.status === 'ready' && job.cache_valid) {
+                        clearInterval(draftStudioState.pollTimers[clipNum]);
+                        delete draftStudioState.pollTimers[clipNum];
+                        if (openWhenReady && activeProjectId === projectId) {
+                            try {
+                                await _draftOpenReadyDialog(projectId, clipIdx, job);
+                            } catch (openErr) {
+                                _draftUpdateCardButtonPct(clipNum, { status: 'failed', error: openErr.message });
+                                updateStateBar(`Draft failed: ${openErr.message}`);
+                            }
                         }
                     } else if (job.status === 'failed') {
-                        clearInterval(draftStudioState.pollTimer);
-                        draftStudioState.pollTimer = null;
-                        _draftShowWarn(`Draft compile failed: ${job.error || 'unknown error'}`);
+                        clearInterval(draftStudioState.pollTimers[clipNum]);
+                        delete draftStudioState.pollTimers[clipNum];
+                        updateStateBar(`Draft failed for Part ${clipNum}: ${job.error || 'unknown error'}`);
                     }
                 } catch (e) {}
-            }, 900);
+            }, 850);
         }
 
         async function triggerDraftRebuild(force = true) {
             if (!draftStudioState.projectId || draftStudioState.clipNum === null) return;
-            _draftShowWarn('');
+            const pid = draftStudioState.projectId;
+            const cIdx = draftStudioState.clipIdx;
+            const cNum = draftStudioState.clipNum;
+            // Close dialog while button owns live % progress; reopen automatically when ready!
+            closeDraftStudioModal();
             try {
-                const res = await fetch(`/draft-start?id=${encodeURIComponent(draftStudioState.projectId)}&num=${encodeURIComponent(draftStudioState.clipNum)}&force=${force ? 'true' : 'false'}`, { method: 'POST' });
+                const res = await fetch(`/draft-start?id=${encodeURIComponent(pid)}&num=${encodeURIComponent(cNum)}&force=${force ? 'true' : 'false'}`, { method: 'POST' });
                 const job = await res.json();
                 if (!res.ok) throw new Error(job.error || `HTTP ${res.status}`);
-                _draftUpdateCardButtonPct(draftStudioState.clipNum, job);
-                if (job.status === 'running') {
-                    _draftStartPolling(draftStudioState.projectId, draftStudioState.clipNum);
-                } else if (job.status === 'ready' && job.video_url && draftMuxVideo) {
-                    draftMuxVideo.src = job.video_url;
-                    draftMuxVideo.load();
+                _draftUpdateCardButtonPct(cNum, job);
+                if (job.status === 'ready' && job.cache_valid) {
+                    await _draftOpenReadyDialog(pid, cIdx, job);
+                } else {
+                    _draftPollUntilReady(pid, cIdx, cNum, true);
                 }
             } catch (err) {
-                _draftShowWarn(`Draft start failed: ${err.message}`);
+                _draftUpdateCardButtonPct(cNum, { status: 'failed', error: err.message });
+                updateStateBar(`Draft rebuild failed: ${err.message}`);
             }
         }
 
         async function acceptDraftChanges() {
             if (!draftStudioState.projectId || draftStudioState.clipNum === null) return;
+            const pid = draftStudioState.projectId;
+            const cIdx = draftStudioState.clipIdx;
+            const cNum = draftStudioState.clipNum;
             const updates = draftStudioState.speechSegs.map(seg => {
                 const b = _draftSegBounds(seg);
                 return {
@@ -6094,18 +6156,19 @@
             });
             try {
                 if (draftAcceptBtn) draftAcceptBtn.disabled = true;
-                const res = await fetch(`/draft-accept?id=${encodeURIComponent(draftStudioState.projectId)}&num=${encodeURIComponent(draftStudioState.clipNum)}`, {
+                const res = await fetch(`/draft-accept?id=${encodeURIComponent(pid)}&num=${encodeURIComponent(cNum)}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ updates, rebuild: true })
                 });
                 const d = await res.json();
                 if (res.status === 409 && d.blocked) {
+                    _draftSetStatusPill('error', 'Error: guard blocked');
                     _draftShowWarn(`Blocked: ${(d.warnings || []).join(' · ')} — check "Override guard" to force.`);
                     return;
                 }
                 if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
-                const clip = clips[draftStudioState.clipIdx];
+                const clip = clips[cIdx];
                 if (clip && clip.segments) {
                     updates.forEach(u => {
                         if (clip.segments[u.seg_index]) {
@@ -6116,11 +6179,13 @@
                     });
                 }
                 draftStudioState.dirtyBounds = false;
+                closeDraftStudioModal();
                 if (d.job) {
-                    _draftUpdateCardButtonPct(draftStudioState.clipNum, d.job);
-                    if (d.job.status === 'running') _draftStartPolling(draftStudioState.projectId, draftStudioState.clipNum);
+                    _draftUpdateCardButtonPct(cNum, d.job);
+                    if (d.job.status === 'running') _draftPollUntilReady(pid, cIdx, cNum, true);
                 }
             } catch (err) {
+                _draftSetStatusPill('error', 'Error');
                 _draftShowWarn(`Accept Draft failed: ${err.message}`);
             } finally {
                 if (draftAcceptBtn) draftAcceptBtn.disabled = false;
@@ -6139,61 +6204,40 @@
         async function openDraftStudioModal(clipIdx) {
             const clip = clips[clipIdx];
             if (!clip || !activeProjectId) return;
-            pauseFullEpisodeAudio();
-            pauseClipAudioModal();
-
-            draftStudioState.clipIdx = clipIdx;
-            draftStudioState.clipNum = clip.num;
-            draftStudioState.projectId = activeProjectId;
-            draftStudioState.draftEdits = {};
-            draftStudioState.dirtyBounds = false;
-            draftStudioState.zoom = 1.0;
-            draftStudioState.snapNote = 'loading waveform & Whisper precision...';
-            _draftShowWarn('');
-            if (draftOverrideGuardChk) draftOverrideGuardChk.checked = false;
-
-            const titleEl = document.getElementById('draftStudioTitle');
-            if (titleEl) titleEl.textContent = `Draft — Part ${clip.num}: ${clip.title || 'Clip'}`;
-            if (draftStudioOverlay) {
-                draftStudioOverlay.style.display = 'flex';
-                draftStudioOverlay.classList.add('active');
-            }
-
+            const pid = activeProjectId;
+            const cNum = clip.num;
             try {
-                const res = await fetch(`/draft-waveform?id=${encodeURIComponent(activeProjectId)}&num=${encodeURIComponent(clip.num)}`);
-                const payload = await res.json();
-                if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
-                draftStudioState.data = payload;
-                draftStudioState.speechSegs = (payload.segments || []).filter(s => s.type === 'audio');
-                draftStudioState.activeSpeechPos = 0;
-                if (draftStudioState.speechSegs.length > 0) {
-                    draftStudioState.cursorSourceS = draftStudioState.speechSegs[0].start;
-                }
-                draftStudioState.snapNote = 'whisper precision ready';
-                renderDraftSegBar();
-                renderDraftGuardLabels();
-                _draftSetActiveBound('start');
+                // Issue 219: Button does legwork; dialog opens ONLY when mux video + transitions + waveform are ready!
+                const stRes = await fetch(`/draft-status?id=${encodeURIComponent(pid)}&num=${encodeURIComponent(cNum)}`);
+                const stJob = await stRes.json();
+                if (!stRes.ok) throw new Error(stJob.error || `HTTP ${stRes.status}`);
 
-                const job = payload.job || {};
-                _draftUpdateCardButtonPct(clip.num, job);
-                if (job.status === 'ready' && job.video_url && !job.stale) {
-                    if (draftMuxVideo) {
-                        draftMuxVideo.src = job.video_url;
-                        draftMuxVideo.load();
-                    }
-                } else if (job.status === 'running') {
-                    _draftStartPolling(activeProjectId, clip.num);
+                if (stJob.status === 'ready' && stJob.cache_valid) {
+                    _draftUpdateCardButtonPct(cNum, stJob);
+                    await _draftOpenReadyDialog(pid, clipIdx, stJob);
+                    return;
+                }
+
+                // Fingerprint changed or not compiled yet: run async Whisper 2nd pass + compile with live % on button!
+                const startRes = await fetch(`/draft-start?id=${encodeURIComponent(pid)}&num=${encodeURIComponent(cNum)}&force=false`, { method: 'POST' });
+                const job = await startRes.json();
+                if (!startRes.ok) throw new Error(job.error || `HTTP ${startRes.status}`);
+                _draftUpdateCardButtonPct(cNum, job);
+                if (job.status === 'ready' && job.cache_valid) {
+                    await _draftOpenReadyDialog(pid, clipIdx, job);
                 } else {
-                    triggerDraftRebuild(false);
+                    updateStateBar(`Compiling Draft for Part ${cNum} (${job.progress || 5}%) — dialog will open when ready`);
+                    _draftPollUntilReady(pid, clipIdx, cNum, true);
                 }
             } catch (err) {
-                _draftShowWarn(`Failed loading Draft waveform: ${err.message}`);
+                _draftUpdateCardButtonPct(cNum, { status: 'failed', error: err.message });
+                updateStateBar(`Draft failed for Part ${cNum}: ${err.message}`);
             }
         }
 
         function handleDraftStudioKeydown(e) {
             if (!draftStudioOverlay || !draftStudioOverlay.classList.contains('active')) return false;
-            const seg = _draftActiveSpeechSeg();
+            const tr = _draftActiveTransition();
             if (e.code === 'Escape') {
                 e.preventDefault();
                 closeDraftStudioModal();
@@ -6212,45 +6256,39 @@
                 }
                 return true;
             }
-            if (!seg) return false;
+            if (!tr) return false;
             const step = e.shiftKey ? 0.01 : 0.1;
-            const nudgeStep = e.shiftKey ? 0.005 : 0.02;
+            const nudgeStep = e.shiftKey ? 0.005 : 0.01;
             if (e.code === 'ArrowLeft') {
                 e.preventDefault();
-                draftStudioState.cursorSourceS = Math.max(0, roundMs(draftStudioState.cursorSourceS - step));
+                draftStudioState.cursorSourceS = Math.max(tr.win_start, roundMs(draftStudioState.cursorSourceS - step));
                 renderDraftWaveform(); _draftSyncVideoToCursor();
                 return true;
             }
             if (e.code === 'ArrowRight') {
                 e.preventDefault();
-                draftStudioState.cursorSourceS = roundMs(draftStudioState.cursorSourceS + step);
+                draftStudioState.cursorSourceS = Math.min(tr.win_end, roundMs(draftStudioState.cursorSourceS + step));
                 renderDraftWaveform(); _draftSyncVideoToCursor();
                 return true;
             }
             if (e.key === '[') {
                 e.preventDefault();
-                const b = _draftSegBounds(seg);
-                const curV = draftStudioState.activeBound === 'start' ? b.start : b.end;
-                _draftApplyBoundEdit(draftStudioState.activeBound, curV - nudgeStep, 'nudged left');
+                _draftApplyBoundEdit(tr.side, _draftTransEdgeValue(tr) - nudgeStep, 'nudged -10ms');
                 return true;
             }
             if (e.key === ']') {
                 e.preventDefault();
-                const b = _draftSegBounds(seg);
-                const curV = draftStudioState.activeBound === 'start' ? b.start : b.end;
-                _draftApplyBoundEdit(draftStudioState.activeBound, curV + nudgeStep, 'nudged right');
+                _draftApplyBoundEdit(tr.side, _draftTransEdgeValue(tr) + nudgeStep, 'nudged +10ms');
                 return true;
             }
             if (e.key === 'l' || e.key === 'L') {
                 e.preventDefault();
-                _draftSetActiveBound('start');
-                _draftApplyBoundEdit('start', draftStudioState.cursorSourceS, 'trimmed left to cursor');
+                _draftApplyBoundEdit(tr.side, draftStudioState.cursorSourceS, 'trimmed to cursor');
                 return true;
             }
             if (e.key === 'r' || e.key === 'R') {
                 e.preventDefault();
-                _draftSetActiveBound('end');
-                _draftApplyBoundEdit('end', draftStudioState.cursorSourceS, 'trimmed right to cursor');
+                _draftApplyBoundEdit('end', draftStudioState.cursorSourceS, 'trimmed end to cursor');
                 return true;
             }
             if (e.key === 'z' || e.key === 'Z') {
@@ -6277,10 +6315,10 @@
             }
             if (e.code === 'Tab') {
                 e.preventDefault();
-                if (draftStudioState.speechSegs.length > 1) {
-                    draftStudioState.activeSpeechPos = (draftStudioState.activeSpeechPos + 1) % draftStudioState.speechSegs.length;
-                    const nxt = _draftActiveSpeechSeg();
-                    if (nxt) draftStudioState.cursorSourceS = _draftSegBounds(nxt).start;
+                if (draftStudioState.transitions.length > 1) {
+                    draftStudioState.activeTransPos = (draftStudioState.activeTransPos + 1) % draftStudioState.transitions.length;
+                    const nxt = _draftActiveTransition();
+                    if (nxt) draftStudioState.cursorSourceS = _draftTransEdgeValue(nxt);
                     renderDraftSegBar(); renderDraftGuardLabels(); renderDraftWaveform(); _draftSyncVideoToCursor();
                 }
                 return true;
@@ -6297,27 +6335,23 @@
         if (draftCancelBtn) draftCancelBtn.addEventListener('click', closeDraftStudioModal);
         if (draftAcceptBtn) draftAcceptBtn.addEventListener('click', acceptDraftChanges);
         if (draftRebuildBtn) draftRebuildBtn.addEventListener('click', () => triggerDraftRebuild(true));
-        if (draftBoundStartBtn) draftBoundStartBtn.addEventListener('click', () => _draftSetActiveBound('start'));
-        if (draftBoundEndBtn) draftBoundEndBtn.addEventListener('click', () => _draftSetActiveBound('end'));
         document.getElementById('draftTrimLeftBtn')?.addEventListener('click', () => {
-            _draftSetActiveBound('start');
-            _draftApplyBoundEdit('start', draftStudioState.cursorSourceS, 'trimmed left to cursor');
+            const tr = _draftActiveTransition();
+            if (tr) _draftApplyBoundEdit(tr.side, draftStudioState.cursorSourceS, 'trimmed to cursor');
         });
         document.getElementById('draftTrimRightBtn')?.addEventListener('click', () => {
-            _draftSetActiveBound('end');
-            _draftApplyBoundEdit('end', draftStudioState.cursorSourceS, 'trimmed right to cursor');
+            _draftApplyBoundEdit('end', draftStudioState.cursorSourceS, 'trimmed end to cursor');
         });
         document.getElementById('draftSnapZeroBtn')?.addEventListener('click', () => draftSnapActiveBound('zero'));
         document.getElementById('draftSnapSilenceBtn')?.addEventListener('click', () => draftSnapActiveBound('silence'));
         document.getElementById('draftPreviewSegBtn')?.addEventListener('click', () => {
-            const seg = _draftActiveSpeechSeg();
-            if (!seg || !draftSegPreviewAudio || !draftStudioState.projectId) return;
-            const b = _draftSegBounds(seg);
+            const tr = _draftActiveTransition();
+            if (!tr || !draftSegPreviewAudio || !draftStudioState.projectId) return;
             pauseFullEpisodeAudio(); pauseClipAudioModal();
             if (draftMuxVideo) draftMuxVideo.pause();
-            draftSegPreviewAudio.src = `/draft-segment-audio?id=${encodeURIComponent(draftStudioState.projectId)}&start=${b.start}&end=${b.end}&t=${Date.now()}`;
+            draftSegPreviewAudio.src = `/draft-segment-audio?id=${encodeURIComponent(draftStudioState.projectId)}&start=${tr.win_start}&end=${tr.win_end}&t=${Date.now()}`;
             draftSegPreviewAudio.load();
-            draftSegPreviewAudio.play().catch(err => _draftShowWarn(`Segment preview failed: ${err.message}`));
+            draftSegPreviewAudio.play().catch(err => _draftShowWarn(`Transition preview failed: ${err.message}`));
         });
         if (draftMuxVideo) {
             draftMuxVideo.addEventListener('play', () => {
@@ -6331,11 +6365,11 @@
         }
         if (draftWaveformCanvas) {
             const _scrubCanvas = (ev) => {
-                const seg = _draftActiveSpeechSeg();
-                if (!seg) return;
+                const tr = _draftActiveTransition();
+                if (!tr) return;
                 const rect = draftWaveformCanvas.getBoundingClientRect();
                 const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-                const { vStart, vEnd } = _draftViewWindow(seg);
+                const { vStart, vEnd } = _draftViewWindow(tr);
                 draftStudioState.cursorSourceS = roundMs(vStart + ratio * (vEnd - vStart));
                 renderDraftWaveform();
                 _draftSyncVideoToCursor();
@@ -7283,9 +7317,10 @@
                 const isCompilingMosaic = Boolean(window.activeCompilingClips && window.activeCompilingClips[clip.num]);
                 const isCompilingDraft = Boolean(window.activeCompilingDrafts && window.activeCompilingDrafts[clip.num]);
 
+                const draftPct = (window.activeCompilingDrafts && window.activeCompilingDrafts[clip.num]) || 0;
                 let videoBtnHtml = isCompilingDraft
-                    ? `<button class="btn btn-mini btn-card-video btn-status-warning" id="playVideoBtn_${index}" style="font-weight:600; cursor: wait;" disabled title="Compiling Draft preview...">⏳ Compiling...</button>`
-                    : `<button class="btn btn-mini btn-card-video btn-status-warning" id="playVideoBtn_${index}" style="font-weight:600;" title="Play 1-click Black Canvas Baseline preview (Intro 2s + Black Canvas Audio Body + Outro 5s)">📹 Draft</button>`;
+                    ? `<button class="btn btn-mini btn-card-video btn-status-warning" id="playVideoBtn_${index}" style="font-weight:600;" title="Compiling Draft (${draftPct}%) — click to reattach">⏳ ${draftPct}%</button>`
+                    : `<button class="btn btn-mini btn-card-video btn-status-warning" id="playVideoBtn_${index}" style="font-weight:600;" title="Inspect Draft Transition Scalpel (mux + 6s transition windows)">📹 Draft</button>`;
                 
                 const activeVisualSource = clip.visual_source || (hasInfographicRender ? 'infographic' : (hasMosaicRender ? 'mosaic' : ''));
                 const isInfographicActive = hasInfographicRender && activeVisualSource === 'infographic';

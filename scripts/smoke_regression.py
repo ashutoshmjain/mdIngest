@@ -541,8 +541,8 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
       return `title="${cap.title}", subtitle="${cap.sub.slice(0, 60)}"`;
     });
 
-    // 7. Issue 209: Cutroom Draft Studio — hub compile, playback, waveform fine-tuner, snap, guard, cancel
-    await runCheck(`Browser: Cutroom Clip ${ep}-${clipNum} Draft compile + waveform fine-tuner`, async () => {
+    // 7. Issue 209 / 219: Cutroom Draft Transition Scalpel — button %, ready-only open, 6s windows, compact captions, single status
+    await runCheck(`Browser: Cutroom Clip ${ep}-${clipNum} Draft Transition Scalpel`, async () => {
       const btnInfo = await evalJs(`(() => {
         const b = document.getElementById('playVideoBtn_${clipNum}');
         return { exists: !!b, text: b ? b.textContent.trim() : '' };
@@ -550,83 +550,96 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
       if (!btnInfo.exists) throw new Error(`Draft button playVideoBtn_${clipNum} missing`);
 
       await evalJs(`document.getElementById('playVideoBtn_${clipNum}').click()`);
-      // Wait for waveform + precision alignment to populate
-      let wfReady = null;
-      for (let i = 0; i < 120; i++) {
-        wfReady = await evalJs(`(() => {
+
+      // Issue 219: Wait for button legwork -> dialog opens ONLY when mux video + transition windows + waveform are all ready!
+      let sawBtnPct = false;
+      let readyState = null;
+      for (let i = 0; i < 180; i++) {
+        readyState = await evalJs(`(() => {
           const ov = document.getElementById('draftStudioModalOverlay');
-          const cs = ov ? getComputedStyle(ov) : null;
-          const segs = document.querySelectorAll('#draftSegBar button').length;
+          const active = ov ? ov.classList.contains('active') : false;
+          const btnTxt = document.getElementById('playVideoBtn_${clipNum}')?.textContent?.trim() || '';
+          const statusPill = document.getElementById('draftSingleStatusPill')?.textContent?.trim() || '';
+          const transBtns = Array.from(document.querySelectorAll('#draftSegBar button')).map(b => b.textContent.trim());
+          const capBox = document.getElementById('draftLiveCaptionBox');
+          const capH = capBox ? Math.round(capBox.getBoundingClientRect().height) : 0;
+          const v = document.getElementById('draftMuxVideo');
           const readout = document.getElementById('draftReadoutLine')?.textContent || '';
-          const sel = document.getElementById('draftSelectedLabel')?.textContent || '';
-          const guardL = document.getElementById('draftGuardLeftLabel')?.textContent || '';
-          const err = document.getElementById('draftWarnBanner')?.textContent || '';
+          const guardR = document.getElementById('draftGuardRightLabel')?.textContent || '';
           return {
-            active: ov ? ov.classList.contains('active') : false,
-            opacity: cs ? cs.opacity : '0',
-            pointerEvents: cs ? cs.pointerEvents : 'none',
-            segs, readout, sel, guardL, err
+            active, btnTxt, statusPill, transBtns, capH, readout, guardR,
+            dur: v && v.duration && !isNaN(v.duration) ? +v.duration.toFixed(2) : 0,
+            readyState: v ? v.readyState : 0
           };
         })()`);
-        if (wfReady.active && wfReady.segs >= 2 && wfReady.readout.includes('Source ')) break;
+        if (readyState.btnTxt.includes('%')) sawBtnPct = true;
+        if (readyState.btnTxt.includes('Err')) {
+          throw new Error(`Draft button reported error: ${readyState.btnTxt}`);
+        }
+        if (readyState.active) {
+          // Assert dialog did NOT open empty!
+          if (readyState.transBtns.length < 2) {
+            throw new Error(`Dialog opened empty (transitions=${readyState.transBtns.length})`);
+          }
+          if (readyState.dur > 10 && readyState.readyState >= 2) break;
+        }
         await sleep(500);
       }
-      if (!wfReady || !wfReady.active || wfReady.opacity !== '1' || wfReady.segs < 2) {
-        throw new Error(`Draft Studio waveform did not load: ${JSON.stringify(wfReady)}`);
+      if (!readyState || !readyState.active || readyState.dur <= 10) {
+        throw new Error(`Draft dialog never reached ready state: ${JSON.stringify(readyState)}`);
+      }
+      if (readyState.statusPill !== 'Ready') {
+        throw new Error(`Expected single status pill 'Ready', got: ${readyState.statusPill}`);
+      }
+      if (!readyState.transBtns.some(t => t.includes('→'))) {
+        throw new Error(`Transition ribbon missing '→' transitions: ${JSON.stringify(readyState.transBtns)}`);
+      }
+      if (!readyState.guardR.includes('6.0s')) {
+        throw new Error(`Expected 6.0s (3s+3s) transition window, got: ${readyState.guardR}`);
+      }
+      if (readyState.capH <= 0 || readyState.capH > 68) {
+        throw new Error(`Caption strip not compact (height=${readyState.capH}px, expected <= 68px)`);
       }
 
-      // Exercise Z (zero-cross snap), S (silence snap), guard block, zoom, Tab
+      // Exercise Z (zero-cross), S (silence), guard blocking, play/pause sync, Cancel
       await evalJs(`document.getElementById('draftSnapZeroBtn').click()`);
-      await sleep(500);
-      const afterZ = await evalJs(`document.getElementById('draftReadoutLine').textContent`);
+      await sleep(400);
       await evalJs(`document.getElementById('draftSnapSilenceBtn').click()`);
-      await sleep(500);
-      const afterS = await evalJs(`document.getElementById('draftReadoutLine').textContent`);
-      // Trigger guard check by attempting to trim start 2s earlier (into guard word)
+      await sleep(400);
+      const editedPill = await evalJs(`document.getElementById('draftSingleStatusPill').textContent.trim()`);
       const guardBlocked = await evalJs(`(() => {
+        const tr = _draftActiveTransition();
         const seg = _draftActiveSpeechSeg();
-        if (!seg || !seg.precision || seg.precision.guard_before_end == null) return 'no-guard';
+        if (!tr || !seg || !seg.precision || seg.precision.guard_before_end == null) return 'no-guard';
         const ok = _draftApplyBoundEdit('start', seg.precision.guard_before_end - 0.5, 'test-guard');
         const warn = document.getElementById('draftWarnBanner').textContent;
         return (!ok && warn.includes('Blocked:')) ? 'blocked-ok' : ('unexpected:' + ok + ':' + warn);
       })()`);
 
-      // Wait for async Draft Baseline video to compile/load and verify playback + pause sync
-      let vidState = null;
-      for (let i = 0; i < 180; i++) {
-        vidState = await evalJs(`(() => {
-          const v = document.getElementById('draftMuxVideo');
-          const stage = document.getElementById('draftJobStageBadge')?.textContent || '';
-          return {
-            src: v ? (v.getAttribute('src') || v.src || '') : '',
-            readyState: v ? v.readyState : 0,
-            dur: v && v.duration && !isNaN(v.duration) ? +v.duration.toFixed(2) : 0,
-            stage
-          };
-        })()`);
-        if (vidState.dur > 10 && vidState.readyState >= 2) break;
-        if (vidState.stage.startsWith('Failed:')) throw new Error(`Draft compile failed: ${vidState.stage}`);
-        await sleep(500);
-      }
-      if (!vidState || vidState.dur <= 10) {
-        throw new Error(`Draft video did not become playable: ${JSON.stringify(vidState)}`);
-      }
-
-      // Play Draft video briefly, pause, verify cursor sync, then Cancel (no plan change!)
       await evalJs(`document.getElementById('draftMuxVideo').play().catch(() => {})`);
-      await sleep(700);
+      await sleep(600);
       await evalJs(`document.getElementById('draftMuxVideo').pause()`);
       await sleep(200);
-      const pausedPlay = await evalJs(`(() => {
-        const v = document.getElementById('draftMuxVideo');
-        return { t: +v.currentTime.toFixed(2), paused: v.paused, readout: document.getElementById('draftReadoutLine').textContent };
-      })()`);
+      const pausedT = await evalJs(`+document.getElementById('draftMuxVideo').currentTime.toFixed(2)`);
       await evalJs(`document.getElementById('draftCancelBtn').click()`);
       await sleep(200);
       const closed = await evalJs(`!document.getElementById('draftStudioModalOverlay').classList.contains('active')`);
-      if (!closed) throw new Error('Draft Studio modal did not close on Cancel');
+      if (!closed) throw new Error('Draft Transition Scalpel did not close on Cancel');
 
-      return `segs=${wfReady.segs}, dur=${vidState.dur}s, guard=${guardBlocked}, Z/S=OK, playSync=${pausedPlay.t}s, cancel=OK`;
+      // Re-click Draft immediately -> unchanged clip MUST open from valid cache fast (< 3s) in Ready state!
+      const tReopen = Date.now();
+      await evalJs(`document.getElementById('playVideoBtn_${clipNum}').click()`);
+      let reopened = false;
+      for (let i = 0; i < 20; i++) {
+        reopened = await evalJs(`document.getElementById('draftStudioModalOverlay').classList.contains('active') && document.getElementById('draftSingleStatusPill').textContent.trim() === 'Ready'`);
+        if (reopened) break;
+        await sleep(200);
+      }
+      const reopenMs = Date.now() - tReopen;
+      await evalJs(`document.getElementById('draftCancelBtn').click()`);
+      if (!reopened) throw new Error('Unchanged clip did not reopen immediately from valid cache');
+
+      return `trans=${readyState.transBtns.length} (6.0s), capH=${readyState.capH}px, dur=${readyState.dur}s, status=Ready->${editedPill}, guard=${guardBlocked}, playSync=${pausedT}s, cacheReopen=${reopenMs}ms, sawPct=${sawBtnPct}`;
     });
 
     // 8. Beats Studio (8001) — episode/clip preview, design state, merge state
