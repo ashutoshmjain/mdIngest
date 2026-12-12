@@ -86,6 +86,21 @@ def get_project_canonical_audio_path(project_dir: str, project_id: str = None, i
                     continue
                 return cand_path
 
+    # 4. Issue 209 Part A: Hub-first fallback for hub-only episodes (dd_hub/inputs/<ep>/ and dd_hub/episodes/<ep>/)
+    try:
+        hub_root = resolve_dd_hub_root()
+        if hub_root and os.path.isdir(hub_root):
+            for sub in (os.path.join("inputs", str(ep_num)), os.path.join("episodes", str(ep_num))):
+                hdir = os.path.join(hub_root, sub)
+                if not os.path.isdir(hdir):
+                    continue
+                for cand_name in [f"{ep_num}.m4a", f"episode_{ep_num}.m4a", "audio.m4a", f"{ep_num}.wav", f"episode_{ep_num}.wav"]:
+                    cand_path = os.path.join(hdir, cand_name)
+                    if os.path.exists(cand_path):
+                        return cand_path
+    except Exception:
+        pass
+
     return None
 
 DDMA_HOME = os.path.dirname(os.path.abspath(__file__))
@@ -1528,18 +1543,21 @@ def mux_clip(
         raise typer.Exit(code=1)
 
     import glob
-    # Derive episode prefix from plan_file path or plan contents if available
-    ep_prefix = None
-    if "episode_" in plan_file:
-        parts = plan_file.split("episode_")
-        if len(parts) > 1:
-            ep_prefix = parts[1].split("/")[0].split("\\")[0]
+    # Derive episode prefix from plan_file path (supports both projects/episode_<N> and dd_hub/episodes/<N>)
+    ep_prefix = _episode_from_plan_path(plan_file)
 
     clean_title = re.sub(r'[:\\/*?<>|"]', '', clip.get("title", ""))
     if ep_prefix:
         search_pattern1 = os.path.join(audio_dir, f"{ep_prefix}-{num}.mp3")
         search_pattern2 = os.path.join(audio_dir, f"{ep_prefix}-{num}-*.mp3")
         audio_files = glob.glob(search_pattern1) + glob.glob(search_pattern2)
+        if not audio_files:
+            hub_clips_dir = hub_working_asset_path(ep_prefix, "")
+            if hub_clips_dir and os.path.isdir(hub_clips_dir):
+                audio_files = (
+                    glob.glob(os.path.join(hub_clips_dir, f"{ep_prefix}-{num}.mp3"))
+                    + glob.glob(os.path.join(hub_clips_dir, f"{ep_prefix}-{num}-*.mp3"))
+                )
     else:
         audio_files = []
 
@@ -2269,11 +2287,7 @@ def compile_clip(
     # Never overwrite `music` with the mid-sting (Bluesy Vibes / Howling) from clip["segments"]!
 
     # 1. Locate the master clip (e.g. clips/245-4.mp4)
-    ep_prefix = None
-    if "episode_" in plan_file:
-        parts = plan_file.split("episode_")
-        if len(parts) > 1:
-            ep_prefix = parts[1].split("/")[0].split("\\")[0]
+    ep_prefix = _episode_from_plan_path(plan_file)
 
     if ep_prefix:
         search_pattern = os.path.join(master_dir, f"{ep_prefix}-{num}.mp4")

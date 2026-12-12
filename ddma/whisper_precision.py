@@ -77,11 +77,30 @@ def _fw_model(model_name):
     return _FW_MODELS[model_name]
 
 
+def _read_wav_float32(wav_path):
+    """Read 16-bit PCM mono WAV as float32 numpy array (bypasses PyAV 19+ metadata_errors)."""
+    import wave
+    import numpy as np
+    with wave.open(wav_path, "rb") as wf:
+        frames = wf.readframes(wf.getnframes())
+        ch = wf.getnchannels()
+    arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    if ch > 1:
+        arr = arr.reshape(-1, ch).mean(axis=1)
+    return arr
+
+
 def whisper_words(wav_path, model_name=MODEL_DEFAULT):
     """Fresh (word, start, end) word timestamps for a short wav context."""
     model = _fw_model(model_name)
     out = []
-    segments_gen, _info = model.transcribe(wav_path, word_timestamps=True)
+    audio_input = wav_path
+    try:
+        if isinstance(wav_path, str) and wav_path.lower().endswith(".wav") and os.path.exists(wav_path):
+            audio_input = _read_wav_float32(wav_path)
+    except Exception:
+        audio_input = wav_path
+    segments_gen, _info = model.transcribe(audio_input, word_timestamps=True)
     for seg in segments_gen:
         for w in (seg.words or []):
             try:

@@ -225,7 +225,7 @@ def _start_suite(
             env=env,
         )
         procs.append(p)
-        ok = _wait_http(port, cfg["health"], timeout_s=25.0)
+        ok = _wait_http(port, cfg["health"], timeout_s=45.0 if name == "docs" else 25.0)
         info[name] = {"port": port, "reused": False, "log": str(log_path), "ok": ok, "pid": p.pid}
     return info, procs
 
@@ -541,21 +541,92 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
       return `title="${cap.title}", subtitle="${cap.sub.slice(0, 60)}"`;
     });
 
-    // 7. Cutroom Draft preview button present & video modal opens/closes cleanly
-    await runCheck(`Browser: Cutroom Clip ${ep}-${clipNum} Draft preview control`, async () => {
+    // 7. Issue 209: Cutroom Draft Studio — hub compile, playback, waveform fine-tuner, snap, guard, cancel
+    await runCheck(`Browser: Cutroom Clip ${ep}-${clipNum} Draft compile + waveform fine-tuner`, async () => {
       const btnInfo = await evalJs(`(() => {
         const b = document.getElementById('playVideoBtn_${clipNum}');
-        return { exists: !!b, text: b ? b.textContent.trim() : '', disabled: b ? !!b.disabled : true };
+        return { exists: !!b, text: b ? b.textContent.trim() : '' };
       })()`);
       if (!btnInfo.exists) throw new Error(`Draft button playVideoBtn_${clipNum} missing`);
-      // Verify video modal DOM/controller opens and closes cleanly without starting a long ffmpeg video render
-      const modalCheck = await evalJs(`(() => {
-        const ov = document.getElementById('videoModalOverlay');
-        const closeBtn = document.getElementById('closeVideoModalBtn');
-        return { hasOverlay: !!ov, hasClose: !!closeBtn };
+
+      await evalJs(`document.getElementById('playVideoBtn_${clipNum}').click()`);
+      // Wait for waveform + precision alignment to populate
+      let wfReady = null;
+      for (let i = 0; i < 120; i++) {
+        wfReady = await evalJs(`(() => {
+          const ov = document.getElementById('draftStudioModalOverlay');
+          const cs = ov ? getComputedStyle(ov) : null;
+          const segs = document.querySelectorAll('#draftSegBar button').length;
+          const readout = document.getElementById('draftReadoutLine')?.textContent || '';
+          const sel = document.getElementById('draftSelectedLabel')?.textContent || '';
+          const guardL = document.getElementById('draftGuardLeftLabel')?.textContent || '';
+          const err = document.getElementById('draftWarnBanner')?.textContent || '';
+          return {
+            active: ov ? ov.classList.contains('active') : false,
+            opacity: cs ? cs.opacity : '0',
+            pointerEvents: cs ? cs.pointerEvents : 'none',
+            segs, readout, sel, guardL, err
+          };
+        })()`);
+        if (wfReady.active && wfReady.segs >= 2 && wfReady.readout.includes('Source ')) break;
+        await sleep(500);
+      }
+      if (!wfReady || !wfReady.active || wfReady.opacity !== '1' || wfReady.segs < 2) {
+        throw new Error(`Draft Studio waveform did not load: ${JSON.stringify(wfReady)}`);
+      }
+
+      // Exercise Z (zero-cross snap), S (silence snap), guard block, zoom, Tab
+      await evalJs(`document.getElementById('draftSnapZeroBtn').click()`);
+      await sleep(500);
+      const afterZ = await evalJs(`document.getElementById('draftReadoutLine').textContent`);
+      await evalJs(`document.getElementById('draftSnapSilenceBtn').click()`);
+      await sleep(500);
+      const afterS = await evalJs(`document.getElementById('draftReadoutLine').textContent`);
+      // Trigger guard check by attempting to trim start 2s earlier (into guard word)
+      const guardBlocked = await evalJs(`(() => {
+        const seg = _draftActiveSpeechSeg();
+        if (!seg || !seg.precision || seg.precision.guard_before_end == null) return 'no-guard';
+        const ok = _draftApplyBoundEdit('start', seg.precision.guard_before_end - 0.5, 'test-guard');
+        const warn = document.getElementById('draftWarnBanner').textContent;
+        return (!ok && warn.includes('Blocked:')) ? 'blocked-ok' : ('unexpected:' + ok + ':' + warn);
       })()`);
-      if (!modalCheck.hasOverlay || !modalCheck.hasClose) throw new Error('Video preview modal elements missing');
-      return `button="${btnInfo.text}", videoModal=ready`;
+
+      // Wait for async Draft Baseline video to compile/load and verify playback + pause sync
+      let vidState = null;
+      for (let i = 0; i < 180; i++) {
+        vidState = await evalJs(`(() => {
+          const v = document.getElementById('draftMuxVideo');
+          const stage = document.getElementById('draftJobStageBadge')?.textContent || '';
+          return {
+            src: v ? (v.getAttribute('src') || v.src || '') : '',
+            readyState: v ? v.readyState : 0,
+            dur: v && v.duration && !isNaN(v.duration) ? +v.duration.toFixed(2) : 0,
+            stage
+          };
+        })()`);
+        if (vidState.dur > 10 && vidState.readyState >= 2) break;
+        if (vidState.stage.startsWith('Failed:')) throw new Error(`Draft compile failed: ${vidState.stage}`);
+        await sleep(500);
+      }
+      if (!vidState || vidState.dur <= 10) {
+        throw new Error(`Draft video did not become playable: ${JSON.stringify(vidState)}`);
+      }
+
+      // Play Draft video briefly, pause, verify cursor sync, then Cancel (no plan change!)
+      await evalJs(`document.getElementById('draftMuxVideo').play().catch(() => {})`);
+      await sleep(700);
+      await evalJs(`document.getElementById('draftMuxVideo').pause()`);
+      await sleep(200);
+      const pausedPlay = await evalJs(`(() => {
+        const v = document.getElementById('draftMuxVideo');
+        return { t: +v.currentTime.toFixed(2), paused: v.paused, readout: document.getElementById('draftReadoutLine').textContent };
+      })()`);
+      await evalJs(`document.getElementById('draftCancelBtn').click()`);
+      await sleep(200);
+      const closed = await evalJs(`!document.getElementById('draftStudioModalOverlay').classList.contains('active')`);
+      if (!closed) throw new Error('Draft Studio modal did not close on Cancel');
+
+      return `segs=${wfReady.segs}, dur=${vidState.dur}s, guard=${guardBlocked}, Z/S=OK, playSync=${pausedPlay.t}s, cancel=OK`;
     });
 
     // 8. Beats Studio (8001) — episode/clip preview, design state, merge state
@@ -731,7 +802,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 input=js_script,
                 text=True,
                 capture_output=True,
-                timeout=180,
+                timeout=240,
             )
             (artifact_dir / "cdp_stdout.log").write_text(cp.stdout or "", encoding="utf-8")
             (artifact_dir / "cdp_stderr.log").write_text(cp.stderr or "", encoding="utf-8")

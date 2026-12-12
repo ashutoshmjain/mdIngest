@@ -2726,6 +2726,176 @@ def discover_projects(projects_dir="projects", hub_root=None):
     return sorted(by_id.values(), key=_sort_key)
 
 
+# ---------------------------------------------------------------------------
+# Issue 209 — Async Draft Baseline compile + Waveform Fine-Tuner backend
+# ---------------------------------------------------------------------------
+_DRAFT_JOBS = {}
+_DRAFT_JOBS_LOCK = threading.Lock()
+
+
+def _resolve_canonical_plan_and_audio(project_id):
+    """Hub-first read-only resolution of canonical plan.json and episode audio.
+
+    Never writes/heals on view and never falls back to stale root plan.json.
+    """
+    ep_num = str(project_id).replace("episode_", "")
+    hub_plan_p, _hub_meta_p = _hub_plan_paths(ep_num)
+    local_plan_p = os.path.join("projects", project_id, "plan.json")
+    if hub_plan_p and os.path.exists(hub_plan_p):
+        plan_path = hub_plan_p
+    elif os.path.exists(local_plan_p):
+        plan_path = local_plan_p
+    else:
+        raise FileNotFoundError(f"Canonical plan.json not found on hub or locally for {project_id}.")
+
+    info_path = os.path.join("projects", project_id, "project_info.json")
+    p_info = {}
+    if os.path.exists(info_path):
+        try:
+            with open(info_path, "r", encoding="utf-8") as f_info:
+                p_info = json.load(f_info)
+        except Exception:
+            p_info = {}
+    else:
+        p_info = _hub_project_info_readonly(ep_num) or {}
+
+    audio_file = get_project_canonical_audio_path(os.path.join("projects", project_id), project_id, p_info)
+    if not audio_file or not os.path.exists(audio_file):
+        audio_file = _resolve_hub_audio_readonly(ep_num)
+    return ep_num, plan_path, p_info, audio_file
+
+
+def _draft_clip_sig(clip, ep_title=""):
+    import hashlib
+    return hashlib.md5(json.dumps({
+        "title": clip.get("title", ""),
+        "ep_title": ep_title,
+        "bridge_text": clip.get("bridge_text", ""),
+        "segments": clip.get("segments", []),
+        "text": clip.get("text", ""),
+        "caption_chunks": clip.get("caption_chunks", []),
+    }, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _draft_job_snapshot(project_id, clip_num):
+    key = (str(project_id), str(clip_num))
+    ep_num = str(project_id).replace("episode_", "")
+    out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
+    has_file = os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000
+    with _DRAFT_JOBS_LOCK:
+        job = dict(_DRAFT_JOBS.get(key) or {})
+
+    # Determine staleness against current canonical plan
+    stale = False
+    try:
+        _ep, plan_path, p_info, _af = _resolve_canonical_plan_and_audio(project_id)
+        with open(plan_path, "r", encoding="utf-8") as pf:
+            pdata = json.load(pf)
+        clip = next((c for c in pdata if str(c.get("num")) == str(clip_num)), None)
+        if clip and job.get("compiled_sig"):
+            ep_title = p_info.get("title") or p_info.get("name") or ""
+            stale = (_draft_clip_sig(clip, ep_title) != job.get("compiled_sig"))
+    except Exception:
+        pass
+
+    if not job:
+        return {
+            "status": "ready" if has_file else "idle",
+            "progress": 100 if has_file else 0,
+            "stage": "Draft ready" if has_file else "Not compiled yet",
+            "video_url": f"/clips/{ep_num}-{clip_num}.mp4?t={int(os.path.getmtime(out_mp4) * 1000)}" if has_file else "",
+            "error": "",
+            "stale": stale,
+        }
+    job["stale"] = stale
+    return job
+
+
+def _start_async_draft_compile(project_id, clip_num, force=False):
+    key = (str(project_id), str(clip_num))
+    ep_num = str(project_id).replace("episode_", "")
+    with _DRAFT_JOBS_LOCK:
+        existing = _DRAFT_JOBS.get(key)
+        if existing and existing.get("status") == "running":
+            return dict(existing)
+        state = {
+            "status": "running",
+            "progress": 5,
+            "stage": "Resolving canonical hub plan & audio...",
+            "video_url": "",
+            "error": "",
+            "stale": False,
+            "started_at": time.time(),
+            "compiled_sig": existing.get("compiled_sig") if existing else "",
+        }
+        _DRAFT_JOBS[key] = state
+
+    def _set(pct, stage, **extra):
+        with _DRAFT_JOBS_LOCK:
+            cur = _DRAFT_JOBS.get(key, {})
+            cur["progress"] = pct
+            cur["stage"] = stage
+            cur.update(extra)
+            _DRAFT_JOBS[key] = cur
+
+    def _worker():
+        try:
+            _ep, plan_path, p_info, audio_file = _resolve_canonical_plan_and_audio(project_id)
+            if not audio_file or not os.path.exists(audio_file):
+                raise FileNotFoundError(f"Episode audio source missing on hub and locally for {project_id}.")
+            with open(plan_path, "r", encoding="utf-8") as pf:
+                pdata = json.load(pf)
+            clip = next((c for c in pdata if str(c.get("num")) == str(clip_num)), None)
+            if not clip:
+                raise ValueError(f"Clip {clip_num} not found in canonical plan {plan_path}.")
+            ep_title = p_info.get("title") or p_info.get("name") or ""
+            sig = _draft_clip_sig(clip, ep_title)
+            out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
+
+            if (not force) and os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000:
+                with _DRAFT_JOBS_LOCK:
+                    prev_sig = (_DRAFT_JOBS.get(key) or {}).get("compiled_sig")
+                if prev_sig == sig:
+                    _set(100, "Draft up to date", status="ready",
+                         video_url=f"/clips/{ep_num}-{clip_num}.mp4?t={int(time.time() * 1000)}",
+                         compiled_sig=sig, stale=False)
+                    return
+
+            _set(25, "Running Whisper precision alignment (cached)...")
+            try:
+                import draft_waveform as _dw
+                _dw.build_mux_timeline_and_waveforms(audio_file, clip, pad_s=2.5, num_bins=64, run_precision=True)
+            except Exception as _pe:
+                print(f"[{project_id}][Clip {clip_num}] Draft precision prewarm note: {_pe}")
+
+            _set(55, "Slicing precision speech & music audio...")
+            cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)]
+            res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
+            if res_cut.returncode != 0:
+                raise RuntimeError(f"Audio slicing failed: {(res_cut.stderr or res_cut.stdout).strip()[:400]}")
+
+            _set(80, "Compiling Draft Baseline mux + captions...")
+            cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path, "--force-draft"]
+            proc = subprocess.run(cmd, capture_output=True, text=True, cwd=".")
+            if proc.returncode != 0:
+                raise RuntimeError(f"Draft compile failed: {(proc.stderr or proc.stdout).strip()[:400]}")
+
+            _set(
+                100,
+                "Draft ready",
+                status="ready",
+                video_url=f"/clips/{ep_num}-{clip_num}.mp4?t={int(time.time() * 1000)}",
+                compiled_sig=sig,
+                stale=False,
+                error="",
+            )
+        except Exception as exc:
+            _set(0, "Failed", status="failed", error=str(exc))
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return dict(state)
+
+
 class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Access-Control-Allow-Origin', '*')
@@ -5203,22 +5373,32 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if not project_id or clip_num is None or str(clip_num).strip() == "":
                     raise Exception("Missing project id or clip number.")
                 
-                plan_path = os.path.join("projects", project_id, "plan.json")
-                if not os.path.exists(plan_path):
-                    plan_path = "plan.json"
-
                 ep_num = project_id.replace('episode_', '')
+                # Issue 209 Part A: hub-first canonical plan + episode audio resolution (no silent root plan.json fallback)
+                hub_plan_p, _hub_meta_p = _hub_plan_paths(ep_num)
+                local_plan_p = os.path.join("projects", project_id, "plan.json")
+                if hub_plan_p and os.path.exists(hub_plan_p):
+                    plan_path = hub_plan_p
+                elif os.path.exists(local_plan_p):
+                    plan_path = local_plan_p
+                else:
+                    raise Exception(f"Canonical plan.json not found on hub or locally for {project_id}.")
+
                 info_path = os.path.join("projects", project_id, "project_info.json")
                 p_info = {}
                 ep_title = "Life, Death and the Lysosome"
                 if os.path.exists(info_path):
                     with open(info_path, "r", encoding="utf-8") as f_info:
                         p_info = json.load(f_info)
-                        if p_info.get("title"):
-                            ep_title = p_info["title"]
-                        elif p_info.get("name"):
-                            ep_title = p_info["name"]
+                else:
+                    p_info = _hub_project_info_readonly(ep_num) or {}
+                if p_info.get("title"):
+                    ep_title = p_info["title"]
+                elif p_info.get("name"):
+                    ep_title = p_info["name"]
                 audio_file = get_project_canonical_audio_path(os.path.join("projects", project_id), project_id, p_info)
+                if not audio_file or not os.path.exists(audio_file):
+                    audio_file = _resolve_hub_audio_readonly(ep_num)
 
                 # Smart signature check to avoid redundant audio slicing or video re-encoding
                 import hashlib, glob
@@ -5265,13 +5445,15 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 except Exception as sig_err:
                     print(f"[{project_id}][Clip {clip_num}] Warning checking cache signatures: {sig_err}")
 
-                # 1. Re-slice fresh audio from plan.json for this clip only if segments changed or MP3 missing
-                if need_audio_cut and audio_file and os.path.exists(audio_file):
+                # 1. Re-slice fresh audio from canonical plan.json for this clip only if segments changed or MP3 missing
+                if need_audio_cut:
+                    if not audio_file or not os.path.exists(audio_file):
+                        raise Exception(f"Episode audio source missing on hub and locally for {project_id} (cannot cut clip {clip_num}).")
                     cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)]
                     print(f"[{project_id}][Clip {clip_num}] Re-slicing fresh audio for Clip {clip_num}: {' '.join(cut_cmd)}")
                     res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
                     if res_cut.returncode != 0:
-                        print(f"[{project_id}][Clip {clip_num}] Warning: Audio re-slicing emitted stderr: {res_cut.stderr}")
+                        raise Exception(f"Audio slicing failed for {project_id} clip {clip_num}: {res_cut.stderr or res_cut.stdout}")
 
                 # 2. Synchronously compile intro card, equalized master body, and outro curiosity card
                 cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path]
@@ -5300,6 +5482,151 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 notify_failure("W3", "compile-clip", f"{project_id} clip {clip_num}: {e}")
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
                 return
+
+        elif parsed_url.path == '/draft-start':
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            force = params.get('force', ['false'])[0].lower() in ('true', '1')
+            try:
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise ValueError("Missing project id or clip number.")
+                st = _start_async_draft_compile(project_id, clip_num, force=force)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps(st).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/draft-snap':
+            project_id = params.get('id', [None])[0]
+            try:
+                content_length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
+                mode = str(body.get('mode') or 'zero').lower()
+                target_s = float(body.get('target_s', 0.0))
+                lo_s = float(body.get('lo_s', target_s))
+                hi_s = float(body.get('hi_s', target_s))
+                _ep, _plan_p, _pinfo, audio_file = _resolve_canonical_plan_and_audio(project_id)
+                if not audio_file or not os.path.exists(audio_file):
+                    raise FileNotFoundError(f"Episode audio missing for {project_id}")
+                import draft_waveform as _dw
+                if mode == 'silence':
+                    res = _dw.snap_silence_in_gap(audio_file, target_s, lo_s, hi_s)
+                else:
+                    res = _dw.snap_zero_crossing_in_gap(audio_file, target_s, lo_s, hi_s)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps(res).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/draft-accept':
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            try:
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise ValueError("Missing project id or clip number.")
+                content_length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
+                updates = body.get('updates') or []
+                rebuild = bool(body.get('rebuild', True))
+
+                _ep, plan_path, _pinfo, audio_file = _resolve_canonical_plan_and_audio(project_id)
+                plan_data = load_plan(project_id, writer="curator")
+                target_clip = next((c for c in plan_data if str(c.get("num")) == str(clip_num)), None)
+                if not target_clip:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+
+                import draft_waveform as _dw
+                segs = target_clip.get("segments") or []
+                blocked_warnings = []
+                for upd in updates:
+                    si = int(upd["seg_index"])
+                    if si < 0 or si >= len(segs) or str(segs[si].get("type") or "") != "audio":
+                        continue
+                    new_start = round(float(upd["start"]), 3)
+                    new_end = round(float(upd["end"]), 3)
+                    if new_end <= new_start + 0.05:
+                        raise ValueError(f"Segment {si}: invalid bounds {new_start:.3f}s..{new_end:.3f}s")
+                    prec_meta = upd.get("precision")
+                    override = bool(upd.get("override", False))
+                    chk_s = _dw.validate_bound_against_guards("start", new_start, prec_meta, override=override)
+                    chk_e = _dw.validate_bound_against_guards("end", new_end, prec_meta, override=override)
+                    if chk_s["blocked"] or chk_e["blocked"]:
+                        blocked_warnings.extend(chk_s["warnings"] + chk_e["warnings"])
+
+                if blocked_warnings:
+                    self.send_response(409)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "blocked": True,
+                        "warnings": blocked_warnings,
+                        "error": "Proposed bounds cross selected words or include guard words. Enable explicit override to force.",
+                    }).encode('utf-8'))
+                    return
+
+                prov_entries = []
+                for upd in updates:
+                    si = int(upd["seg_index"])
+                    if si < 0 or si >= len(segs) or str(segs[si].get("type") or "") != "audio":
+                        continue
+                    new_start = round(float(upd["start"]), 3)
+                    new_end = round(float(upd["end"]), 3)
+                    segs[si]["start"] = new_start
+                    segs[si]["end"] = new_end
+                    segs[si]["duration"] = round(new_end - new_start, 3)
+                    prov_entries.append({
+                        "seg_index": si,
+                        "start": new_start,
+                        "end": new_end,
+                        "override": bool(upd.get("override", False)),
+                        "snap_note": str(upd.get("snap_note") or ""),
+                    })
+
+                target_clip["_precision_provenance"] = {
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "engine": "faster-whisper/large-v3-turbo+waveform-finetuner",
+                    "segments": prov_entries,
+                }
+                # Clear compiled sig so Draft is cleanly marked stale until rebuilt
+                target_clip.pop("_compiled_sig", None)
+                target_clip.pop("_audio_sig", None)
+                save_plan(project_id, plan_data, writer="curator")
+
+                job = _start_async_draft_compile(project_id, clip_num, force=True) if rebuild else _draft_job_snapshot(project_id, clip_num)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "rebuilding": rebuild,
+                    "job": job,
+                    "provenance": target_clip["_precision_provenance"],
+                }).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
 
         elif parsed_url.path == '/publish-clip':
             # Issue 80: per-clip Publish. Locked-gated, scoped git add/commit/push.
@@ -6362,6 +6689,85 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps(projects_list).encode('utf-8'))
             return
             
+        elif parsed_url.path == '/draft-status':
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            try:
+                if not project_id or clip_num is None:
+                    raise ValueError("Missing project id or clip number.")
+                snap = _draft_job_snapshot(project_id, clip_num)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps(snap).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/draft-waveform':
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            run_prec = params.get('precision', ['true'])[0].lower() not in ('false', '0')
+            try:
+                if not project_id or clip_num is None:
+                    raise ValueError("Missing project id or clip number.")
+                _ep, plan_path, _pinfo, audio_file = _resolve_canonical_plan_and_audio(project_id)
+                if not audio_file or not os.path.exists(audio_file):
+                    raise FileNotFoundError(f"Episode audio source missing on hub and locally for {project_id}.")
+                with open(plan_path, "r", encoding="utf-8") as pf:
+                    pdata = json.load(pf)
+                clip = next((c for c in pdata if str(c.get("num")) == str(clip_num)), None)
+                if not clip:
+                    raise ValueError(f"Clip {clip_num} not found in canonical plan.")
+                import draft_waveform as _dw
+                payload = _dw.build_mux_timeline_and_waveforms(
+                    audio_file, clip, pad_s=2.5, num_bins=480, run_precision=run_prec
+                )
+                payload["job"] = _draft_job_snapshot(project_id, clip_num)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/draft-segment-audio':
+            project_id = params.get('id', [None])[0]
+            try:
+                start_s = max(0.0, float(params.get('start', ['0'])[0]))
+                end_s = max(start_s + 0.05, float(params.get('end', [str(start_s + 1.0)])[0]))
+                dur_s = min(180.0, end_s - start_s)
+                _ep, _plan_p, _pinfo, audio_file = _resolve_canonical_plan_and_audio(project_id)
+                if not audio_file or not os.path.exists(audio_file):
+                    self.send_error(404, f"Audio missing for {project_id}")
+                    return
+                res = subprocess.run(
+                    ["ffmpeg", "-hide_banner", "-loglevel", "error",
+                     "-ss", f"{start_s:.4f}", "-t", f"{dur_s:.4f}", "-i", audio_file,
+                     "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1"],
+                    capture_output=True, check=True
+                )
+                self.send_response(200)
+                self.send_header("Content-type", "audio/mpeg")
+                self.send_header("Content-Length", str(len(res.stdout)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(res.stdout)
+            except Exception as e:
+                self.send_error(500, str(e))
+            return
+
         elif parsed_url.path == '/generate-manim-status':
             job_id = params.get('job', [None])[0]
             try:
