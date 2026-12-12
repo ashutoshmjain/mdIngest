@@ -703,16 +703,23 @@ def resolve_segment_end_for_preview(project_id, clip_num, start, end):
             break
     text = ((seg or {}).get("text") or "").strip()
     # resolve against the canonical project audio (episode time base,
-    # same as the segments). No work is triggered.
+    # same as the segments). No work is triggered. Hub-first for hub-only episodes.
     _audio = None
     try:
         _pdir = os.path.join("projects", project_id)
-        with open(os.path.join(_pdir, "project_info.json"),
-                  "r", encoding="utf-8") as _pf:
-            _info = json.load(_pf)
+        _info = {}
+        _info_p = os.path.join(_pdir, "project_info.json")
+        if os.path.exists(_info_p):
+            with open(_info_p, "r", encoding="utf-8") as _pf:
+                _info = json.load(_pf)
+        else:
+            _ep_n = str(project_id).replace("episode_", "")
+            _info = _hub_project_info_readonly(_ep_n) or {}
         _audio = get_project_canonical_audio_path(_pdir, project_id, _info)
         if _audio and not os.path.exists(_audio):
             _audio = None
+        if not _audio:
+            _audio = _resolve_hub_audio_readonly(str(project_id).replace("episode_", ""))
     except Exception:
         _audio = None
     if not text:
@@ -1487,25 +1494,13 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
             print(f"[{project_id}][Clip {clip_num}] Muxing baseline body draft before Mosaic upload...")
             
             os.makedirs("clips", exist_ok=True)
-            plan_file_path = os.path.join("projects", project_id, "plan.json")
-            
-            # Always ensure canonical continuous raw audio source (.m4a) is resolved
-            canonical_audio = get_project_canonical_audio_path(os.path.join("projects", project_id), project_id)
+            # Issue 218: Resolve canonical hub plan + continuous episode audio first (local projects/ is cache only)
+            _ep_r, plan_file_path, _pinfo_r, canonical_audio = _resolve_canonical_plan_and_audio(project_id)
             if canonical_audio and os.path.exists(canonical_audio):
                 audio_path = canonical_audio
                 print(f"[{project_id}][Clip {clip_num}] Using canonical raw audio source: {audio_path}")
-            elif not os.path.exists(audio_path):
-                possible_candidates = [
-                    os.path.join("projects", project_id, f"{ep_num}.m4a"),
-                    os.path.join("projects", project_id, f"{ep_num}.mp3"),
-                    os.path.join("..", "deepDive", "ddma", "projects", project_id, f"{ep_num}.m4a"),
-                    os.path.join("..", "deepDive", "ddma", "projects", project_id, f"{ep_num}.mp3")
-                ]
-                for cand in possible_candidates:
-                    if os.path.exists(cand):
-                        audio_path = cand
-                        print(f"[{project_id}][Clip {clip_num}] Resolved audio source via fallback: {audio_path}")
-                        break
+            elif not audio_path or not os.path.exists(audio_path):
+                raise Exception(f"Canonical episode audio missing on hub and locally for {project_id}.")
 
             # Slice fresh audio clip for this specific clip. Issue 208:
             # the mux-video cut first runs Whisper precision alignment
@@ -1736,7 +1731,7 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
         # Step 6: Automatically stitch Mosaic render into final Master Clip (Intro 2s + Mosaic Body + Outro 5s) & sync to docs/
         print(f"[{project_id}][Clip {clip_num}] Auto-compiling Master Mosaic video with Intro/Outro cards...")
         try:
-            plan_file_path = os.path.join("projects", project_id, "plan.json")
+            _ep_c, plan_file_path, _pi_c, _af_c = _resolve_canonical_plan_and_audio(project_id)
             comp_master_cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_file_path]
             res_comp = subprocess.run(comp_master_cmd, capture_output=True, text=True, cwd=".")
             if res_comp.returncode == 0:
@@ -1843,6 +1838,14 @@ def get_project_canonical_audio_path(project_dir: str, project_id: str = None, i
             cand_path = os.path.join(project_dir, cand_name)
             if os.path.exists(cand_path):
                 return cand_path
+
+    # 4. Issue 218: Hub-first fallback for hub-only episodes (dd_hub/inputs/<ep>/ and dd_hub/episodes/<ep>/)
+    try:
+        hub_audio = _resolve_hub_audio_readonly(ep_num)
+        if hub_audio and os.path.exists(hub_audio):
+            return hub_audio
+    except Exception:
+        pass
 
     return None
 
@@ -5058,6 +5061,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         elif parsed_url.path == '/export-to-mosaic':
             project_id = params.get('id', [None])[0]
             clip_num = params.get('num', [None])[0]
+            dry_run = params.get('dry_run', ['false'])[0].lower() in ('true', '1')
             try:
                 if not project_id or clip_num is None or str(clip_num).strip() == "":
                     raise Exception("Missing project id or clip number.")
@@ -5071,6 +5075,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         post_data = json.loads(body)
                         custom_instructions = post_data.get('directive', '').strip()
                         custom_prompt = post_data.get('prompt', '').strip()
+                        if post_data.get('dry_run') is True:
+                            dry_run = True
                     except Exception:
                         pass
                 
@@ -5084,17 +5090,19 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if not api_key or not agent_id:
                     raise Exception("Mosaic API Key and Agent ID must be configured in System Settings first.")
                 
-                # Retrieve clip text and title from project plan.json
+                # Issue 218: Resolve canonical hub plan + hub project_info + hub audio FIRST.
+                # Local projects/<project_id>/project_info.json is derived cache only, never required.
                 project_dir = os.path.join("projects", project_id)
-                
-                info_path = os.path.join(project_dir, "project_info.json")
-                if not os.path.exists(info_path):
-                    raise Exception(f"project_info.json for project {project_id} not found.")
-                with open(info_path, "r", encoding="utf-8") as f:
-                    info = json.load(f)
-                    
-                # Hub-first plan read (fail loudly when unreachable -- never export from a stale cache).
-                plan = load_plan(project_id, writer="curator")
+                _ep_num_m, plan_path, info, audio_path = _resolve_canonical_plan_and_audio(project_id)
+                if not audio_path or not os.path.exists(audio_path):
+                    raise Exception(f"Canonical episode audio for {project_id} not found on hub or locally.")
+
+                # Hub-first plan read (100% read-only on dry_run so no local projects/ cache is created).
+                if dry_run:
+                    with open(plan_path, "r", encoding="utf-8") as _dpf:
+                        plan = json.load(_dpf)
+                else:
+                    plan = load_plan(project_id, writer="curator")
                 if not isinstance(plan, list) or len(plan) == 0:
                     raise Exception(f"plan for project {project_id} is empty or unreadable from dd_hub.")
 
@@ -5108,7 +5116,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if not target_clip:
                     raise Exception(f"Clip number {clip_num} not found in plan.")
 
-                if not target_clip.get("locked"):
+                is_locked = bool(target_clip.get("locked"))
+                if not is_locked and not dry_run:
                     self.send_response(403)
                     self.send_header("Content-type", "application/json")
                     self.send_header("Access-Control-Allow-Origin", "*")
@@ -5144,6 +5153,31 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         transcript=transcript,
                         custom_instructions=custom_instructions
                     )
+
+                # Issue 218: Read-only dry-run preflight proof — zero paid Mosaic API calls, zero writes!
+                if dry_run:
+                    self.send_response(200)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "success": True,
+                        "dry_run": True,
+                        "paid_call_made": False,
+                        "preflight_ok": True,
+                        "ready_for_confirmation": True,
+                        "project_id": project_id,
+                        "clip_num": int(clip_num),
+                        "title": title,
+                        "locked": is_locked,
+                        "plan_path": plan_path,
+                        "audio_path": audio_path,
+                        "credentials_configured": True,
+                        "prompt_length": len(prompt_content),
+                        "transcript_words": len(transcript.split()),
+                        "segments_count": len(target_clip.get("segments", [])),
+                    }).encode('utf-8'))
+                    return
                 
                 # Check if already running
                 job_key = (project_id, int(clip_num))
@@ -5166,7 +5200,6 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             
                             if status == "completed":
                                 # Resume completed run to download video
-                                audio_path = get_project_canonical_audio_path(project_dir, project_id, info)
                                 segments = target_clip.get("segments", [])
                                 t = threading.Thread(
                                     target=run_mosaic_pipeline,
@@ -5188,7 +5221,6 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 return
                             elif status in ("running", "starting"):
                                 # Resume active run polling
-                                audio_path = get_project_canonical_audio_path(project_dir, project_id, info)
                                 segments = target_clip.get("segments", [])
                                 t = threading.Thread(
                                     target=run_mosaic_pipeline,
@@ -5215,7 +5247,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     except Exception as poll_ex:
                         print(f"[{project_id}][Clip {clip_num}] Warning: Failed to query existing run status: {poll_ex}")
                 
-                # If force rerun, or if the existing run has failed/is missing, clear it in plan.json
+                # If force rerun, or if the existing run has failed/is missing, clear it in hub plan.json
                 if existing_run_id:
                     try:
                         for c in plan:
@@ -5223,14 +5255,12 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 if "mosaic_run_id" in c:
                                     del c["mosaic_run_id"]
                                 break
-                        with open(plan_path, "w", encoding="utf-8") as f:
-                            json.dump(plan, f, indent=4)
-                        print(f"[{project_id}][Clip {clip_num}] Cleared previous mosaic_run_id from plan.json")
+                        save_plan(project_id, plan, writer="curator")
+                        print(f"[{project_id}][Clip {clip_num}] Cleared previous mosaic_run_id from hub plan.json")
                     except Exception as clear_ex:
                         print(f"Warning: Failed to clear mosaic_run_id: {clear_ex}")
 
-                # Load segments and audio source path for automatic draft video generation if needed
-                audio_path = get_project_canonical_audio_path(project_dir, project_id, info)
+                # Segments and canonical hub audio source path for automatic draft video generation
                 segments = target_clip.get("segments", [])
 
                 # Kick off new thread

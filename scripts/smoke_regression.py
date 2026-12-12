@@ -759,6 +759,34 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception as e:
             checks.append(CheckResult(f"API: Cutroom episode_{args.episode} list + HEAD audio", "FAIL", str(e), round(time.monotonic() - t0, 2)))
 
+        # Issue 218: Hub-only Mosaic dry-run preflight (zero paid calls, zero writes)
+        t0 = time.monotonic()
+        try:
+            ep_id = f"episode_{args.episode}"
+            conn_m = http.client.HTTPConnection("127.0.0.1", 8000, timeout=15)
+            conn_m.request(
+                "POST",
+                f"/export-to-mosaic?id={ep_id}&num={args.clip}&dry_run=true",
+                body=b"{}",
+                headers={"Content-Type": "application/json"},
+            )
+            resp_m = conn_m.getresponse()
+            raw_m = resp_m.read()
+            conn_m.close()
+            m_data = json.loads(raw_m.decode("utf-8")) if raw_m else {}
+            if resp_m.status != 200 or not m_data.get("preflight_ok") or m_data.get("paid_call_made") is not False:
+                raise RuntimeError(f"HTTP {resp_m.status}: {m_data}")
+            checks.append(
+                CheckResult(
+                    f"API: Cutroom {ep_id}-{args.clip} Mosaic hub-only preflight (dry_run)",
+                    "PASS",
+                    f"preflight_ok=True, paid_call_made=False, creds={m_data.get('credentials_configured')}, prompt={m_data.get('prompt_length')} chars",
+                    round(time.monotonic() - t0, 2),
+                )
+            )
+        except Exception as e:
+            checks.append(CheckResult(f"API: Cutroom episode_{args.episode}-{args.clip} Mosaic hub-only preflight (dry_run)", "FAIL", str(e), round(time.monotonic() - t0, 2)))
+
         t0 = time.monotonic()
         try:
             st_ep, _, raw_ep = _http_req(8001, "GET", "/api/beats/episodes")
