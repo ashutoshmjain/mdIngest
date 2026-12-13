@@ -75,37 +75,74 @@ def generate_button_block(spotify_url: str, apple_url: str, fountain_url: str) -
     )
     return html
 
-def update_episode_listen_buttons(ep_num: str) -> bool:
-    clean_ep = str(ep_num).replace('.md', '').lstrip('_')
-    md_path = SRC_DIR / f"{clean_ep}.md"
-    if not md_path.exists():
-        print(f"[ERROR] Markdown file {md_path} does not exist.", file=sys.stderr)
-        return False
+def _resolve_episode_listen_urls(clean_ep: str, hub_root: Path = None) -> tuple[dict, bool]:
+    """Read-only: resolve (urls_dict, has_hub_urls) from dd_hub/episodes/<ep>/podcast_urls.json.
 
-    hub_root = resolve_hub_root()
-    urls_file = hub_root / "episodes" / clean_ep / "podcast_urls.json"
+    Per-platform fallback to show URL only when episode URL is absent; never guesses URLs.
+    """
+    hroot = Path(hub_root) if hub_root is not None else resolve_hub_root()
+    urls_file = hroot / "episodes" / clean_ep / "podcast_urls.json"
 
     spotify_url = DEFAULT_FALLBACKS["spotify"]
     apple_url = DEFAULT_FALLBACKS["apple_podcasts"]
     fountain_url = DEFAULT_FALLBACKS["fountain"]
+    has_hub = False
 
     if urls_file.exists():
         try:
             with open(urls_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            platforms = data.get("platforms", {})
-            fallbacks = data.get("fallback_show_urls", {})
-            
+            platforms = data.get("platforms", {}) or {}
+            fallbacks = data.get("fallback_show_urls", {}) or {}
             spotify_url = platforms.get("spotify") or fallbacks.get("spotify") or spotify_url
             apple_url = platforms.get("apple_podcasts") or fallbacks.get("apple_podcasts") or apple_url
             fountain_url = platforms.get("fountain") or fallbacks.get("fountain") or fountain_url
-            print(f"[INFO] Loaded verified URLs from {urls_file}")
+            has_hub = bool(platforms.get("spotify") or platforms.get("apple_podcasts") or platforms.get("fountain"))
         except Exception as e:
             print(f"[WARN] Failed to read {urls_file}: {e}. Retaining fallback show URLs.", file=sys.stderr)
-    else:
-        print(f"[INFO] {urls_file} not found; using generic show fallbacks.")
+    return {
+        "spotify": spotify_url,
+        "apple_podcasts": apple_url,
+        "fountain": fountain_url,
+        "urls_file": str(urls_file),
+    }, has_hub
 
-    new_block = generate_button_block(spotify_url, apple_url, fountain_url)
+
+def check_listen_buttons_status(ep_num: str, src_dir: Path = None, hub_root: Path = None) -> dict:
+    """Read-only status check: compares hub podcast_urls.json against src/<ep>.md (never writes)."""
+    clean_ep = str(ep_num).replace('.md', '').lstrip('_')
+    sdir = Path(src_dir) if src_dir is not None else SRC_DIR
+    md_path = sdir / f"{clean_ep}.md"
+    urls, has_hub = _resolve_episode_listen_urls(clean_ep, hub_root=hub_root)
+    expected_block = generate_button_block(urls["spotify"], urls["apple_podcasts"], urls["fountain"])
+    if not md_path.exists():
+        return {"has_hub_urls": has_hub, "page_has_markers": False, "in_sync": False, "needs_update": False}
+    raw_text = md_path.read_text(encoding="utf-8")
+    has_markers = "<!-- LISTEN_BUTTONS_START -->" in raw_text and "<!-- LISTEN_BUTTONS_END -->" in raw_text
+    in_sync = expected_block in raw_text
+    return {
+        "has_hub_urls": has_hub,
+        "page_has_markers": has_markers,
+        "in_sync": in_sync,
+        "needs_update": bool(has_hub and not in_sync),
+    }
+
+
+def update_episode_listen_buttons(ep_num: str, src_dir: Path = None, hub_root: Path = None) -> bool:
+    clean_ep = str(ep_num).replace('.md', '').lstrip('_')
+    sdir = Path(src_dir) if src_dir is not None else SRC_DIR
+    md_path = sdir / f"{clean_ep}.md"
+    if not md_path.exists():
+        print(f"[ERROR] Markdown file {md_path} does not exist.", file=sys.stderr)
+        return False
+
+    urls, has_hub = _resolve_episode_listen_urls(clean_ep, hub_root=hub_root)
+    if has_hub:
+        print(f"[INFO] Loaded verified URLs from {urls['urls_file']}")
+    else:
+        print(f"[INFO] {urls['urls_file']} not found or empty; using generic show fallbacks.")
+
+    new_block = generate_button_block(urls["spotify"], urls["apple_podcasts"], urls["fountain"])
 
     raw_text = md_path.read_text(encoding="utf-8")
 

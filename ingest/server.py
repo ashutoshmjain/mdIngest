@@ -4795,6 +4795,12 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     platforms_out["fountain"] = fountain_u
                 if yt_u:
                     platforms_out["youtube_music"] = yt_u
+                listen_status = {}
+                try:
+                    from update_listen_buttons import check_listen_buttons_status
+                    listen_status = check_listen_buttons_status(clean_id)
+                except Exception:
+                    listen_status = {}
                 self.send_json({
                     "success": True,
                     "filename": f"{page_stem}.md",
@@ -4802,6 +4808,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "has_podcast_urls": bool(platforms_out),
                     "web_url": web_url,
                     "platforms": platforms_out,
+                    "listen_buttons": listen_status,
                 })
             except Exception as e:
                 self.send_json({
@@ -6262,6 +6269,11 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     sync_episode_clips_and_markdown(ep_num)
                 except Exception as se:
                     print(f"Auto-sync before push warning for {ep_num}: {se}")
+                try:
+                    from update_listen_buttons import update_episode_listen_buttons
+                    update_episode_listen_buttons(ep_num)
+                except Exception as lbe:
+                    print(f"Auto-sync listen buttons before push warning for {ep_num}: {lbe}")
             try:
                 subprocess.run(["git", "add", "src/", "book.toml"], cwd=str(PROD_ROOT), check=True)
                 subprocess.run(["git", "commit", "-m", f"publish: episode {ep_num} via md² cockpit"], cwd=str(PROD_ROOT), check=True)

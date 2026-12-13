@@ -2150,8 +2150,9 @@
                 </div>
 
                 <div class="audio-card">
-                    <div class="studio-title" style="margin-bottom: 0.4rem;">
+                    <div class="studio-title" style="margin-bottom: 0.4rem; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
                         <span>🎧 Episode Listen Buttons</span>
+                        <span id="listen-buttons-sync-badge" style="display: none; font-size: 0.68rem; font-family: var(--font-mono); padding: 0.1rem 0.42rem; border-radius: 999px;"></span>
                     </div>
                     <p style="font-size: 0.72rem; color: var(--text-dark-secondary); margin: 0; line-height: 1.4;">
                         Updates the Spotify, Apple Podcasts, and Fountain.fm buttons in the episode markdown from podcast_urls.json.
@@ -3011,6 +3012,29 @@ if __name__ == '__main__':
                 }
                 const data = await res.json();
                 renderDisseminationPanel(data, titleText);
+                const lbBadge = document.getElementById('listen-buttons-sync-badge');
+                const lbBtn = document.getElementById('btn-update-listen-buttons');
+                const lb = data && data.listen_buttons;
+                if (lbBadge) {
+                    if (lb && lb.needs_update) {
+                        lbBadge.textContent = '⚠ Hub URLs ready';
+                        lbBadge.style.display = 'inline-block';
+                        lbBadge.style.background = 'rgba(245, 158, 11, 0.18)';
+                        lbBadge.style.color = '#b45309';
+                        lbBadge.style.border = '1px solid #f59e0b';
+                        if (lbBtn) lbBtn.textContent = '🎧 Update Listen Buttons (Hub URLs Ready)';
+                    } else if (lb && lb.in_sync && lb.has_hub_urls) {
+                        lbBadge.textContent = '✓ Synced';
+                        lbBadge.style.display = 'inline-block';
+                        lbBadge.style.background = 'rgba(16, 185, 129, 0.14)';
+                        lbBadge.style.color = '#047857';
+                        lbBadge.style.border = '1px solid #10b981';
+                        if (lbBtn) lbBtn.textContent = '🎧 Update Listen Buttons';
+                    } else {
+                        lbBadge.style.display = 'none';
+                        if (lbBtn) lbBtn.textContent = '🎧 Update Listen Buttons';
+                    }
+                }
             } catch (err) {
                 renderDisseminationPanel({ filename, has_podcast_urls: false, platforms: {} }, titleText);
             }
@@ -5303,6 +5327,16 @@ if __name__ == '__main__':
                 const data = await res.json();
                 if (data.success) {
                     showToast(`✅ ${data.message}`);
+                    const lbBadge = document.getElementById('listen-buttons-sync-badge');
+                    const lbBtn = document.getElementById('btn-update-listen-buttons');
+                    if (lbBadge) {
+                        lbBadge.textContent = '✓ Synced';
+                        lbBadge.style.display = 'inline-block';
+                        lbBadge.style.background = 'rgba(16, 185, 129, 0.14)';
+                        lbBadge.style.color = '#047857';
+                        lbBadge.style.border = '1px solid #10b981';
+                    }
+                    if (lbBtn) lbBtn.textContent = '🎧 Update Listen Buttons';
                 } else {
                     showToast(`⚠️ Error: ${data.error || 'Failed to update listen buttons'}`);
                 }
