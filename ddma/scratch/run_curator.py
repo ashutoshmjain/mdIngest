@@ -2759,11 +2759,19 @@ def _resolve_canonical_plan_and_audio(project_id):
     return ep_num, plan_path, p_info, audio_file
 
 
+def _precision_cache_version():
+    try:
+        import whisper_precision as _wp
+        return str(getattr(_wp, "CACHE_VERSION", "v1"))
+    except Exception:
+        return "v1"
+
+
 def _draft_clip_sig(clip, ep_title=""):
-    """Issue 224: Hash ONLY the canonical INPUTS to Draft compile (never the
-    generated output `caption_chunks`, which `compile-clip` writes back into
-    plan.json and previously invalidated the signature on the very first run,
-    causing Draft to require two clicks!)."""
+    """Issue 224 + Issue 227: Hash ONLY the canonical INPUTS to Draft compile
+    plus whisper_precision.CACHE_VERSION (so upgrading precision tail-polish
+    automatically invalidates stale pre-upgrade -draft.mp4 caches instead of
+    serving old audio or stalling /draft-waveform on a cold cache miss)."""
     import hashlib
     return hashlib.md5(json.dumps({
         "title": clip.get("title", ""),
@@ -2772,17 +2780,18 @@ def _draft_clip_sig(clip, ep_title=""):
         "segments": clip.get("segments", []),
         "excisions": clip.get("excisions", []),
         "text": clip.get("text", ""),
+        "precision_version": _precision_cache_version(),
     }, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _precision_input_sig(clip):
-    """Issue 224: Shared Whisper 2nd-pass input signature across Audio dialog and
-    Draft. When segments + excisions are unchanged after Audio Whisper Precision,
-    Draft reuses that precision result instead of rerunning Whisper."""
+    """Issue 224 + Issue 227: Shared Whisper 2nd-pass input signature across
+    Audio dialog and Draft (includes whisper_precision.CACHE_VERSION)."""
     import hashlib
     return hashlib.md5(json.dumps({
         "segments": clip.get("segments", []),
         "excisions": clip.get("excisions", []),
+        "precision_version": _precision_cache_version(),
     }, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -6982,7 +6991,9 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         elif parsed_url.path == '/draft-waveform':
             project_id = params.get('id', [None])[0]
             clip_num = params.get('num', [None])[0]
-            run_prec = params.get('precision', ['true'])[0].lower() not in ('false', '0')
+            # Issue 227: Viewing / opening a ready Draft dialog MUST be read-only & fast
+            # (never synchronously run Whisper on the HTTP request thread by default!).
+            run_prec = params.get('precision', ['false'])[0].lower() in ('true', '1')
             try:
                 if not project_id or clip_num is None:
                     raise ValueError("Missing project id or clip number.")

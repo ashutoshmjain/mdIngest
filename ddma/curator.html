@@ -6389,10 +6389,27 @@
             const clip = clips[clipIdx];
             if (!clip) return;
             draftStudioState.openingInFlight = draftStudioState.openingInFlight || {};
-            if (draftStudioState.openingInFlight[clip.num]) return;
+            if (draftStudioState.openingInFlight[clip.num]) {
+                // Issue 227: Never silently swallow clicks — show visible feedback while opening
+                updateStateBar(`Opening Draft for Part ${clip.num} — loading waveform...`);
+                return;
+            }
             draftStudioState.openingInFlight[clip.num] = true;
+            const btn = document.getElementById(`playVideoBtn_${clipIdx}`);
+            if (btn) {
+                btn.innerHTML = '⏳ Opening...';
+                btn.title = 'Loading Draft transitions & waveform...';
+            }
+            updateStateBar(`Opening Draft for Part ${clip.num} — loading waveform...`);
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 25000);
             try {
-                const res = await fetch(`/draft-waveform?id=${encodeURIComponent(projectId)}&num=${encodeURIComponent(clip.num)}`);
+                // Issue 227: Always pass precision=false when opening an already-compiled Draft
+                // so viewing never blocks synchronously on Whisper.
+                const res = await fetch(
+                    `/draft-waveform?id=${encodeURIComponent(projectId)}&num=${encodeURIComponent(clip.num)}&precision=false`,
+                    { signal: ctrl.signal }
+                );
                 const payload = await res.json();
                 if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
                 if (!payload.transitions || !payload.transitions.length) {
@@ -6440,7 +6457,17 @@
                     draftStudioOverlay.style.display = 'flex';
                     draftStudioOverlay.classList.add('active');
                 }
+                _draftUpdateCardButtonPct(clip.num, { status: 'ready' });
+                updateStateBar(`Draft open for Part ${clip.num}`);
+            } catch (openErr) {
+                const msg = openErr && openErr.name === 'AbortError'
+                    ? 'Timed out loading Draft waveform (25s) — click Draft to retry'
+                    : (openErr && openErr.message ? openErr.message : String(openErr));
+                _draftUpdateCardButtonPct(clip.num, { status: 'failed', error: msg });
+                updateStateBar(`Draft failed for Part ${clip.num}: ${msg}`);
+                throw new Error(msg);
             } finally {
+                clearTimeout(timer);
                 delete draftStudioState.openingInFlight[clip.num];
             }
         }
@@ -6530,6 +6557,12 @@
             if (!clip || !activeProjectId) return;
             const pid = activeProjectId;
             const cNum = clip.num;
+            // Issue 227: Immediate visible feedback on first click — silent no-op forbidden
+            const clickBtn = document.getElementById(`playVideoBtn_${clipIdx}`);
+            if (clickBtn && !(window.activeCompilingDrafts && window.activeCompilingDrafts[cNum])) {
+                clickBtn.innerHTML = '⏳ Checking...';
+            }
+            updateStateBar(`Checking Draft status for Part ${cNum}...`);
             try {
                 const stRes = await fetch(`/draft-status?id=${encodeURIComponent(pid)}&num=${encodeURIComponent(cNum)}`);
                 const stJob = await stRes.json();
