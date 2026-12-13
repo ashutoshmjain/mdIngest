@@ -2960,9 +2960,11 @@ def _start_async_draft_compile(project_id, clip_num, force=False, skip_whisper=F
                 _set(35, "Reusing cached Whisper precision bounds...", stage_label="Whisper ✓")
 
             _set(55, "Slicing repaired speech & music audio...", stage_label="Audio")
+            # Issue 226: NEVER pass --skip-precision to ddma.py cut on Draft!
+            # whisper_precision.apply_precision_to_segments() already hits its <50ms
+            # per-segment disk cache (zero redundant Whisper run!) AND applies the
+            # tail-polished precision cut bounds instead of reverting to raw stored bounds.
             cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)]
-            if skip_whisper or reused_precision or _read_precision_sig(ep_num, clip_num) == prec_sig:
-                cut_cmd.append("--skip-precision")
             res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
             if res_cut.returncode != 0:
                 raise RuntimeError(f"Audio slicing failed: {(res_cut.stderr or res_cut.stdout).strip()[:400]}")

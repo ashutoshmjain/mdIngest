@@ -230,7 +230,108 @@ def polish_in_gap(audio_path, bound, lo, hi):
         return round(bound, 3), False, "snap failed (%s): kept bound" % str(e)[:80]
 
 
-CACHE_VERSION = "v2-polish-prefers-bound"
+def polish_end_for_phoneme_tail(audio_path, whisper_end, guard_after_start=None,
+                                max_extend_s=0.30, guard_margin_s=0.020):
+    """Issue 226: Cheap local RMS energy tail polish strictly inside the post-word
+    guard gap [whisper_end .. guard_after_start - guard_margin_s].
+
+    Whisper remains the sole word-identity authority; this helper ONLY extends
+    whisper_end past a trailing low-energy phoneme (e.g. plosive stop-closure +
+    release like 'reality' -> '-ty', '-s', '-t', '-k') when audio energy stays
+    above noise floor inside the guard gap, then snaps to a nearby zero-crossing.
+    Never crosses into guard_after_start. Runs in ~10-15ms (local 0.5s slice).
+    Returns (cut_end, moved, note).
+    """
+    import numpy as np
+    f_end = float(whisper_end)
+    if guard_after_start is not None:
+        hard_limit = float(guard_after_start) - float(guard_margin_s)
+    else:
+        hard_limit = f_end + float(max_extend_s)
+    search_limit = min(hard_limit, f_end + float(max_extend_s))
+    if search_limit <= f_end + 0.015:
+        return round(f_end, 3), False, "guard gap <= 15ms: kept Whisper end"
+
+    sr = 16000
+    pre_s = 0.15
+    win_start = max(0.0, f_end - pre_s)
+    win_dur = max(0.10, (search_limit + 0.04) - win_start)
+    try:
+        raw = subprocess.check_output(
+            [
+                "ffmpeg", "-v", "error",
+                "-ss", f"{win_start:.3f}", "-t", f"{win_dur:.3f}",
+                "-i", str(audio_path),
+                "-ac", "1", "-ar", str(sr), "-f", "f32le", "-",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        pcm = np.frombuffer(raw, dtype=np.float32)
+    except Exception as e:
+        return polish_in_gap(audio_path, f_end, f_end, search_limit)
+
+    if len(pcm) < int(0.05 * sr):
+        return polish_in_gap(audio_path, f_end, f_end, search_limit)
+
+    hop = int(0.010 * sr)   # 10ms frames
+    frame = int(0.020 * sr) # 20ms RMS window
+    n_frames = max(1, (len(pcm) - frame) // hop + 1)
+    dbs = []
+    times = []
+    for k in range(n_frames):
+        i0 = k * hop
+        seg = pcm[i0:i0 + frame]
+        rms = float(np.sqrt(np.mean(seg * seg))) if len(seg) else 0.0
+        dbs.append(20.0 * np.log10(max(rms, 1e-9)))
+        times.append(win_start + (i0 + frame * 0.5) / float(sr))
+
+    pre_dbs = [d for t, d in zip(times, dbs) if (f_end - pre_s) <= t <= f_end]
+    post_dbs = [d for t, d in zip(times, dbs) if f_end < t <= search_limit]
+    if not post_dbs:
+        return round(f_end, 3), False, "no post-word frames: kept Whisper end"
+
+    ref_db = float(np.percentile(pre_dbs, 80)) if pre_dbs else -24.0
+    floor_db = float(np.percentile(post_dbs, 15))
+    # Threshold catches low-energy trailing phonemes (-33..-44 dB) while ignoring room floor (-50..-65 dB)
+    tail_db = max(floor_db + 8.0, ref_db - 24.0)
+    tail_db = max(-46.0, min(-28.0, tail_db))
+
+    # Walk forward from f_end; allow a <=50ms plosive stop-closure dip (e.g. /t/ in 'reality')
+    # before rejecting sustained silence.
+    last_voiced_t = f_end
+    silent_run_ms = 0
+    max_dip_ms = 50
+    for t, d in zip(times, dbs):
+        if t < f_end:
+            continue
+        if t > search_limit:
+            break
+        if d >= tail_db:
+            last_voiced_t = t
+            silent_run_ms = 0
+        else:
+            silent_run_ms += 10
+            if silent_run_ms > max_dip_ms:
+                break
+
+    if last_voiced_t > f_end + 0.005:
+        target_end = min(search_limit, last_voiced_t + 0.030)
+        snapped, moved, _ = polish_in_gap(
+            audio_path, target_end, target_end, min(search_limit, target_end + 0.025)
+        )
+        final_end = round(min(search_limit, max(target_end, snapped)), 3)
+        return (
+            final_end,
+            True,
+            f"tail-rms polish +{final_end - f_end:.3f}s (ref={ref_db:.1f}dB, floor={floor_db:.1f}dB, thr={tail_db:.1f}dB)",
+        )
+
+    # Even if no energy extended past f_end, polish cleanly in the gap without clipping
+    return polish_in_gap(audio_path, f_end, f_end, search_limit)
+
+
+CACHE_VERSION = "v3-tail-rms-polish"
 
 def _disk_cache_key(audio_path, start, end, model_name, text):
     try:
@@ -332,16 +433,16 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
             warnings.append("no guard word before selection (context edge)")
         start_note = note
         if g_after_start is not None and f_end < g_after_start:
-            cut_end, moved_e, note_e = polish_in_gap(
-                audio_path, f_end, f_end, g_after_start)
+            cut_end, moved_e, note_e = polish_end_for_phoneme_tail(
+                audio_path, f_end, g_after_start)
         elif g_after_start is not None:
             cut_end, moved_e, note_e = round(f_end, 3), False, \
                 "no post-gap: kept Whisper end"
             warnings.append("selected end touches guard word %r"
                             % g_after.get("word"))
         else:
-            hi = f_end + 0.5
-            cut_end, moved_e, note_e = polish_in_gap(audio_path, f_end, f_end, hi)
+            cut_end, moved_e, note_e = polish_end_for_phoneme_tail(
+                audio_path, f_end, None)
             warnings.append("no guard word after selection (context edge)")
         end_note = note_e
         out = {
@@ -440,10 +541,10 @@ def apply_precision_to_segments(segments, audio_path, texts=None,
         g = "guard<%s|%s>" % (r["guard_before"], r["guard_after"])
         reports.append(
             "%s: seg %d stored %.2f-%.2f -> whisper %.3f-%.3f "
-            "(delta %+0.3f/%+0.3f) cut %.3f-%.3f [%s conf=%s %s]%s" % (
+            "(delta %+0.3f/%+0.3f) cut %.3f-%.3f [%s conf=%s %s | end=%s]%s" % (
                 label, i, s_start, s_end, r["fresh_start"], r["fresh_end"],
                 r["delta_start"], r["delta_end"], r["cut_start"], r["cut_end"],
-                g, r["confidence"], r["how"],
+                g, r["confidence"], r["how"], r.get("end_note", ""),
                 (" cached" if r.get("cached") else "")))
         for w in (r.get("warnings") or []):
             warns.append("%s: seg %d: %s" % (label, i, w))
