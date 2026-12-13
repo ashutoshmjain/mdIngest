@@ -1551,7 +1551,8 @@ def mux_clip(
     num: int = typer.Option(..., help="Clip number to mux"),
     plan_file: str = typer.Option("plan.json", help="Path to plan JSON file"),
     audio_dir: str = typer.Option("clips", help="Directory containing cut audio clips"),
-    out_dir: str = typer.Option("clips", help="Output directory for video")
+    out_dir: str = typer.Option("clips", help="Output directory for video"),
+    out_name: Optional[str] = typer.Option(None, help="Optional explicit output filename (local derived cache only; never overwrites hub master)")
 ):
     """
     Mux a specific clip automatically into a solid black square draft video for Mosaic.
@@ -1613,12 +1614,14 @@ def mux_clip(
     episode = ep_prefix if ep_prefix else base_name.split("-")[0]
 
     os.makedirs(out_dir, exist_ok=True)
-    out_filename = f"{episode}-{num}.mp4"
-    try:
-        out_path, cache_out_path = resolve_working_asset_output(plan_file, out_dir, out_filename)
-    except RuntimeError as ex_hub:
-        typer.echo(f"Error: hub working-asset write FAILED LOUDLY (no local-only write): {ex_hub}", err=True)
-        raise typer.Exit(code=1)
+    if out_name:
+        out_filename = os.path.basename(out_name)
+        out_path = os.path.join(out_dir, out_filename)
+        cache_out_path = None
+    else:
+        out_filename = f"{episode}-{num}-mux-body.mp4"
+        out_path = os.path.join(out_dir, out_filename)
+        cache_out_path = None
 
     typer.echo(f"Found audio: {audio_path}")
     typer.echo(f"Muxing into black square draft: {out_path}...")
@@ -1780,16 +1783,139 @@ def format_ass_time(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+def _is_packaged_vertical_master(video_path: str) -> Tuple[bool, str]:
+    """Issue 222 anti-recursion guard: detect if video_path is an already-packaged
+    1080x1920 vertical master (with burned host strip/captions/footer) or a Draft
+    preview mux. A packaged master must NEVER be used as Mosaic input or compile body.
+    """
+    if not video_path or not os.path.exists(video_path):
+        return False, ""
+    bname = os.path.basename(video_path).lower()
+    if bname.endswith("-draft.mp4") or bname.endswith("-mosaic.mp4"):
+        return True, f"filename '{bname}' is a packaged/draft variant, not a raw Mosaic body"
+    if re.match(r"^\d+-\d+\.mp4$", bname):
+        return True, f"filename '{bname}' is the generic packaged master slot, not a raw Mosaic body"
+    try:
+        p = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "format_tags=comment:stream=width,height",
+                "-of", "json", video_path,
+            ],
+            capture_output=True, text=True, timeout=15,
+        )
+        if p.returncode == 0 and p.stdout.strip():
+            d = json.loads(p.stdout)
+            comment = str((d.get("format") or {}).get("tags", {}).get("comment", ""))
+            if "ddma_packaged_master=1" in comment:
+                return True, f"metadata comment marks '{bname}' as an already-packaged vertical master"
+            streams = d.get("streams") or []
+            if streams:
+                w = int(streams[0].get("width") or 0)
+                h = int(streams[0].get("height") or 0)
+                if w == 1080 and h == 1920:
+                    return True, f"dimensions {w}x{h} indicate an already-packaged vertical 9:16 master"
+    except Exception:
+        pass
+    return False, ""
+
+
+def _apply_excisions_to_words_by_segment(
+    segments: list,
+    all_ep_words: list,
+    clip_excisions: Optional[list] = None,
+) -> list:
+    """Map episode words into clip body timeline [0..body_duration], applying any
+    Draft transition excisions per segment:
+    - Words whose source interval is excised (midpoint outside surviving pieces or
+      <50% surviving duration) are dropped.
+    - Partially overlapping edge words are trimmed to the surviving piece.
+    - Downstream words in the same segment and all later segments shift left by the
+      exact excised duration (including the 5ms interior crossfade join offset).
+    """
+    excisions = clip_excisions or []
+    try:
+        import draft_waveform as _dw_cap
+    except Exception:
+        _dw_cap = None
+
+    words = []
+    t_cursor = 0.0
+    for idx, s in enumerate(segments):
+        dur = float(s.get("duration", 0.0))
+        if s.get("type") == "audio":
+            s_start = float(s.get("start", 0.0))
+            s_end = float(s.get("end", 0.0))
+            eff_dur = s_end - s_start if s_end > s_start else dur
+            if idx > 0 and segments[idx - 1].get("type") == "music":
+                cf = float(segments[idx - 1].get("crossfade", 1.0))
+                t_speech_start = max(0.0, t_cursor - cf)
+            else:
+                t_speech_start = t_cursor
+
+            seg_exc = [ex for ex in excisions if int(ex.get("seg_index", -1)) == idx]
+            if seg_exc and _dw_cap is not None:
+                pieces = _dw_cap.subtract_excisions_from_interval(s_start, s_end, seg_exc)
+            else:
+                pieces = [(s_start, s_end)]
+            if not pieces:
+                pieces = []
+
+            piece_offset = 0.0
+            for p_idx, (p_a, p_b) in enumerate(pieces):
+                p_dur = max(0.0, p_b - p_a)
+                if p_idx > 0:
+                    # Match ddma.py cut 5ms interior anti-click crossfade
+                    piece_offset = max(0.0, piece_offset - 0.005)
+                for w in all_ep_words:
+                    ws = float(w.get("start", 0.0))
+                    we = float(w.get("end", ws))
+                    w_dur = max(0.01, we - ws)
+                    w_mid = (ws + we) / 2.0
+                    # Check if word overlaps this surviving piece
+                    ov_s = max(ws, p_a)
+                    ov_e = min(we, p_b)
+                    if ov_e <= ov_s:
+                        continue
+                    ov_dur = ov_e - ov_s
+                    # Keep word iff its midpoint lies in this surviving piece OR >=50% of it survives
+                    if not (p_a <= w_mid <= p_b or (ov_dur / w_dur) >= 0.5):
+                        continue
+                    rel_s = max(0.0, ov_s - p_a)
+                    rel_e = min(p_dur, max(rel_s + 0.04, ov_e - p_a))
+                    w_txt = str(w.get("word", "")).strip()
+                    if w_txt:
+                        words.append({
+                            "word": w_txt,
+                            "start": round(t_speech_start + piece_offset + rel_s, 2),
+                            "end": round(t_speech_start + piece_offset + rel_e, 2),
+                            "_src_start": round(ov_s, 3),
+                            "_src_end": round(ov_e, 3),
+                        })
+                piece_offset += p_dur
+            t_cursor = t_speech_start + (piece_offset if pieces else 0.0)
+        elif s.get("type") == "music":
+            silence_front = float(s.get("silence_before", s.get("gap", 0.2)))
+            t_cursor = t_cursor + silence_front + dur
+    return words
+
+
 def extract_clip_words(clip: dict, plan_file: str, audio_path: Optional[str] = None, force_whisper: bool = False, no_transcribe: bool = False) -> list:
     """
     Extract word-level timestamps in rendered clip body coordinates (0..body_duration).
     Issue 198: no_transcribe=True skips every transcription branch; words
     come from transcription.json mapping only, or []. Compile never sets it.
+    Issue 222: includes clip['excisions'] in _audio_sig and drops/trims/shifts words
+    overlapping Draft excisions so captions stay in lockstep with repaired audio.
     Uses faster-whisper large-v3-turbo when force_whisper=True or when transcription.json is absent,
     and caches on clip['_caption_words'] keyed by _audio_sig.
     """
     import hashlib
-    audio_sig = hashlib.md5(json.dumps(clip.get("segments", []), sort_keys=True).encode("utf-8")).hexdigest()
+    audio_sig = hashlib.md5(json.dumps({
+        "segments": clip.get("segments", []),
+        "excisions": clip.get("excisions", []),
+    }, sort_keys=True).encode("utf-8")).hexdigest()
     if not force_whisper and clip.get("_caption_words_sig") == audio_sig and clip.get("_caption_words"):
         return clip["_caption_words"]
 
@@ -1838,36 +1964,11 @@ def extract_clip_words(clip: dict, plan_file: str, audio_path: Optional[str] = N
 
                 segments = clip.get("segments", [])
                 if segments:
-                    t_cursor = 0.0
-                    for idx, s in enumerate(segments):
-                        dur = float(s.get("duration", 0.0))
-                        if s.get("type") == "audio":
-                            s_start = float(s.get("start", 0.0))
-                            s_end = float(s.get("end", 0.0))
-                            eff_dur = s_end - s_start if s_end > s_start else dur
-                            if idx > 0 and segments[idx - 1].get("type") == "music":
-                                cf = float(segments[idx - 1].get("crossfade", 1.0))
-                                t_speech_start = max(0.0, t_cursor - cf)
-                            else:
-                                t_speech_start = t_cursor
-                            for w in all_ep_words:
-                                ws = float(w.get("start", 0.0))
-                                we = float(w.get("end", ws))
-                                w_mid = (ws + we) / 2.0
-                                if s_start <= w_mid <= s_end:
-                                    rel_s = max(0.0, ws - s_start)
-                                    rel_e = min(eff_dur, max(rel_s + 0.04, we - s_start))
-                                    w_txt = str(w.get("word", "")).strip()
-                                    if w_txt:
-                                        words.append({
-                                            "word": w_txt,
-                                            "start": round(t_speech_start + rel_s, 2),
-                                            "end": round(t_speech_start + rel_e, 2)
-                                        })
-                            t_cursor = t_speech_start + eff_dur
-                        elif s.get("type") == "music":
-                            silence_front = float(s.get("silence_before", s.get("gap", 0.2)))
-                            t_cursor = t_cursor + silence_front + dur
+                    words = _apply_excisions_to_words_by_segment(
+                        segments, all_ep_words, clip_excisions=clip.get("excisions") or []
+                    )
+                    # Strip internal source-time debug tags before caching
+                    words = [{"word": w["word"], "start": w["start"], "end": w["end"]} for w in words]
                 else:
                     c_start = float(clip.get("start", 0.0))
                     c_end = float(clip.get("end", 0.0))
@@ -2231,6 +2332,7 @@ def generate_clip_captions(
     import hashlib
     caption_sig = hashlib.md5(json.dumps({
         "segments": clip.get("segments", []),
+        "excisions": clip.get("excisions", []),
         "text": clip.get("text", ""),
         "intro_offset": intro_offset,
         "has_outro": has_outro
@@ -2241,7 +2343,35 @@ def generate_clip_captions(
 
     raw_words = extract_clip_words(clip, plan_file=plan_file, audio_path=audio_path, force_whisper=force_whisper, no_transcribe=no_transcribe)
     edited_text = clip.get("text", "")
-    aligned_words = align_text_to_words(edited_text, raw_words)
+    # Issue 222: if excisions removed words, never let stale pre-excision clip['text']
+    # re-insert dropped words via difflib insert opcodes.
+    if clip.get("excisions") and edited_text and raw_words:
+        pre_clip = dict(clip)
+        pre_clip["excisions"] = []
+        pre_clip.pop("_caption_words_sig", None)
+        pre_clip.pop("_caption_words", None)
+        pre_words = extract_clip_words(pre_clip, plan_file=plan_file, audio_path=None, force_whisper=False, no_transcribe=True)
+        if pre_words and len(pre_words) > len(raw_words):
+            aligned_pre = align_text_to_words(edited_text, pre_words)
+            # Filter aligned_pre down to surviving words by matching against raw_words
+            import difflib, re as _re_cap
+            def _nt(t): return _re_cap.sub(r"[^a-z0-9]", "", str(t).lower())
+            m = difflib.SequenceMatcher(None, [_nt(w["word"]) for w in pre_words], [_nt(w["word"]) for w in raw_words], autojunk=False)
+            aligned_words = []
+            for tag, i1, i2, j1, j2 in m.get_opcodes():
+                if tag == "equal":
+                    for k in range(j2 - j1):
+                        rw = raw_words[j1 + k]
+                        pw_idx = i1 + k
+                        w_lbl = aligned_pre[pw_idx]["word"] if pw_idx < len(aligned_pre) else rw["word"]
+                        aligned_words.append({"word": w_lbl, "start": rw["start"], "end": rw["end"]})
+                elif tag in ("replace", "insert"):
+                    for k in range(j1, j2):
+                        aligned_words.append(dict(raw_words[k]))
+        else:
+            aligned_words = align_text_to_words(edited_text, raw_words)
+    else:
+        aligned_words = align_text_to_words(edited_text, raw_words)
     chunks = build_caption_chunks(aligned_words, intro_offset=intro_offset, body_duration=body_duration, has_outro=has_outro)
     clip["caption_chunks"] = chunks
     clip["_caption_sig"] = caption_sig
@@ -2315,31 +2445,15 @@ def compile_clip(
     # Keep dedicated title card music (e.g. title-card-music.mp3 or deepDive-soft-ok.mp3) for the 1.5s Intro Card
     # Never overwrite `music` with the mid-sting (Bluesy Vibes / Howling) from clip["segments"]!
 
-    # 1. Locate the master clip (e.g. clips/245-4.mp4)
+    # 1. Resolve episode/base_name without requiring or polluting generic {ep}-{num}.mp4
     ep_prefix = _episode_from_plan_path(plan_file)
+    episode = ep_prefix if ep_prefix else ""
+    base_name = f"{episode}-{num}" if episode else f"clip-{num}"
+    master_path = os.path.join(master_dir, f"{base_name}.mp4")
 
-    if ep_prefix:
-        search_pattern = os.path.join(master_dir, f"{ep_prefix}-{num}.mp4")
-        master_files = [f for f in glob.glob(search_pattern) if not f.endswith("-original.mp4")]
-    else:
-        master_files = []
-
-    if not master_files:
-        typer.echo(f"No video file found for clip {num} in {master_dir}. Auto-muxing solid black canvas draft...")
-        mux_clip(num=num, plan_file=plan_file, audio_dir=master_dir, out_dir=out_dir)
-        if ep_prefix:
-            search_pattern = os.path.join(master_dir, f"{ep_prefix}-{num}.mp4")
-            master_files = [f for f in glob.glob(search_pattern) if not f.endswith("-original.mp4")]
-        # Exact-match only: never take another episode's master (cross-episode
-        # fallback removed). The loud refusal below covers a missing master.
-
-    if not master_files:
-        typer.echo(f"Error: Could not generate or locate video file in {master_dir} for clip {num}.", err=True)
+    if not episode:
+        typer.echo(f"Error: Could not resolve episode number from plan path {plan_file} for clip {num}.", err=True)
         raise typer.Exit(code=1)
-
-    master_path = master_files[0]
-    base_name = os.path.splitext(os.path.basename(master_path))[0]
-    episode = ep_prefix if ep_prefix else base_name.split("-")[0]
 
     backup_path = os.path.join(master_dir, f"{base_name}-original.mp4")
 
@@ -2375,30 +2489,58 @@ def compile_clip(
         f"clips/{episode}-{num}-infographic.mp4",
         f"clips/{episode}-{num}-manim.mp4",
     ]
+    # Issue 222: Hub-first raw Mosaic body candidates ONLY.
+    # NEVER include clips/{ep}-{num}-mosaic.mp4 (packaged 1080x1920 variant) or
+    # clips/{ep}-{num}.mp4 (generic master) — reading packaged output as body
+    # causes CAPTIONS^N recursive nesting!
     mosaic_candidates = []
+    _hub_ep_dir = None
+    try:
+        _hr = resolve_dd_hub_root()
+        if _hr and os.path.isdir(os.path.join(_hr, "episodes", str(episode))):
+            _hub_ep_dir = os.path.join(_hr, "episodes", str(episode))
+    except Exception:
+        _hub_ep_dir = None
     if mosaic_run_id:
+        if _hub_ep_dir:
+            mosaic_candidates.append(os.path.join(_hub_ep_dir, f"{episode}-{num}-mosaic-{mosaic_run_id}.mp4"))
+        mosaic_candidates.append(os.path.join(master_dir, f"{episode}-{num}-mosaic-{mosaic_run_id}.mp4"))
         mosaic_candidates.append(f"clips/{episode}-{num}-mosaic-{mosaic_run_id}.mp4")
-    mosaic_candidates.extend([
-        f"clips/{episode}-{num}-original.mp4",
-        f"clips/{episode}-{num}-mosaic.mp4",
-    ])
+    if _hub_ep_dir:
+        mosaic_candidates.append(os.path.join(_hub_ep_dir, f"{episode}-{num}-original.mp4"))
+    mosaic_candidates.append(os.path.join(master_dir, f"{episode}-{num}-original.mp4"))
+    mosaic_candidates.append(f"clips/{episode}-{num}-original.mp4")
 
-    if compile_source == "manim":
+    if force_draft:
+        backup_path = ""
+        has_motion_source = False
+    elif compile_source == "manim":
         chosen_body = next((p for p in infographic_candidates if os.path.exists(p) and os.path.getsize(p) > 10000), None)
         if chosen_body:
             backup_path = chosen_body
             has_motion_source = True
         else:
-            backup_path = f"clips/{episode}-{num}.mp4"
-            has_motion_source = False
+            typer.echo(f"Error: No Manim/infographic body artifact found for clip {episode}-{num} (refusing to wrap generic packaged master).", err=True)
+            raise typer.Exit(code=1)
     else:
         chosen_body = next((p for p in mosaic_candidates if os.path.exists(p) and os.path.getsize(p) > 10000), None)
-        if chosen_body:
-            backup_path = chosen_body
-            has_motion_source = True
-        else:
-            backup_path = f"clips/{episode}-{num}.mp4"
-            has_motion_source = False
+        if not chosen_body:
+            typer.echo(
+                f"Error: No raw Mosaic body artifact found for clip {episode}-{num} "
+                f"(mosaic_run_id={mosaic_run_id!r}). Refusing to fall back to packaged master or black canvas.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        _is_pkg, _pkg_reason = _is_packaged_vertical_master(chosen_body)
+        if _is_pkg:
+            typer.echo(
+                f"Error: Refusing to use '{chosen_body}' as Mosaic body ({_pkg_reason}) — "
+                f"would cause recursive CAPTIONS^N nesting.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        backup_path = chosen_body
+        has_motion_source = True
 
     # Canonical audio provenance: always cut from the continuous episode audio
     # (.m4a preferred, then .wav). Refuses mastered podcast_<ep>.mp3 cuts and
@@ -2791,7 +2933,10 @@ def compile_clip(
         os.makedirs(out_dir, exist_ok=True)
         out_filename = f"{base_name}.mp4"
         out_path = os.path.join(out_dir, out_filename)
-        variant_filename = f"{episode}-{num}-{compile_source}.mp4"
+        # Issue 222: Draft preview writes to its own distinct local cache slot
+        # ({ep}-{num}-draft.mp4) and NEVER overwrites {ep}-{num}-mosaic.mp4 or
+        # canonical hub/published master {ep}-{num}.mp4.
+        variant_filename = f"{episode}-{num}-draft.mp4" if force_draft else f"{episode}-{num}-{compile_source}.mp4"
         variant_path = os.path.join(out_dir, variant_filename)
 
         sorted_clips = sorted(plan_data, key=lambda x: x["num"])
@@ -2983,6 +3128,7 @@ def compile_clip(
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac",
                     "-b:a", "128k",
+                    "-metadata", "comment=ddma_packaged_master=1",
                     "-movflags", "+faststart",
                     variant_path
                 ]
@@ -3006,6 +3152,7 @@ def compile_clip(
                     "-pix_fmt", "yuv420p",
                     "-c:a", "aac",
                     "-b:a", "128k",
+                    "-metadata", "comment=ddma_packaged_master=1",
                     "-movflags", "+faststart",
                     variant_path
                 ]
@@ -3023,50 +3170,56 @@ def compile_clip(
             res_concat = subprocess.run(build_concat_cmd(current_crf), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
         if res_concat.returncode == 0:
-            typer.echo(f"Successfully compiled clip: {out_path}")
-            
-            # Sync compiled reel to Google Drive dd_hub/{mosaics,manims}/<episode>-<num>.mp4 for mobile review & manual uploads
-            # Hub-first Phase 1: this slot is a derived EXPORT copy only -- never read as
-            # source. Episode truth lives in dd_hub/episodes/<ep>/ (masters, runs, segments).
-            try:
-                hub_root = resolve_dd_hub_root()
-                if os.path.exists(hub_root) and episode:
-                    hub_reel_folder = "manims" if compile_source == "manim" else "mosaics"
-                    hub_dest_dir = os.path.join(hub_root, hub_reel_folder)
-                    os.makedirs(hub_dest_dir, exist_ok=True)
-                    hub_dest_file = os.path.join(hub_dest_dir, out_filename)
-                    shutil.copy2(variant_path, hub_dest_file)
-                    typer.echo(f"Synced {compile_source} reel to dd_hub/{hub_reel_folder} -> {hub_dest_file}")
-            except Exception as hub_e:
-                typer.echo(f"Warning syncing to dd_hub: {hub_e}")
+            typer.echo(f"Successfully compiled clip: {variant_path}")
 
-            # Safeguard: If active master, update master hub-first (the hub copy
-            # of {ep}-{num}.mp4 IS the finished master, not the mux draft) and
-            # sync to deepDive. The local clips/ copy stays as the cache.
-            is_active_master = (compile_source == active_master_src)
-            if is_active_master:
+            # Issue 222: Draft preview (--force-draft) is a local derived cache ONLY.
+            # NEVER overwrite dd_hub/mosaics/, dd_hub/episodes/<ep>/<ep>-<n>.mp4, or
+            # deepDive publication clips/ with a black-canvas Draft preview!
+            if not force_draft:
+                # Sync compiled reel to Google Drive dd_hub/{mosaics,manims}/<episode>-<num>.mp4 for mobile review & manual uploads
+                # Hub-first Phase 1: this slot is a derived EXPORT copy only -- never read as
+                # source. Episode truth lives in dd_hub/episodes/<ep>/ (masters, runs, segments).
                 try:
-                    hub_master_path, cache_master_path = resolve_working_asset_output(plan_file, out_dir, out_filename)
-                except RuntimeError as ex_hub:
-                    typer.echo(f"Error: hub working-asset write FAILED LOUDLY (no local-only write): {ex_hub}", err=True)
-                    raise typer.Exit(code=1)
-                shutil.copy2(variant_path, hub_master_path)
-                if cache_master_path and os.path.exists(hub_master_path):
-                    shutil.copy2(hub_master_path, cache_master_path)
-                if episode:
+                    hub_root = resolve_dd_hub_root()
+                    if os.path.exists(hub_root) and episode:
+                        hub_reel_folder = "manims" if compile_source == "manim" else "mosaics"
+                        hub_dest_dir = os.path.join(hub_root, hub_reel_folder)
+                        os.makedirs(hub_dest_dir, exist_ok=True)
+                        hub_dest_file = os.path.join(hub_dest_dir, out_filename)
+                        shutil.copy2(variant_path, hub_dest_file)
+                        typer.echo(f"Synced {compile_source} reel to dd_hub/{hub_reel_folder} -> {hub_dest_file}")
+                except Exception as hub_e:
+                    typer.echo(f"Warning syncing to dd_hub: {hub_e}")
+
+                # Safeguard: If active master, update master hub-first (the hub copy
+                # of {ep}-{num}.mp4 IS the finished master, not the mux draft) and
+                # sync to deepDive. The local clips/ copy stays as the cache.
+                is_active_master = (compile_source == active_master_src)
+                if is_active_master:
                     try:
-                        deepdive_clips_dir = resolve_deepdive_publication_clips_dir(episode)
-                        typer.echo(f"Resolved deepDive publication root: {deepdive_clips_dir}")
-                        deepdive_clips_dir.mkdir(parents=True, exist_ok=True)
-                        dest_file = os.path.join(str(deepdive_clips_dir), out_filename)
-                        shutil.copy2(variant_path, dest_file)
-                        typer.echo(f"Synced ACTIVE MASTER ({compile_source}) to deepDive publication repo -> {dest_file}")
-                    except Exception as e:
-                        typer.echo(f"ERROR: Failed to sync ACTIVE MASTER to deepDive publication repo: {e}", err=True)
-                        raise
+                        hub_master_path, cache_master_path = resolve_working_asset_output(plan_file, out_dir, out_filename)
+                    except RuntimeError as ex_hub:
+                        typer.echo(f"Error: hub working-asset write FAILED LOUDLY (no local-only write): {ex_hub}", err=True)
+                        raise typer.Exit(code=1)
+                    shutil.copy2(variant_path, hub_master_path)
+                    if cache_master_path and os.path.exists(hub_master_path):
+                        shutil.copy2(hub_master_path, cache_master_path)
+                    if episode:
+                        try:
+                            deepdive_clips_dir = resolve_deepdive_publication_clips_dir(episode)
+                            typer.echo(f"Resolved deepDive publication root: {deepdive_clips_dir}")
+                            deepdive_clips_dir.mkdir(parents=True, exist_ok=True)
+                            dest_file = os.path.join(str(deepdive_clips_dir), out_filename)
+                            shutil.copy2(variant_path, dest_file)
+                            typer.echo(f"Synced ACTIVE MASTER ({compile_source}) to deepDive publication repo -> {dest_file}")
+                        except Exception as e:
+                            typer.echo(f"ERROR: Failed to sync ACTIVE MASTER to deepDive publication repo: {e}", err=True)
+                            raise
+                else:
+                    typer.echo(f"[SAFEGUARD] Compiled '{compile_source}' preview to {variant_path}.")
+                    typer.echo(f"[SAFEGUARD] deepDive publication repo was NOT modified (active master is locked to '{active_master_src}').")
             else:
-                typer.echo(f"[SAFEGUARD] Compiled '{compile_source}' preview to {variant_path}.")
-                typer.echo(f"[SAFEGUARD] deepDive publication repo was NOT modified (active master is locked to '{active_master_src}').")
+                typer.echo(f"[DRAFT] Saved Draft preview cache only -> {variant_path} (hub/published master untouched).")
             
             # Verification checklist (1080x1920 DAR 9:16, <=180s, <=20MB, |rendered_duration - mp4 duration| <= 2s) and reconcile plan.json
             try:
@@ -3109,7 +3262,10 @@ def compile_clip(
                         if "source_end" not in target_clip and "end" in target_clip:
                             target_clip["source_end"] = target_clip["end"]
                         
-                        audio_sig = hashlib.md5(json.dumps(target_clip.get("segments", []), sort_keys=True).encode("utf-8")).hexdigest()
+                        audio_sig = hashlib.md5(json.dumps({
+                            "segments": target_clip.get("segments", []),
+                            "excisions": target_clip.get("excisions", []),
+                        }, sort_keys=True).encode("utf-8")).hexdigest()
                         compile_sig = hashlib.md5(json.dumps({
                             "title": target_clip.get("title", ""),
                             "ep_title": ep_title,
@@ -3118,6 +3274,7 @@ def compile_clip(
                             "visual_source": target_clip.get("visual_source", ""),
                             "infographic_scenes": target_clip.get("infographic_scenes", []),
                             "segments": target_clip.get("segments", []),
+                            "excisions": target_clip.get("excisions", []),
                             "force_draft": force_draft,
                             "text": target_clip.get("text", ""),
                             "caption_chunks": target_clip.get("caption_chunks", []),

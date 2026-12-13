@@ -7401,7 +7401,9 @@
                 
                 const activeVisualSource = clip.visual_source || (hasInfographicRender ? 'infographic' : (hasMosaicRender ? 'mosaic' : ''));
                 const isInfographicActive = hasInfographicRender && activeVisualSource === 'infographic';
-                const isMosaicActive = (hasMosaicRender || mosaicState === 'completed') && activeVisualSource === 'mosaic';
+                // Issue 222: Mosaic green/active ONLY when a real mosaic_run_id + matching
+                // raw Mosaic artifact exists (never from stale mosaicState === 'completed' alone).
+                const isMosaicActive = hasMosaicRender && activeVisualSource === 'mosaic';
 
                 const infoStatusObj = (clipStatuses && clipStatuses[clip.num]) || {};
                 const infoState = infoStatusObj.infographic_state || (isCompilingInfographic ? 'processing' : '');
@@ -7443,7 +7445,7 @@
                     } else if (mosaicState === 'failed') {
                         const errTip = mosaicErrorText ? mosaicErrorText.replace(/"/g, '&quot;') : 'Mosaic render failed';
                         mosaicBtnHtml = `<button class="btn btn-mini btn-card-mosaic btn-status-danger" id="mosaicCardBtn_${index}" style="font-weight: 600;" data-error="${errTip}" title="Click to view error details & retry: ${errTip}">⚠️ Failed</button>`;
-                    } else if (hasMosaicRender || mosaicState === 'completed') {
+                    } else if (hasMosaicRender) {
                         const activeStyle = isMosaicActive
                             ? 'font-weight: 700; box-shadow: 0 0 0 2px #38bdf8;'
                             : 'font-weight: 600; opacity: 0.78;';
@@ -7643,7 +7645,9 @@
                                 return;
                             }
 
-                            const hasMosaic = Boolean(clip.mosaic_run_id);
+                            // Issue 222: Require BOTH mosaic_run_id AND verified raw Mosaic artifact
+                            // before offering 1-click re-compile/preview; otherwise go through clean export flow.
+                            const hasMosaic = Boolean(clip.mosaic_run_id) && Boolean(statusInfo.has_mosaic_file);
                             
                             if (hasMosaic) {
                                 const useExisting = confirm(

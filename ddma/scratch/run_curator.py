@@ -1048,12 +1048,13 @@ def update_mosaic_job_state(project_id, clip_num, status, progress, error=None, 
         save_mosaic_jobs(project_id, proj_jobs)
 
 def _clip_ground_truth_complete(ep_num, clip):
-    """Published/completed ground truth (Issue 174).
+    """Published/completed ground truth (Issue 174 + Issue 222).
 
-    A clip counts as complete when the user published it, or when its Mosaic
-    source or finished master exists in the hub or the local cache -- regardless
-    of stale failed/processing disk-job records. Read-only: never spawns work,
-    never writes. Callers reconcile stale records instead of obeying them.
+    A clip counts as Mosaic-complete ONLY when the user published it, or when
+    its real Mosaic run artifact ({ep}-{num}-mosaic-{run_id}.mp4 or -original.mp4)
+    exists in the hub or local cache. Generic {ep}-{num}.mp4 (which could be a
+    Draft mux or stale file without a matching Mosaic run) NEVER counts as
+    Mosaic completion. Read-only: never spawns work, never writes.
     """
     try:
         if not isinstance(clip, dict):
@@ -1071,20 +1072,14 @@ def _clip_ground_truth_complete(ep_num, clip):
         o = read_working_asset(ep_num, f"{ep_num}-{c_num}-original.mp4", quiet=True)
         if o and os.path.exists(o):
             return True
-        hm = working_asset_hub_path(ep_num, f"{ep_num}-{c_num}.mp4")
-        if hm and os.path.exists(hm):
-            return True
-        if os.path.exists(os.path.join("clips", f"{ep_num}-{c_num}.mp4")):
-            return True
     except Exception:
         return False
     return False
 
 def _hub_mosaic_evidence_complete(ep_num, clip):
-    """Narrow no-compile condition (Issue 174 fix #2): published, or the hub
-    holds the clip's Mosaic source or finished master. Local-only evidence does
-    NOT count: an unpublished local-only render is not safe anywhere, so
-    interrupted local work still heals via the pre-existing Case 1/2 workers.
+    """Narrow no-compile condition (Issue 174 + Issue 222): published, or the hub
+    holds the clip's real Mosaic run artifact ({ep}-{num}-mosaic-{run_id}.mp4).
+    Generic {ep}-{num}.mp4 NEVER counts without a real Mosaic run artifact.
     Read-only: never spawns work, never writes."""
     try:
         if not isinstance(clip, dict):
@@ -1100,15 +1095,6 @@ def _hub_mosaic_evidence_complete(ep_num, clip):
             run_id = clip.get("mosaic_run_id")
             if run_id and os.path.exists(os.path.join(hub_dir, f"{ep_num}-{c_num}-mosaic-{run_id}.mp4")):
                 return True
-            try:
-                for name in os.listdir(hub_dir):
-                    if name.startswith(f"{ep_num}-{c_num}-mosaic-") and name.endswith(".mp4"):
-                        return True
-            except Exception:
-                pass
-        hm = working_asset_hub_path(ep_num, f"{ep_num}-{c_num}.mp4")
-        if hm and os.path.exists(hm):
-            return True
     except Exception:
         return False
     return False
@@ -1457,15 +1443,18 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
             raise Exception(f"Could not resolve episode number from project ID '{project_id}'")
         ep_num = ep_num_match.group(0)
         
-        file_path = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
+        # Issue 222: Dedicated clean Mosaic upload body slot (1080x1080 black canvas + audio),
+        # completely separate from packaged vertical master {ep}-{num}.mp4 and Draft {ep}-{num}-draft.mp4.
+        mux_body_filename = f"{ep_num}-{clip_num}-mux-body.mp4"
+        file_path = os.path.join("clips", mux_body_filename)
 
         if not run_id:
-            # Force recompilation of the black draft video on a fresh Mosaic run so any audio changes are captured!
+            # Force recompilation of the clean black mux body on a fresh Mosaic run so any audio/excision changes are captured!
             if os.path.exists(file_path):
                 try:
                     os.remove(file_path)
                 except Exception as rm_err:
-                    print(f"Warning: could not delete old clip file: {rm_err}")
+                    print(f"Warning: could not delete old mux body file: {rm_err}")
                     
             backup_path = os.path.join("clips", f"{ep_num}-{clip_num}-original.mp4")
             if os.path.exists(backup_path):
@@ -1516,12 +1505,18 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
                 if "precision(mux)" in _pl or "precision: seg" in _pl:
                     print(f"[{project_id}][Clip {clip_num}] {_pl.strip()}")
                 
-            # Mux clean solid black canvas draft body video (exact audio duration, NO intro/outro cards)
-            mux_draft_cmd = [_ddma_python(), "ddma.py", "mux-clip", "--num", str(clip_num), "--plan-file", plan_file_path, "--out-dir", "clips"]
+            # Mux clean solid black canvas draft body video (exact audio duration, NO intro/outro cards/captions)
+            mux_draft_cmd = [
+                _ddma_python(), "ddma.py", "mux-clip",
+                "--num", str(clip_num),
+                "--plan-file", plan_file_path,
+                "--out-dir", "clips",
+                "--out-name", mux_body_filename,
+            ]
             res_draft = subprocess.run(mux_draft_cmd, capture_output=True, text=True, cwd=".")
-            if res_draft.returncode != 0:
-                raise Exception(f"Failed to prepare baseline draft body video for Mosaic: {res_draft.stderr}")
-            print(f"[{project_id}][Clip {clip_num}] Fresh baseline draft body video muxed successfully: {file_path}")
+            if res_draft.returncode != 0 or not os.path.exists(file_path):
+                raise Exception(f"Failed to prepare clean black-canvas mux body for Mosaic: {res_draft.stderr}")
+            print(f"[{project_id}][Clip {clip_num}] Fresh clean mux body prepared for Mosaic upload: {file_path}")
             
             # Step 2: Upload S3
             update_mosaic_job_state(project_id, clip_num, "requesting upload URL", 10, run_id=run_id)
@@ -2813,7 +2808,7 @@ def _draft_job_snapshot(project_id, clip_num):
     """
     key = (str(project_id), str(clip_num))
     ep_num = str(project_id).replace("episode_", "")
-    out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
+    out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}-draft.mp4")
     has_file = os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000
     with _DRAFT_JOBS_LOCK:
         job = dict(_DRAFT_JOBS.get(key) or {})
@@ -2850,7 +2845,7 @@ def _draft_job_snapshot(project_id, clip_num):
             "stale": False,
             "progress": 100,
             "stage": "Ready",
-            "video_url": f"/clips/{ep_num}-{clip_num}.mp4?t={int(os.path.getmtime(out_mp4) * 1000)}",
+            "video_url": f"/clips/{ep_num}-{clip_num}-draft.mp4?t={int(os.path.getmtime(out_mp4) * 1000)}",
             "error": "",
             "compiled_sig": stored_sig,
         }
@@ -2942,7 +2937,7 @@ def _start_async_draft_compile(project_id, clip_num, force=False, skip_whisper=F
                 "Ready",
                 status="ready",
                 cache_valid=True,
-                video_url=f"/clips/{ep_num}-{clip_num}.mp4?t={int(time.time() * 1000)}",
+                video_url=f"/clips/{ep_num}-{clip_num}-draft.mp4?t={int(time.time() * 1000)}",
                 compiled_sig=sig,
                 stale=False,
                 error="",
@@ -5238,6 +5233,11 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         "prompt_length": len(prompt_content),
                         "transcript_words": len(transcript.split()),
                         "segments_count": len(target_clip.get("segments", [])),
+                        "excisions_count": len(target_clip.get("excisions") or []),
+                        "mosaic_run_id": target_clip.get("mosaic_run_id") or "",
+                        "input_kind": "clean_segments_plus_excisions",
+                        "upload_body_slot": f"clips/{_ep_num_m}-{int(clip_num)}-mux-body.mp4",
+                        "never_uses_packaged_master": True,
                     }).encode('utf-8'))
                     return
                 
@@ -5507,7 +5507,10 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             self.end_headers()
                             self.wfile.write(json.dumps({"success": False, "error": f"Clip {clip_num} is unlocked. Lock clip before compiling."}).encode("utf-8"))
                             return
-                        curr_audio_sig = hashlib.md5((json.dumps(t_clip.get("segments", []), sort_keys=True) + str(audio_file)).encode("utf-8")).hexdigest()
+                        curr_audio_sig = hashlib.md5((json.dumps({
+                            "segments": t_clip.get("segments", []),
+                            "excisions": t_clip.get("excisions", []),
+                        }, sort_keys=True) + str(audio_file)).encode("utf-8")).hexdigest()
                         curr_compile_sig = hashlib.md5(json.dumps({
                             "title": t_clip.get("title", ""),
                             "ep_title": ep_title,
@@ -5516,12 +5519,13 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             "visual_source": t_clip.get("visual_source", ""),
                             "infographic_scenes": t_clip.get("infographic_scenes", []),
                             "segments": t_clip.get("segments", []),
+                            "excisions": t_clip.get("excisions", []),
                             "force_draft": is_draft,
                             "text": t_clip.get("text", ""),
                             "caption_chunks": t_clip.get("caption_chunks", []),
                             "vertical_format": "1080x1920_ass_v1"
                         }, sort_keys=True).encode("utf-8")).hexdigest()
-                        out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
+                        out_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}-draft.mp4" if is_draft else f"{ep_num}-{clip_num}.mp4")
                         if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000 and t_clip.get("_compiled_sig") == curr_compile_sig:
                             print(f"[{project_id}][Clip {clip_num}] Fast-Hit: Master video {out_mp4} is already up-to-date! Returning immediately.")
                             self.send_response(200)
@@ -5767,6 +5771,23 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "total_removed_s": total_removed,
                     "segments": prov_entries,
                 }
+                # Issue 222: Draft excision/edit invalidates downstream Mosaic run + stale
+                # captions/signatures once so Mosaic never shows green for stale audio and
+                # captions rebuild cleanly with excised words removed and timings shifted.
+                if excisions_in or prov_entries:
+                    target_clip.pop("mosaic_run_id", None)
+                    target_clip.pop("_caption_sig", None)
+                    target_clip.pop("_caption_words_sig", None)
+                    target_clip.pop("_caption_words", None)
+                    target_clip.pop("caption_chunks", None)
+                    try:
+                        mosaic_runs.pop((project_id, int(clip_num)), None)
+                        _mj = load_mosaic_jobs(project_id)
+                        if int(clip_num) in _mj:
+                            del _mj[int(clip_num)]
+                            save_mosaic_jobs(project_id, _mj)
+                    except Exception:
+                        pass
                 target_clip.pop("_compiled_sig", None)
                 target_clip.pop("_audio_sig", None)
                 save_plan(project_id, plan_data, writer="curator")
@@ -7458,10 +7479,13 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                     elif file.endswith("-infographic.mp4") or file.endswith("-manim.mp4"):
                                         clip_statuses[clip_num]["video_state"] = "compiled"
                                         clip_statuses[clip_num]["has_infographic_file"] = True
-                                    elif file.endswith("-original.mp4") or "-mosaic-" in file or file.endswith("-mosaic.mp4"):
+                                    elif file.endswith("-original.mp4") or "-mosaic-" in file:
                                         clip_statuses[clip_num]["video_state"] = "compiled"
                                         clip_statuses[clip_num]["has_mosaic_file"] = True
-                                    elif file.endswith(".mp4"):
+                                    elif file.endswith("-draft.mp4"):
+                                        if clip_statuses[clip_num].get("video_state") != "compiled":
+                                            clip_statuses[clip_num]["video_state"] = "draft"
+                                    elif file.endswith(".mp4") and not file.endswith("-mux-body.mp4") and not file.endswith("-mosaic.mp4"):
                                         if clip_statuses[clip_num].get("video_state") != "compiled":
                                             clip_statuses[clip_num]["video_state"] = "draft"
                             except Exception:
@@ -7474,10 +7498,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 m_run_id = c.get("mosaic_run_id")
                                 v_file = read_working_asset(ep_num, f"{ep_num}-{c_num}-mosaic-{m_run_id}.mp4", quiet=True)
                                 orig_file = read_working_asset(ep_num, f"{ep_num}-{c_num}-original.mp4", quiet=True)
-                                hub_dir = os.path.dirname(working_asset_hub_path(ep_num, "x") or "")
-                                any_mosaics = [f for f in (os.listdir(clips_dir) if os.path.exists(clips_dir) else []) if f.startswith(f"{ep_num}-{c_num}-mosaic-") and f.endswith(".mp4")]
-                                any_mosaics += [f for f in (os.listdir(hub_dir) if hub_dir and os.path.exists(hub_dir) else []) if f.startswith(f"{ep_num}-{c_num}-mosaic-") and f.endswith(".mp4") and f not in any_mosaics]
-                                if os.path.exists(v_file) or os.path.exists(orig_file) or len(any_mosaics) > 0:
+                                if (v_file and os.path.exists(v_file)) or (orig_file and os.path.exists(orig_file)):
                                     if c_num not in clip_statuses:
                                         clip_statuses[c_num] = {"has_audio": False, "video_state": "compiled", "has_mosaic_file": True}
                                     else:
