@@ -5770,6 +5770,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 # captions rebuild cleanly with excised words removed and timings shifted.
                 if excisions_in or prov_entries:
                     target_clip.pop("mosaic_run_id", None)
+                    target_clip.pop("rendered_duration", None)
+                    target_clip.pop("audio_duration", None)
                     target_clip.pop("_caption_sig", None)
                     target_clip.pop("_caption_words_sig", None)
                     target_clip.pop("_caption_words", None)

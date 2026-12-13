@@ -629,6 +629,16 @@
             flex-shrink: 0;
             user-select: none;
         }
+        .clip-duration-pill.near-limit {
+            color: #b45309;
+            background: rgba(245, 158, 11, 0.14);
+            border-color: rgba(245, 158, 11, 0.55);
+        }
+        .clip-duration-pill.over-limit {
+            color: #dc2626;
+            background: rgba(239, 68, 68, 0.14);
+            border-color: rgba(239, 68, 68, 0.65);
+        }
 
         .clip-card-deck-actions {
             display: flex;
@@ -2144,32 +2154,164 @@
         let segmentClipboard = null;
 
         function calculateClipAudioDuration(clip) {
-            let total = 0;
-            if (clip && clip.segments && clip.segments.length > 0) {
-                clip.segments.forEach((seg, idx) => {
-                    total += parseFloat(seg.duration || 0);
-                    if (idx < clip.segments.length - 1) {
-                        total -= parseFloat(seg.crossfade || 0);
-                    }
-                });
-            } else if (clip) {
-                total = (parseFloat(clip.end) || 0) - (parseFloat(clip.start) || 0);
+            // Issue 223: Segments + stings + gaps + overlaps + excisions are ground zero.
+            // Mirrors ddma.py cut timeline calculation exactly.
+            if (!clip) return 0;
+            const segs = Array.isArray(clip.segments) ? clip.segments : [];
+            if (segs.length === 0) {
+                return Math.max(0, (parseFloat(clip.end) || 0) - (parseFloat(clip.start) || 0));
             }
-            return Math.max(0, total);
+            const excisions = Array.isArray(clip.excisions) ? clip.excisions : [];
+            let tCursor = 0;
+            let maxEnd = 0;
+            segs.forEach((seg, idx) => {
+                const stype = seg.type || 'audio';
+                if (stype === 'audio') {
+                    const sStart = seg.start !== undefined ? parseFloat(seg.start) : 0;
+                    const sEnd = seg.end !== undefined ? parseFloat(seg.end) : (sStart + (parseFloat(seg.duration) || 0));
+                    let rawDur = (Number.isFinite(sStart) && Number.isFinite(sEnd) && sEnd > sStart)
+                        ? (sEnd - sStart)
+                        : (parseFloat(seg.duration) || 0);
+                    const trimS = Math.max(0, parseFloat(seg.trim_start) || 0);
+                    const trimE = Math.max(0, parseFloat(seg.trim_end) || 0);
+                    rawDur = Math.max(0, rawDur - trimS - trimE);
+                    let excised = 0;
+                    let interiorJoins = 0;
+                    excisions.forEach(ex => {
+                        if (parseInt(ex.seg_index, 10) === idx) {
+                            const exS = parseFloat(ex.start_s);
+                            const exE = parseFloat(ex.end_s);
+                            const exD = (Number.isFinite(exS) && Number.isFinite(exE) && exE > exS)
+                                ? (exE - exS)
+                                : (parseFloat(ex.duration_s) || 0);
+                            if (exD > 0) {
+                                excised += exD;
+                                if (Number.isFinite(exS) && Number.isFinite(exE) && exS > sStart + 0.01 && exE < sEnd - 0.01) {
+                                    interiorJoins += 1;
+                                }
+                            }
+                        }
+                    });
+                    const effDur = Math.max(0, rawDur - excised - (interiorJoins * 0.005));
+                    let tSpeech = tCursor;
+                    if (idx > 0 && segs[idx - 1] && segs[idx - 1].type === 'music') {
+                        const cf = segs[idx - 1].crossfade !== undefined ? parseFloat(segs[idx - 1].crossfade) : 1.0;
+                        tSpeech = Math.max(0, tCursor - (Number.isFinite(cf) ? Math.max(0, cf) : 0));
+                    }
+                    tCursor = tSpeech + effDur;
+                    if (tCursor > maxEnd) maxEnd = tCursor;
+                } else if (stype === 'music') {
+                    const durM = seg.duration !== undefined ? parseFloat(seg.duration) : 5.5;
+                    const silBefore = seg.silence_before !== undefined
+                        ? parseFloat(seg.silence_before)
+                        : (seg.gap !== undefined ? parseFloat(seg.gap) : 0.2);
+                    const tSting = tCursor + (Number.isFinite(silBefore) ? Math.max(0, silBefore) : 0);
+                    tCursor = tSting + (Number.isFinite(durM) ? Math.max(0, durM) : 0);
+                    if (tCursor > maxEnd) maxEnd = tCursor;
+                }
+            });
+            return Math.max(0, maxEnd);
+        }
+
+        function isLastClipInPlan(clip) {
+            if (!clip || !Array.isArray(clips) || clips.length === 0) return false;
+            let maxNum = -Infinity;
+            clips.forEach(c => {
+                const n = Number(c && c.num);
+                if (Number.isFinite(n) && n > maxNum) maxNum = n;
+            });
+            return Number(clip.num) === maxNum;
+        }
+
+        function calculatePredictedClipVideoDuration(clip, isLastOverride = null) {
+            const bodyDur = calculateClipAudioDuration(clip);
+            if (bodyDur <= 0) return 0;
+            // Intro 1.5s + 0.2s sting beat (INTRO_BODY_GAP_S) = 1.7s; Outro 5.0s with 1.0s xfade = +4.0s (0s on last clip)
+            const introOffset = (clip && clip.intro_offset !== undefined && Number.isFinite(parseFloat(clip.intro_offset)))
+                ? parseFloat(clip.intro_offset)
+                : 1.7;
+            const isLast = isLastOverride !== null ? Boolean(isLastOverride) : isLastClipInPlan(clip);
+            const outroNet = isLast ? 0.0 : 4.0;
+            return Math.max(0, bodyDur + introOffset + outroNet);
+        }
+
+        function formatExactDuration(secs) {
+            const v = Math.max(0, parseFloat(secs) || 0);
+            const m = Math.floor(v / 60);
+            const s = v - (m * 60);
+            const sStr = s < 10 ? ('0' + s.toFixed(1)) : s.toFixed(1);
+            return `${String(m).padStart(2, '0')}:${sStr}`;
+        }
+
+        function getClipDurationMeta(clip, isLastOverride = null) {
+            const audioBody = calculateClipAudioDuration(clip);
+            const predicted = calculatePredictedClipVideoDuration(clip, isLastOverride);
+            const rawRendered = (clip && clip.rendered_duration !== undefined && clip.rendered_duration !== null)
+                ? parseFloat(clip.rendered_duration)
+                : NaN;
+            // Trust rendered_duration ONLY when finite, positive, clip has a compile signature (not invalidated),
+            // and it agrees with segment-derived predicted duration within sanity tolerance (never 00:09 for a 2:38 body!).
+            const tolerance = Math.max(8.0, predicted * 0.15);
+            const hasValidActual = Number.isFinite(rawRendered) && rawRendered > 0
+                && Boolean(clip && (clip._compiled_sig || clip.published))
+                && (predicted <= 0 || Math.abs(rawRendered - predicted) <= tolerance);
+            const display = hasValidActual ? rawRendered : predicted;
+            const overLimit = display >= 180.0;
+            const nearLimit = !overLimit && display >= 175.0;
+            const showTenths = display >= 170.0;
+            const videoStr = showTenths ? formatExactDuration(display) : formatTime(display);
+            const audioStr = showTenths ? formatExactDuration(audioBody) : formatTime(audioBody);
+            const prefix = overLimit ? '⚠️ ' : '';
+            const pillHtml = `${prefix}🎬 ${videoStr} <span style="opacity:0.4;">|</span> 🎙 ${audioStr}`;
+            const statusTag = hasValidActual ? 'Actual rendered' : 'Predicted';
+            let tooltip = `${statusTag} Video: ${formatExactDuration(display)} (${display.toFixed(1)}s) | Audio Body: ${formatExactDuration(audioBody)} (${audioBody.toFixed(1)}s)`;
+            if (hasValidActual) {
+                tooltip += ` | Predicted: ${formatExactDuration(predicted)} (${predicted.toFixed(1)}s)`;
+            } else if (Number.isFinite(rawRendered) && rawRendered > 0 && predicted > 0 && Math.abs(rawRendered - predicted) > tolerance) {
+                tooltip += ` | Ignored stale rendered_duration=${rawRendered.toFixed(1)}s`;
+            }
+            if (overLimit) {
+                tooltip += ' | ⚠️ AT/OVER 3:00 (180.0s) SHORTS LIMIT';
+            } else if (nearLimit) {
+                tooltip += ' | Approaching 3:00 (180.0s) Shorts limit';
+            }
+            return {
+                audioBody,
+                predicted,
+                actual: hasValidActual ? rawRendered : null,
+                display,
+                isActual: hasValidActual,
+                overLimit,
+                nearLimit,
+                pillHtml,
+                tooltip,
+            };
         }
 
         function calculateClipVideoDuration(clip) {
-            if (clip && clip.rendered_duration) {
-                return parseFloat(clip.rendered_duration);
-            }
-            const bodyDur = calculateClipAudioDuration(clip);
-            if (bodyDur <= 0) return 0;
-            // 4-Element Construct Model: 1.5s Intro Card + Audio Body + 5.0s Outro (1.0s xfade = +4.0s)
-            return bodyDur + 5.5;
+            return getClipDurationMeta(clip).display;
         }
 
         function calculateClipDuration(clip) {
             return calculateClipVideoDuration(clip);
+        }
+
+        function refreshClipDurationPill(clipIdx) {
+            if (!clips || !clips[clipIdx]) return;
+            const card = clipListContainer && clipListContainer.querySelector(`.clip-card[data-index="${clipIdx}"]`);
+            if (!card) return;
+            const meta = getClipDurationMeta(clips[clipIdx]);
+            const pill = card.querySelector('.clip-duration-pill');
+            if (pill) {
+                pill.innerHTML = meta.pillHtml;
+                pill.title = meta.tooltip;
+                pill.classList.toggle('over-limit', meta.overLimit);
+                pill.classList.toggle('near-limit', meta.nearLimit);
+            }
+            const durInput = card.querySelector('.clip-dur-input');
+            if (durInput) durInput.value = formatTime(meta.display);
+            const bodyInput = card.querySelector('.clip-audio-body-input');
+            if (bodyInput) bodyInput.value = formatTime(meta.audioBody);
         }
 
         // Elements
@@ -4537,9 +4679,10 @@
                     clips[clipIdx].segments[segIdx].end = parseFloat(endVal.toFixed(2));
                     clips[clipIdx].segments[segIdx].duration = durationVal;
                     clips[clipIdx].segments[segIdx].text = selectedText.trim();
-                    // Audio segment bounds changed: invalidate stale clip.text & stale mosaic_run_id
+                    // Audio segment bounds changed: invalidate stale clip.text, mosaic_run_id, rendered/audio durations & signatures
                     delete clips[clipIdx].text;
                     if (clips[clipIdx].mosaic_run_id) delete clips[clipIdx].mosaic_run_id;
+                    invalidateClipMedia(clipIdx);
                     
                     const activeRow = document.querySelector(`.segment-row[data-clip="${clipIdx}"][data-seg="${segIdx}"]`);
                     if (activeRow) {
@@ -4549,15 +4692,7 @@
                         if (textEl) textEl.textContent = `"${selectedText.trim()}"`;
                     }
                     
-                    const card = clipListContainer.querySelector(`.clip-card[data-index="${clipIdx}"]`);
-                    if (card) {
-                        const totalDuration = calculateClipDuration(clips[clipIdx]);
-                        const audioBodyDuration = calculateClipAudioDuration(clips[clipIdx]);
-                        const durInput = card.querySelector('.clip-dur-input');
-                        if (durInput) durInput.value = formatTime(totalDuration);
-                        const bodyInput = card.querySelector('.clip-audio-body-input');
-                        if (bodyInput) bodyInput.value = formatTime(audioBodyDuration);
-                    }
+                    refreshClipDurationPill(clipIdx);
                     
                     updateUsedHighlights();
                     savePlanToServer();
@@ -4767,10 +4902,14 @@
         function invalidateClipMedia(clipIdx) {
             if (!clips || !clips[clipIdx]) return;
             const c = clips[clipIdx];
+            delete c.rendered_duration;
+            delete c.audio_duration;
             delete c.infographic_ready;
             delete c.infographic_scenes;
             delete c.caption_chunks;
             delete c._caption_sig;
+            delete c._caption_words_sig;
+            delete c._caption_words;
             delete c._audio_sig;
             delete c._compiled_sig;
             if (window.clipStatusesCache && window.clipStatusesCache[c.num]) {
@@ -4960,6 +5099,9 @@
             // Push deep copy of clipboard segment to the top (index 0)
             const copy = JSON.parse(JSON.stringify(segmentClipboard));
             clips[clipIdx].segments.unshift(copy);
+            delete clips[clipIdx].text;
+            if (clips[clipIdx].mosaic_run_id) delete clips[clipIdx].mosaic_run_id;
+            invalidateClipMedia(clipIdx);
             
             const episodeNum = currentEpisodeNum();
             updateStateBar(`Pasted segment to Clip ${episodeNum}-${clips[clipIdx].num}`);
@@ -7475,6 +7617,8 @@
                     publishBtnHtml = `<button class="btn btn-mini btn-card-mosaic btn-status-gray" style="font-weight: 600; opacity: 0.4; cursor: not-allowed;" disabled title="Lock clip first to enable Publish">🚀 Publish</button>`;
                 }
                 
+                const durMeta = getClipDurationMeta(clip);
+                const pillLimitClass = durMeta.overLimit ? ' over-limit' : (durMeta.nearLimit ? ' near-limit' : '');
                 card.innerHTML = `
                     <div class="clip-card-header">
                         <!-- Deck 1: Identity & Lock (Caret, Badge, Expanding Title, Duration Pill, Right-pinned Lock & Delete) -->
@@ -7483,8 +7627,8 @@
                             <span class="clip-num-badge" style="background-color: var(--primary); color: white; padding: 0.15rem 0.4rem; border-radius: 4px; font-weight: bold; font-size: 0.72rem; font-family: var(--font-mono); white-space: nowrap; flex-shrink: 0;">${episodeNum}-${clip.num}</span>
                             <input type="text" class="clip-card-title" placeholder="Enter title description..." value="${escapeHtml(clip.title || '')}" data-index="${index}" ${isLocked ? 'disabled' : ''}>
                             
-                            <span class="clip-duration-pill" title="Video Duration: ${formatTime(totalDuration)} | Audio Body: ${formatTime(calculateClipAudioDuration(clip))}">
-                                🎬 ${formatTime(totalDuration)} <span style="opacity:0.4;">|</span> 🎙 ${formatTime(calculateClipAudioDuration(clip))}
+                            <span class="clip-duration-pill${pillLimitClass}" title="${escapeHtml(durMeta.tooltip)}">
+                                ${durMeta.pillHtml}
                             </span>
 
                             <div style="display: flex; align-items: center; gap: 0.25rem; flex-shrink: 0; margin-left: auto;">
@@ -7821,6 +7965,7 @@
                             const segIdx = parseInt(this.dataset.seg);
                             const newDur = parseFloat(this.value) || 0.0;
                             clips[clipIdx].segments[segIdx].duration = newDur;
+                            invalidateClipMedia(clipIdx);
                             
                             const segmentRow = this.closest('.segment-row');
                             if (segmentRow) {
@@ -7829,11 +7974,7 @@
                                     metaEl.textContent = `🎵 Music Segment (${newDur}s)`;
                                 }
                             }
-                            const totalDuration = calculateClipDuration(clips[clipIdx]);
-                            const clipDurInput = card.querySelector('.clip-dur-input');
-                            if (clipDurInput) {
-                                clipDurInput.value = totalDuration.toFixed(2);
-                            }
+                            refreshClipDurationPill(clipIdx);
                             savePlanToServer();
                         });
                         el.addEventListener('change', function() {
@@ -7856,6 +7997,8 @@
                         const segIdx = parseInt(this.dataset.seg);
                         const newSil = parseFloat(this.value) || 0.0;
                         clips[clipIdx].segments[segIdx].silence_before = newSil;
+                        invalidateClipMedia(clipIdx);
+                        refreshClipDurationPill(clipIdx);
                         savePlanToServer();
                     });
                     el.addEventListener('change', function() {
@@ -7875,12 +8018,8 @@
                             const segIdx = parseInt(this.dataset.seg);
                             const newCf = parseFloat(this.value) || 0.0;
                             clips[clipIdx].segments[segIdx].crossfade = newCf;
-                            
-                            const totalDuration = calculateClipDuration(clips[clipIdx]);
-                            const clipDurInput = card.querySelector('.clip-dur-input');
-                            if (clipDurInput) {
-                                clipDurInput.value = totalDuration.toFixed(2);
-                            }
+                            invalidateClipMedia(clipIdx);
+                            refreshClipDurationPill(clipIdx);
                             savePlanToServer();
                         });
                         el.addEventListener('change', function() {
@@ -7896,6 +8035,7 @@
                             const seg = clips[clipIdx].segments[segIdx];
                             seg.duration = newDur;
                             seg.end = parseFloat((seg.start + newDur).toFixed(2));
+                            invalidateClipMedia(clipIdx);
                             
                             const segmentRow = this.closest('.segment-row');
                             if (segmentRow) {
@@ -7904,11 +8044,7 @@
                                     metaEl.textContent = `🎙 Audio Segment (${newDur.toFixed(2)}s)`;
                                 }
                             }
-                            const totalDuration = calculateClipDuration(clips[clipIdx]);
-                            const clipDurInput = card.querySelector('.clip-dur-input');
-                            if (clipDurInput) {
-                                clipDurInput.value = totalDuration.toFixed(2);
-                            }
+                            refreshClipDurationPill(clipIdx);
                             savePlanToServer();
                         });
                         el.addEventListener('change', function() {
@@ -7985,12 +8121,8 @@
                             const segIdx = parseInt(this.dataset.seg);
                             const newCf = parseFloat(this.value) || 0.0;
                             clips[clipIdx].segments[segIdx].crossfade = newCf;
-                            
-                            const totalDuration = calculateClipDuration(clips[clipIdx]);
-                            const clipDurInput = card.querySelector('.clip-dur-input');
-                            if (clipDurInput) {
-                                clipDurInput.value = totalDuration.toFixed(2);
-                            }
+                            invalidateClipMedia(clipIdx);
+                            refreshClipDurationPill(clipIdx);
                             savePlanToServer();
                         });
                         el.addEventListener('change', function() {
