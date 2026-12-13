@@ -3173,7 +3173,7 @@ def compile_clip(
             typer.echo(f"Successfully compiled clip: {variant_path}")
 
             # Issue 222: Draft preview (--force-draft) is a local derived cache ONLY.
-            # NEVER overwrite dd_hub/mosaics/, dd_hub/episodes/<ep>/<ep>-<n>.mp4, or
+            # NEVER overwrite hub reel export folders, dd_hub/episodes/<ep>/<ep>-<n>.mp4, or
             # deepDive publication clips/ with a black-canvas Draft preview!
             if not force_draft:
                 # Sync compiled reel to Google Drive dd_hub/{mosaics,manims}/<episode>-<num>.mp4 for mobile review & manual uploads

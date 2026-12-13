@@ -1506,13 +1506,7 @@ def run_mosaic_pipeline(project_id, clip_num, settings, prompt_content, segments
                     print(f"[{project_id}][Clip {clip_num}] {_pl.strip()}")
                 
             # Mux clean solid black canvas draft body video (exact audio duration, NO intro/outro cards/captions)
-            mux_draft_cmd = [
-                _ddma_python(), "ddma.py", "mux-clip",
-                "--num", str(clip_num),
-                "--plan-file", plan_file_path,
-                "--out-dir", "clips",
-                "--out-name", mux_body_filename,
-            ]
+            mux_draft_cmd = [_ddma_python(), "ddma.py", "mux-clip", "--num", str(clip_num), "--plan-file", plan_file_path, "--out-dir", "clips", "--out-name", mux_body_filename]
             res_draft = subprocess.run(mux_draft_cmd, capture_output=True, text=True, cwd=".")
             if res_draft.returncode != 0 or not os.path.exists(file_path):
                 raise Exception(f"Failed to prepare clean black-canvas mux body for Mosaic: {res_draft.stderr}")
