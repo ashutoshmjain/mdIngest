@@ -541,8 +541,8 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
       return `title="${cap.title}", subtitle="${cap.sub.slice(0, 60)}"`;
     });
 
-    // 7. Issue 209 / 219: Cutroom Draft Transition Scalpel — button %, ready-only open, 6s windows, compact captions, single status
-    await runCheck(`Browser: Cutroom Clip ${ep}-${clipNum} Draft Transition Scalpel`, async () => {
+    // 7. Issue 219 / 220: Cutroom Draft — button %, ready-only open, 6s transition scrub space, drag-select, remove, undo, loop preview, cancel
+    await runCheck(`Browser: Cutroom Clip ${ep}-${clipNum} Draft select-sound & remove`, async () => {
       const btnInfo = await evalJs(`(() => {
         const b = document.getElementById('playVideoBtn_${clipNum}');
         return { exists: !!b, text: b ? b.textContent.trim() : '' };
@@ -551,7 +551,6 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
 
       await evalJs(`document.getElementById('playVideoBtn_${clipNum}').click()`);
 
-      // Issue 219: Wait for button legwork -> dialog opens ONLY when mux video + transition windows + waveform are all ready!
       let sawBtnPct = false;
       let readyState = null;
       for (let i = 0; i < 180; i++) {
@@ -564,10 +563,11 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
           const capBox = document.getElementById('draftLiveCaptionBox');
           const capH = capBox ? Math.round(capBox.getBoundingClientRect().height) : 0;
           const v = document.getElementById('draftMuxVideo');
-          const readout = document.getElementById('draftReadoutLine')?.textContent || '';
-          const guardR = document.getElementById('draftGuardRightLabel')?.textContent || '';
+          const hasGuardChk = !!document.getElementById('draftOverrideGuardChk');
           return {
-            active, btnTxt, statusPill, transBtns, capH, readout, guardR,
+            active, btnTxt, statusPill, transBtns, capH, hasGuardChk,
+            repairedDur: typeof draftStudioState !== 'undefined' ? draftStudioState.repairedDur : 0,
+            peaksLen: typeof draftStudioState !== 'undefined' ? (draftStudioState.repairedPeaks || []).length : 0,
             dur: v && v.duration && !isNaN(v.duration) ? +v.duration.toFixed(2) : 0,
             readyState: v ? v.readyState : 0
           };
@@ -577,69 +577,87 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
           throw new Error(`Draft button reported error: ${readyState.btnTxt}`);
         }
         if (readyState.active) {
-          // Assert dialog did NOT open empty!
           if (readyState.transBtns.length < 2) {
             throw new Error(`Dialog opened empty (transitions=${readyState.transBtns.length})`);
           }
-          if (readyState.dur > 10 && readyState.readyState >= 2) break;
+          if (readyState.dur > 10 && readyState.readyState >= 2 && readyState.peaksLen > 50) break;
         }
         await sleep(500);
       }
-      if (!readyState || !readyState.active || readyState.dur <= 10) {
+      if (!readyState || !readyState.active || readyState.dur <= 10 || readyState.peaksLen <= 50) {
         throw new Error(`Draft dialog never reached ready state: ${JSON.stringify(readyState)}`);
       }
       if (readyState.statusPill !== 'Ready') {
         throw new Error(`Expected single status pill 'Ready', got: ${readyState.statusPill}`);
       }
+      if (readyState.hasGuardChk) {
+        throw new Error('Override guard checkbox should be removed from primary UI (Issue 220)');
+      }
       if (!readyState.transBtns.some(t => t.includes('→'))) {
         throw new Error(`Transition ribbon missing '→' transitions: ${JSON.stringify(readyState.transBtns)}`);
-      }
-      if (!readyState.guardR.includes('6.0s')) {
-        throw new Error(`Expected 6.0s (3s+3s) transition window, got: ${readyState.guardR}`);
       }
       if (readyState.capH <= 0 || readyState.capH > 68) {
         throw new Error(`Caption strip not compact (height=${readyState.capH}px, expected <= 68px)`);
       }
 
-      // Exercise Z (zero-cross), S (silence), guard blocking, play/pause sync, Cancel
-      await evalJs(`document.getElementById('draftSnapZeroBtn').click()`);
-      await sleep(400);
-      await evalJs(`document.getElementById('draftSnapSilenceBtn').click()`);
-      await sleep(400);
-      const editedPill = await evalJs(`document.getElementById('draftSingleStatusPill').textContent.trim()`);
-      const guardBlocked = await evalJs(`(() => {
-        const tr = _draftActiveTransition();
-        const seg = _draftActiveSpeechSeg();
-        if (!tr || !seg || !seg.precision || seg.precision.guard_before_end == null) return 'no-guard';
-        const ok = _draftApplyBoundEdit('start', seg.precision.guard_before_end - 0.5, 'test-guard');
-        const warn = document.getElementById('draftWarnBanner').textContent;
-        return (!ok && warn.includes('Blocked:')) ? 'blocked-ok' : ('unexpected:' + ok + ':' + warn);
-      })()`);
+      const origWinDur = readyState.repairedDur;
 
-      await evalJs(`document.getElementById('draftMuxVideo').play().catch(() => {})`);
+      // Simulate selecting a 0.45s unwanted sound bite on the 6s waveform
+      await evalJs(`(() => {
+        draftStudioState.selStartRel = 1.0;
+        draftStudioState.selEndRel = 1.45;
+        draftStudioState.cursorRelS = 1.0;
+        renderDraftWaveform();
+      })()`);
+      await sleep(150);
+
+      // Play Selection (Shift+Space loop)
+      await evalJs(`document.getElementById('draftPlaySelBtn').click()`);
+      await sleep(700);
+      const selLoop = await evalJs(`({ loop: document.getElementById('draftSegPreviewAudio').loop, paused: document.getElementById('draftSegPreviewAudio').paused })`);
+      if (!selLoop.loop || selLoop.paused) {
+        throw new Error(`Play Selection loop failed: ${JSON.stringify(selLoop)}`);
+      }
+
+      // Remove Selection (Ctrl+X / Remove button) -> waveform gap MUST close!
+      await evalJs(`document.getElementById('draftRemoveSelBtn').click()`);
+      await sleep(700);
+      const afterRemove = await evalJs(`({
+        dur: draftStudioState.repairedDur,
+        pill: document.getElementById('draftSingleStatusPill').textContent.trim(),
+        readout: document.getElementById('draftReadoutLine').textContent.trim(),
+        undoEnabled: !document.getElementById('draftUndoBtn').disabled
+      })`);
+      if (afterRemove.dur >= origWinDur - 0.25 || !afterRemove.pill.includes('Removed') || !afterRemove.undoEnabled) {
+        throw new Error(`Remove selection did not close gap: orig=${origWinDur}, after=${JSON.stringify(afterRemove)}`);
+      }
+
+      // Play repaired transition (Space / Play button)
+      await evalJs(`document.getElementById('draftPlayBtn').click()`);
+      await sleep(700);
+      const repairedPlay = await evalJs(`({ paused: document.getElementById('draftSegPreviewAudio').paused, loop: document.getElementById('draftSegPreviewAudio').loop })`);
+      if (repairedPlay.paused || repairedPlay.loop) {
+        throw new Error(`Repaired transition playback failed: ${JSON.stringify(repairedPlay)}`);
+      }
+
+      // Undo -> restores original duration & Ready status!
+      await evalJs(`document.getElementById('draftUndoBtn').click()`);
       await sleep(600);
-      await evalJs(`document.getElementById('draftMuxVideo').pause()`);
-      await sleep(200);
-      const pausedT = await evalJs(`+document.getElementById('draftMuxVideo').currentTime.toFixed(2)`);
+      const afterUndo = await evalJs(`({
+        dur: draftStudioState.repairedDur,
+        pill: document.getElementById('draftSingleStatusPill').textContent.trim()
+      })`);
+      if (Math.abs(afterUndo.dur - origWinDur) > 0.1 || afterUndo.pill !== 'Ready') {
+        throw new Error(`Undo did not restore original window: orig=${origWinDur}, afterUndo=${JSON.stringify(afterUndo)}`);
+      }
+
+      // Cancel -> closes cleanly with zero plan changes
       await evalJs(`document.getElementById('draftCancelBtn').click()`);
       await sleep(200);
       const closed = await evalJs(`!document.getElementById('draftStudioModalOverlay').classList.contains('active')`);
-      if (!closed) throw new Error('Draft Transition Scalpel did not close on Cancel');
+      if (!closed) throw new Error('Draft modal did not close on Cancel');
 
-      // Re-click Draft immediately -> unchanged clip MUST open from valid cache fast (< 3s) in Ready state!
-      const tReopen = Date.now();
-      await evalJs(`document.getElementById('playVideoBtn_${clipNum}').click()`);
-      let reopened = false;
-      for (let i = 0; i < 20; i++) {
-        reopened = await evalJs(`document.getElementById('draftStudioModalOverlay').classList.contains('active') && document.getElementById('draftSingleStatusPill').textContent.trim() === 'Ready'`);
-        if (reopened) break;
-        await sleep(200);
-      }
-      const reopenMs = Date.now() - tReopen;
-      await evalJs(`document.getElementById('draftCancelBtn').click()`);
-      if (!reopened) throw new Error('Unchanged clip did not reopen immediately from valid cache');
-
-      return `trans=${readyState.transBtns.length} (6.0s), capH=${readyState.capH}px, dur=${readyState.dur}s, status=Ready->${editedPill}, guard=${guardBlocked}, playSync=${pausedT}s, cacheReopen=${reopenMs}ms, sawPct=${sawBtnPct}`;
+      return `trans=${readyState.transBtns.length}, capH=${readyState.capH}px, win=${origWinDur}s->${afterRemove.dur}s->undo:${afterUndo.dur}s, loop=OK, repairedPlay=OK, cancel=OK`;
     });
 
     // 8. Beats Studio (8001) — episode/clip preview, design state, merge state

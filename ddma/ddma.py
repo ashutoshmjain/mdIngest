@@ -1231,7 +1231,8 @@ def cut(
     audio: str = typer.Option(..., help="Path to input audio file"),
     plan_file: str = typer.Option("plan.json", help="Path to plan JSON file"),
     out_dir: str = typer.Option(".", help="Output directory for clips"),
-    num: Optional[int] = typer.Option(None, "--num", "-n", help="Specific clip number to cut (cuts all clips if omitted)")
+    num: Optional[int] = typer.Option(None, "--num", "-n", help="Specific clip number to cut (cuts all clips if omitted)"),
+    skip_precision: bool = typer.Option(False, "--skip-precision", help="Skip Whisper 2nd-pass precision alignment (use stored bounds + excisions)")
 ):
     """
     Cut audio file into clips based on the plan using sample-accurate re-encoding.
@@ -1347,21 +1348,22 @@ def cut(
             # probing the cut audio; captions use aligned timings.
             audio_indices = [idx for idx, s in enumerate(segments) if s.get("type") == "audio"]
             resolved_bounds = {}
-            try:
-                import whisper_precision as _wp
-                _adj, _rep, _wrn = _wp.apply_precision_to_segments(
-                    segments, audio, progress_prefix=("cut", num),
-                    label="precision(mux)")
-                for _r in _rep:
-                    print(_r)
-                    typer.echo(_r)
-                for _w in _wrn:
-                    print("WARNING %s" % _w)
-                    typer.echo("WARNING %s" % _w)
-                segments = _adj
-            except Exception as _pe:
-                print("WARNING precision(mux): engine failed (%s) - stored bounds kept" % _pe)
-                typer.echo("WARNING precision(mux): engine failed (%s) - stored bounds kept" % _pe)
+            if not skip_precision:
+                try:
+                    import whisper_precision as _wp
+                    _adj, _rep, _wrn = _wp.apply_precision_to_segments(
+                        segments, audio, progress_prefix=("cut", num),
+                        label="precision(mux)")
+                    for _r in _rep:
+                        print(_r)
+                        typer.echo(_r)
+                    for _w in _wrn:
+                        print("WARNING %s" % _w)
+                        typer.echo("WARNING %s" % _w)
+                    segments = _adj
+                except Exception as _pe:
+                    print("WARNING precision(mux): engine failed (%s) - stored bounds kept" % _pe)
+                    typer.echo("WARNING precision(mux): engine failed (%s) - stored bounds kept" % _pe)
             for a_pos, s_idx in enumerate(audio_indices):
                 seg = segments[s_idx]
                 s_start = float(seg.get("start", start_val))
@@ -1379,34 +1381,61 @@ def cut(
                         print("WARNING precision(mux): seg %d clamped to next source start" % s_idx)
                 resolved_bounds[s_idx] = (s_start, s_end)
 
+            clip_excisions = c.get("excisions") or []
             for s_idx, seg in enumerate(segments):
                 seg_type = seg.get("type")
                 if seg_type == "audio":
                     s_start, s_end = resolved_bounds.get(s_idx, (float(seg.get("start", start_val)), float(seg.get("end", end_val))))
-                    s_dur = max(0.1, s_end - s_start)
+                    seg_exc = [ex for ex in clip_excisions if int(ex.get("seg_index", -1)) == s_idx]
+                    try:
+                        import draft_waveform as _dw_cut
+                        pieces = _dw_cut.subtract_excisions_from_interval(s_start, s_end, seg_exc)
+                    except Exception:
+                        pieces = [(s_start, s_end)]
+                    if not pieces:
+                        pieces = [(s_start, s_end)]
 
                     if s_idx > 0 and segments[s_idx - 1].get("type") == "music":
-                        # Music fades out over 2.0s; speech enters 1.0s before music ends at 100% FULL volume (zero afade=in on human voice!)
                         cf_dur = float(segments[s_idx - 1].get("crossfade", 1.0))
                         t_speech = max(0.0, t_cursor - cf_dur)
-                        t_speech_ms = int(round(t_speech * 1000))
-                        inputs.extend(["-ss", f"{s_start:.3f}", "-t", f"{s_dur:.3f}", "-i", audio])
-                        filter_parts.append(
-                            f"[{in_idx}:a]adelay={t_speech_ms}|{t_speech_ms}[sp{in_idx}];"
-                        )
-                        labels.append(f"[sp{in_idx}]")
-                        t_cursor = t_speech + s_dur
                     else:
                         t_speech = t_cursor
-                        t_speech_ms = int(round(t_speech * 1000))
-                        inputs.extend(["-ss", f"{s_start:.3f}", "-t", f"{s_dur:.3f}", "-i", audio])
+                    t_speech_ms = int(round(t_speech * 1000))
+
+                    if len(pieces) == 1:
+                        p_a, p_b = pieces[0]
+                        s_dur = max(0.05, p_b - p_a)
+                        inputs.extend(["-ss", f"{p_a:.3f}", "-t", f"{s_dur:.3f}", "-i", audio])
                         if t_speech_ms > 0:
                             filter_parts.append(f"[{in_idx}:a]adelay={t_speech_ms}|{t_speech_ms}[sp{in_idx}];")
                             labels.append(f"[sp{in_idx}]")
                         else:
                             labels.append(f"[{in_idx}:a]")
+                        in_idx += 1
                         t_cursor = t_speech + s_dur
-                    in_idx += 1
+                    else:
+                        # Issue 220: Interior excision(s) joined with inaudibly short 5ms anti-click crossfade
+                        piece_idxs = []
+                        total_p_dur = 0.0
+                        for p_a, p_b in pieces:
+                            p_dur = max(0.03, p_b - p_a)
+                            inputs.extend(["-ss", f"{p_a:.3f}", "-t", f"{p_dur:.3f}", "-i", audio])
+                            piece_idxs.append(in_idx)
+                            in_idx += 1
+                            total_p_dur += p_dur
+                        cur_lbl = f"[{piece_idxs[0]}:a]"
+                        for j, next_i in enumerate(piece_idxs[1:], 1):
+                            out_lbl = f"[spjoin_{s_idx}_{j}]"
+                            filter_parts.append(f"{cur_lbl}[{next_i}:a]acrossfade=d=0.005:c1=tri:c2=tri{out_lbl};")
+                            cur_lbl = out_lbl
+                            total_p_dur = max(0.05, total_p_dur - 0.005)
+                        if t_speech_ms > 0:
+                            fin_lbl = f"[sp_fin_{s_idx}]"
+                            filter_parts.append(f"{cur_lbl}adelay={t_speech_ms}|{t_speech_ms}{fin_lbl};")
+                            labels.append(fin_lbl)
+                        else:
+                            labels.append(cur_lbl)
+                        t_cursor = t_speech + total_p_dur
 
                 elif seg_type == "music":
                     m_file = seg.get("music_file", "Howling (Sting) - Gunnar Olsen.mp3")

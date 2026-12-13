@@ -1849,7 +1849,7 @@ def get_project_canonical_audio_path(project_dir: str, project_id: str = None, i
 
     return None
 
-def compile_segments_helper(segments, output_path, audio_source_path, chunks=None, texts=None):
+def compile_segments_helper(segments, output_path, audio_source_path, chunks=None, texts=None, use_precision=True):
     """
     Compiles clip segments preview using exact sample-accurate timeline mixing:
     - Hook speech: 0 to h_dur
@@ -1858,38 +1858,38 @@ def compile_segments_helper(segments, output_path, audio_source_path, chunks=Non
     - Outro Sting: 0.2s silence gap after body speech, 2.0s fade out
     - Normalized to -16 LUFS
 
-    Issue 208: Whisper precision alignment decides every speech audio
-    bound on the Draft path (same authority as the mux-video cut path).
-    texts maps seg index -> authoritative selected words when a posted
-    segment carries no text of its own. Stored segments are never mutated.
+    Issue 220: Audio dialog defaults to Fast compile (use_precision=False,
+    no acoustic resolver, no Whisper 2nd pass). Explicit Whisper precision or
+    Draft compile passes use_precision=True.
     """
-    try:
-        import whisper_precision as _wp
-        _adj, _rep, _wrn = _wp.apply_precision_to_segments(
-            segments, audio_source_path, texts=texts,
-            label="precision(draft)")
-        for _r in _rep:
-            print(_r)
-        for _w in _wrn:
-            print("WARNING %s" % _w)
-        segments = [dict(s) for s in (segments or [])]
-        for _si, _ad in enumerate(_adj):
-            try:
-                _os = segments[_si].get("start")
-                _oe = segments[_si].get("end")
-                _ns = _ad.get("start", _os)
-                _ne = _ad.get("end", _oe)
-                segments[_si]["start"] = _ns
-                segments[_si]["end"] = _ne
-                if (None not in (_os, _oe, _ns, _ne)
-                        and (abs(float(_ns) - float(_os)) > 1e-9
-                             or abs(float(_ne) - float(_oe)) > 1e-9)):
-                    print("precision(draft): seg %d stored %s-%s -> render %.3f-%.3f"
-                          % (_si, _os, _oe, float(_ns), float(_ne)))
-            except (TypeError, ValueError):
-                continue
-    except Exception as _e:
-        print("WARNING precision(draft): engine failed (%s) - stored bounds kept" % _e)
+    if use_precision:
+        try:
+            import whisper_precision as _wp
+            _adj, _rep, _wrn = _wp.apply_precision_to_segments(
+                segments, audio_source_path, texts=texts,
+                label="precision(draft)")
+            for _r in _rep:
+                print(_r)
+            for _w in _wrn:
+                print("WARNING %s" % _w)
+            segments = [dict(s) for s in (segments or [])]
+            for _si, _ad in enumerate(_adj):
+                try:
+                    _os = segments[_si].get("start")
+                    _oe = segments[_si].get("end")
+                    _ns = _ad.get("start", _os)
+                    _ne = _ad.get("end", _oe)
+                    segments[_si]["start"] = _ns
+                    segments[_si]["end"] = _ne
+                    if (None not in (_os, _oe, _ns, _ne)
+                            and (abs(float(_ns) - float(_os)) > 1e-9
+                                 or abs(float(_ne) - float(_oe)) > 1e-9)):
+                        print("precision(draft): seg %d stored %s-%s -> render %.3f-%.3f"
+                              % (_si, _os, _oe, float(_ns), float(_ne)))
+                except (TypeError, ValueError):
+                    continue
+        except Exception as _e:
+            print("WARNING precision(draft): engine failed (%s) - stored bounds kept" % _e)
     if not segments:
         cmd = [
             "ffmpeg", "-y",
@@ -2775,6 +2775,7 @@ def _draft_clip_sig(clip, ep_title=""):
         "ep_title": ep_title,
         "bridge_text": clip.get("bridge_text", ""),
         "segments": clip.get("segments", []),
+        "excisions": clip.get("excisions", []),
         "text": clip.get("text", ""),
         "caption_chunks": clip.get("caption_chunks", []),
     }, sort_keys=True).encode("utf-8")).hexdigest()
@@ -2866,7 +2867,7 @@ def _draft_job_snapshot(project_id, clip_num):
     }
 
 
-def _start_async_draft_compile(project_id, clip_num, force=False):
+def _start_async_draft_compile(project_id, clip_num, force=False, skip_whisper=False):
     key = (str(project_id), str(clip_num))
     ep_num = str(project_id).replace("episode_", "")
 
@@ -2913,15 +2914,18 @@ def _start_async_draft_compile(project_id, clip_num, force=False):
             ep_title = p_info.get("title") or p_info.get("name") or ""
             sig = _draft_clip_sig(clip, ep_title)
 
-            _set(25, "Running Whisper precision alignment (2nd pass)...")
-            try:
-                import draft_waveform as _dw
-                _dw.build_mux_timeline_and_waveforms(audio_file, clip, pad_s=2.5, num_bins=64, run_precision=True)
-            except Exception as _pe:
-                print(f"[{project_id}][Clip {clip_num}] Draft precision prewarm note: {_pe}")
+            if not skip_whisper:
+                _set(25, "Running Whisper precision alignment (2nd pass)...")
+                try:
+                    import draft_waveform as _dw
+                    _dw.build_mux_timeline_and_waveforms(audio_file, clip, pad_s=2.5, num_bins=64, run_precision=True)
+                except Exception as _pe:
+                    print(f"[{project_id}][Clip {clip_num}] Draft precision prewarm note: {_pe}")
 
-            _set(55, "Slicing precision speech & music audio...")
+            _set(55, "Slicing repaired speech & music audio...")
             cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)]
+            if skip_whisper:
+                cut_cmd.append("--skip-precision")
             res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
             if res_cut.returncode != 0:
                 raise RuntimeError(f"Audio slicing failed: {(res_cut.stderr or res_cut.stdout).strip()[:400]}")
@@ -2958,8 +2962,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Expires', '0')
         super().end_headers()
 
-    def compile_segments(self, segments, output_path, audio_source_path, chunks=None, texts=None):
-        compile_segments_helper(segments, output_path, audio_source_path, chunks, texts=texts)
+    def compile_segments(self, segments, output_path, audio_source_path, chunks=None, texts=None, use_precision=True):
+        compile_segments_helper(segments, output_path, audio_source_path, chunks, texts=texts, use_precision=use_precision)
 
     def do_POST(self):
         import re
@@ -4246,12 +4250,19 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 except Exception as _ce:
                     print("WARNING precision(draft): text map failed (%s)" % _ce)
 
-                # Perform compilation
-                self.compile_segments(segments, output_path, audio_path, None, _texts)
-                _prec_note = ("precision(draft) applied; see server log for per-segment deltas")
+                # Issue 220: Audio dialog defaults to Fast compile (no Whisper 2nd pass,
+                # no acoustic resolver). Explicit ?precision=true or {"precision": true}
+                # runs Whisper second-pass alignment.
+                req_precision = params.get('precision', ['false'])[0].lower() in ('true', '1') or bool(json_data.get('precision', False))
+                self.compile_segments(segments, output_path, audio_path, None, _texts, use_precision=req_precision)
+                _compile_mode = "whisper_precision" if req_precision else "fast"
+                _prec_note = (
+                    "Whisper precision applied" if req_precision else "Fast preview (stored bounds, no Whisper 2nd pass)"
+                )
                 
                 response_data = {
                     "preview_url": f"previews/preview_{project_id}_{clip_idx}.mp3?t={int(time.time() * 1000)}",
+                    "compile_mode": _compile_mode,
                     "precision": _prec_note,
                 }
                 
@@ -5615,6 +5626,70 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
             return
 
+        elif parsed_url.path == '/draft-transition-preview':
+            # Issue 220: Read-only 6s assembled transition scrub space (repaired peaks JSON or MP3 stream)
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            try:
+                if not project_id or clip_num is None:
+                    raise ValueError("Missing project id or clip number.")
+                content_length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
+                clip_t = float(body.get('clip_t', 0.0))
+                half_win = float(body.get('half_window_s', 3.0))
+                excisions_raw = body.get('excisions') or []
+                fmt = str(body.get('format') or 'json').lower()
+                sel_start = body.get('sel_start')
+                sel_end = body.get('sel_end')
+
+                ep_num = str(project_id).replace('episode_', '')
+                clip_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
+                if not os.path.exists(clip_mp4):
+                    raise FileNotFoundError(f"Compiled Draft video not found for {project_id} clip {clip_num}.")
+
+                exc_norm = []
+                for ex in excisions_raw:
+                    try:
+                        exc_norm.append({
+                            "start_s": float(ex.get("clip_start", ex.get("start_s", 0.0))),
+                            "end_s": float(ex.get("clip_end", ex.get("end_s", 0.0))),
+                        })
+                    except (TypeError, ValueError):
+                        continue
+
+                import draft_waveform as _dw
+                res = _dw.build_assembled_transition_preview(
+                    clip_mp4,
+                    clip_t=clip_t,
+                    half_window_s=half_win,
+                    excisions_clip=exc_norm,
+                    num_bins=480,
+                    sel_start_rel=float(sel_start) if sel_start is not None else None,
+                    sel_end_rel=float(sel_end) if sel_end is not None else None,
+                    want_mp3=(fmt == 'mp3'),
+                )
+                if fmt == 'mp3':
+                    mp3 = res.get("mp3_bytes") or b""
+                    self.send_response(200)
+                    self.send_header("Content-type", "audio/mpeg")
+                    self.send_header("Content-Length", str(len(mp3)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(mp3)
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(res).encode("utf-8"))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
         elif parsed_url.path == '/draft-accept':
             project_id = params.get('id', [None])[0]
             clip_num = params.get('num', [None])[0]
@@ -5624,6 +5699,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 content_length = int(self.headers.get('Content-Length', 0))
                 body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
                 updates = body.get('updates') or []
+                excisions_in = body.get('excisions') or []
                 rebuild = bool(body.get('rebuild', True))
 
                 _ep, plan_path, _pinfo, audio_file = _resolve_canonical_plan_and_audio(project_id)
@@ -5634,33 +5710,34 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 import draft_waveform as _dw
                 segs = target_clip.get("segments") or []
-                blocked_warnings = []
-                for upd in updates:
-                    si = int(upd["seg_index"])
-                    if si < 0 or si >= len(segs) or str(segs[si].get("type") or "") != "audio":
-                        continue
-                    new_start = round(float(upd["start"]), 3)
-                    new_end = round(float(upd["end"]), 3)
-                    if new_end <= new_start + 0.05:
-                        raise ValueError(f"Segment {si}: invalid bounds {new_start:.3f}s..{new_end:.3f}s")
-                    prec_meta = upd.get("precision")
-                    override = bool(upd.get("override", False))
-                    chk_s = _dw.validate_bound_against_guards("start", new_start, prec_meta, override=override)
-                    chk_e = _dw.validate_bound_against_guards("end", new_end, prec_meta, override=override)
-                    if chk_s["blocked"] or chk_e["blocked"]:
-                        blocked_warnings.extend(chk_s["warnings"] + chk_e["warnings"])
 
-                if blocked_warnings:
-                    self.send_response(409)
-                    self.send_header('Content-type', 'application/json')
-                    self.send_header('Access-Control-Allow-Origin', '*')
-                    self.end_headers()
-                    self.wfile.write(json.dumps({
-                        "blocked": True,
-                        "warnings": blocked_warnings,
-                        "error": "Proposed bounds cross selected words or include guard words. Enable explicit override to force.",
-                    }).encode('utf-8'))
-                    return
+                # Issue 220: Persist non-destructive excisions to canonical hub plan.json
+                persisted_exc = list(target_clip.get("excisions") or [])
+                if excisions_in:
+                    wf_map = _dw.build_mux_timeline_and_waveforms(
+                        audio_file, target_clip, pad_s=0.5, num_bins=16, run_precision=False
+                    )
+                    out_segs = wf_map.get("segments") or []
+                    intro_d = float(wf_map.get("intro_duration") or 2.0)
+                    for ex in excisions_in:
+                        if ex.get("seg_index") is not None and ex.get("start_s") is not None and ex.get("end_s") is not None:
+                            persisted_exc.append({
+                                "seg_index": int(ex["seg_index"]),
+                                "start_s": round(float(ex["start_s"]), 3),
+                                "end_s": round(float(ex["end_s"]), 3),
+                                "duration_s": round(float(ex["end_s"]) - float(ex["start_s"]), 3),
+                                "transition_id": str(ex.get("transition_id") or ""),
+                                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            })
+                        elif ex.get("clip_start") is not None and ex.get("clip_end") is not None:
+                            mapped = _dw.map_clip_excision_to_segments(
+                                float(ex["clip_start"]), float(ex["clip_end"]), out_segs, intro_duration_s=intro_d
+                            )
+                            for m in mapped:
+                                m["transition_id"] = str(ex.get("transition_id") or "")
+                                m["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                                persisted_exc.append(m)
+                    target_clip["excisions"] = persisted_exc
 
                 prov_entries = []
                 for upd in updates:
@@ -5669,6 +5746,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         continue
                     new_start = round(float(upd["start"]), 3)
                     new_end = round(float(upd["end"]), 3)
+                    if new_end <= new_start + 0.05:
+                        continue
                     segs[si]["start"] = new_start
                     segs[si]["end"] = new_end
                     segs[si]["duration"] = round(new_end - new_start, 3)
@@ -5676,21 +5755,24 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         "seg_index": si,
                         "start": new_start,
                         "end": new_end,
-                        "override": bool(upd.get("override", False)),
                         "snap_note": str(upd.get("snap_note") or ""),
                     })
 
+                total_removed = round(sum(float(e.get("duration_s") or 0.0) for e in persisted_exc), 3)
                 target_clip["_precision_provenance"] = {
                     "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "engine": "faster-whisper/large-v3-turbo+waveform-finetuner",
+                    "engine": "faster-whisper/large-v3-turbo+transition-excision",
+                    "compile_mode": "whisper_precision",
+                    "excisions_count": len(persisted_exc),
+                    "total_removed_s": total_removed,
                     "segments": prov_entries,
                 }
-                # Clear compiled sig so Draft is cleanly marked stale until rebuilt
                 target_clip.pop("_compiled_sig", None)
                 target_clip.pop("_audio_sig", None)
                 save_plan(project_id, plan_data, writer="curator")
 
-                job = _start_async_draft_compile(project_id, clip_num, force=True) if rebuild else _draft_job_snapshot(project_id, clip_num)
+                # Issue 220: Accept rebuilds mux/captions WITHOUT silently re-running Whisper!
+                job = _start_async_draft_compile(project_id, clip_num, force=True, skip_whisper=True) if rebuild else _draft_job_snapshot(project_id, clip_num)
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
@@ -5698,6 +5780,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({
                     "success": True,
                     "rebuilding": rebuild,
+                    "excisions_count": len(persisted_exc),
+                    "total_removed_s": total_removed,
                     "job": job,
                     "provenance": target_clip["_precision_provenance"],
                 }).encode('utf-8'))

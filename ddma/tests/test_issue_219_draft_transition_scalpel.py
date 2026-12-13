@@ -62,7 +62,6 @@ class TestIssue219DraftTransitionScalpel(unittest.TestCase):
         self.assertIn('height: 52px; max-height: 52px;', self.html)
         self.assertIn('async function _draftOpenReadyDialog(', self.html)
         self.assertIn('function _draftPollUntilReady(', self.html)
-        self.assertIn('Edited — rebuild needed', self.html)
 
     def test_backend_draft_sig_cache_validity_present(self):
         self.assertIn('def _draft_sig_path(', self.py_curator)

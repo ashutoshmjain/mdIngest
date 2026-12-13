@@ -518,3 +518,236 @@ def build_transition_windows(
         ))
 
     return transitions
+
+
+# ---------------------------------------------------------------------------
+# Issue 220 — Select-a-sound excision math, anti-click splice, assembled 6s preview
+# ---------------------------------------------------------------------------
+
+def subtract_excisions_from_interval(
+    start_s: float,
+    end_s: float,
+    excisions: Optional[List[Dict[str, Any]]],
+    min_piece_s: float = 0.03,
+) -> List[Tuple[float, float]]:
+    """Subtract non-destructive excision ranges from [start_s, end_s].
+
+    Handles start trims, interior excisions, end trims, and multiple overlapping
+    excisions cleanly. Returns sorted surviving sub-intervals [(a, b), ...].
+    """
+    s0, e0 = float(start_s), float(end_s)
+    if e0 <= s0:
+        return []
+    if not excisions:
+        return [(round(s0, 4), round(e0, 4))]
+
+    cuts: List[Tuple[float, float]] = []
+    for ex in excisions:
+        try:
+            a = max(s0, float(ex.get("start_s", ex.get("start", 0.0))))
+            b = min(e0, float(ex.get("end_s", ex.get("end", 0.0))))
+            if b > a + 0.002:
+                cuts.append((a, b))
+        except (TypeError, ValueError):
+            continue
+    if not cuts:
+        return [(round(s0, 4), round(e0, 4))]
+
+    cuts.sort()
+    merged: List[Tuple[float, float]] = [cuts[0]]
+    for a, b in cuts[1:]:
+        pa, pb = merged[-1]
+        if a <= pb + 0.002:
+            merged[-1] = (pa, max(pb, b))
+        else:
+            merged.append((a, b))
+
+    pieces: List[Tuple[float, float]] = []
+    cur = s0
+    for a, b in merged:
+        if a - cur >= min_piece_s:
+            pieces.append((round(cur, 4), round(a, 4)))
+        cur = max(cur, b)
+    if e0 - cur >= min_piece_s:
+        pieces.append((round(cur, 4), round(e0, 4)))
+    return pieces
+
+
+def extract_peaks_from_samples(
+    samples: np.ndarray,
+    num_bins: int = 480,
+    sample_rate: int = SAMPLE_RATE,
+) -> Dict[str, Any]:
+    """Compute normalized [min, max] peak pairs directly from a mono float32 array."""
+    dur = len(samples) / float(sample_rate) if len(samples) else 0.0
+    if len(samples) == 0:
+        return {"duration": 0.0, "bins": 0, "peaks": []}
+    bins = max(16, min(int(num_bins), len(samples)))
+    edges = np.linspace(0, len(samples), bins + 1, dtype=np.int64)
+    peaks: List[List[float]] = []
+    for i in range(bins):
+        lo_i, hi_i = int(edges[i]), int(edges[i + 1])
+        if hi_i <= lo_i:
+            peaks.append([0.0, 0.0])
+        else:
+            chunk = samples[lo_i:hi_i]
+            peaks.append([round(float(chunk.min()), 4), round(float(chunk.max()), 4)])
+    return {"duration": round(dur, 3), "bins": len(peaks), "peaks": peaks}
+
+
+def _nearest_zero_cross_idx(samples: np.ndarray, idx: int, radius: int = 80) -> int:
+    """Find nearest sign-change index within +/- radius samples (default +/-5ms at 16kHz)."""
+    n = len(samples)
+    if n < 3:
+        return max(0, min(n - 1, idx))
+    lo = max(1, idx - radius)
+    hi = min(n - 1, idx + radius)
+    if hi <= lo:
+        return max(0, min(n - 1, idx))
+    seg0 = samples[lo - 1:hi - 1]
+    seg1 = samples[lo:hi]
+    cross = np.where((seg0 * seg1 <= 0.0) & ((seg0 != 0.0) | (seg1 != 0.0)))[0]
+    if len(cross) == 0:
+        return max(0, min(n - 1, idx))
+    abs_cross = cross + lo
+    return int(abs_cross[np.argmin(np.abs(abs_cross - idx))])
+
+
+def splice_pcm_excisions(
+    samples: np.ndarray,
+    sample_rate: int,
+    win_start_s: float,
+    excisions: Optional[List[Dict[str, Any]]],
+    anti_click_ms: float = 5.0,
+) -> Tuple[np.ndarray, float]:
+    """Remove excision ranges (in clip-time seconds) from samples and join cleanly.
+
+    Applies nearest zero-crossing snap (+/-5ms) and an inaudibly short 5ms
+    anti-click crossfade ONLY across internal splice joins (no onset/tail fade).
+    Returns (repaired_samples, total_removed_s).
+    """
+    n = len(samples)
+    if n == 0 or not excisions:
+        return samples, 0.0
+    win_end_s = win_start_s + (n / float(sample_rate))
+    surviving = subtract_excisions_from_interval(win_start_s, win_end_s, excisions, min_piece_s=0.01)
+    if not surviving:
+        return np.zeros(0, dtype=np.float32), round(n / float(sample_rate), 3)
+
+    xf_n = max(2, int(round((anti_click_ms / 1000.0) * sample_rate)))
+    chunks: List[np.ndarray] = []
+    for a_s, b_s in surviving:
+        i0 = max(0, min(n, int(round((a_s - win_start_s) * sample_rate))))
+        i1 = max(i0, min(n, int(round((b_s - win_start_s) * sample_rate))))
+        if i0 > 0:
+            i0 = _nearest_zero_cross_idx(samples, i0, radius=xf_n)
+        if i1 < n:
+            i1 = _nearest_zero_cross_idx(samples, i1, radius=xf_n)
+        if i1 > i0:
+            chunks.append(samples[i0:i1].copy())
+
+    if not chunks:
+        return np.zeros(0, dtype=np.float32), round(n / float(sample_rate), 3)
+    if len(chunks) == 1:
+        repaired = chunks[0]
+    else:
+        out = chunks[0]
+        for nxt in chunks[1:]:
+            ov = min(xf_n, len(out) // 2, len(nxt) // 2)
+            if ov >= 2:
+                fade_out = np.linspace(1.0, 0.0, ov, dtype=np.float32)
+                fade_in = 1.0 - fade_out
+                joined = out[-ov:] * fade_out + nxt[:ov] * fade_in
+                out = np.concatenate([out[:-ov], joined, nxt[ov:]])
+            else:
+                out = np.concatenate([out, nxt])
+        repaired = out
+
+    removed_s = max(0.0, (n - len(repaired)) / float(sample_rate))
+    return repaired, round(removed_s, 3)
+
+
+def encode_pcm_to_mp3_bytes(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Encode mono float32 PCM [-1, 1] into MP3 bytes via ffmpeg stdin/stdout."""
+    if len(samples) == 0:
+        return b""
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+        "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1",
+    ]
+    res = subprocess.run(cmd, input=pcm, capture_output=True, check=True)
+    return res.stdout
+
+
+def build_assembled_transition_preview(
+    media_path: str,
+    clip_t: float,
+    half_window_s: float = 3.0,
+    excisions_clip: Optional[List[Dict[str, Any]]] = None,
+    num_bins: int = 480,
+    sel_start_rel: Optional[float] = None,
+    sel_end_rel: Optional[float] = None,
+    want_mp3: bool = False,
+) -> Dict[str, Any]:
+    """Extract the 6s assembled transition scrub space, splice excisions, return peaks and/or MP3."""
+    win_start = max(0.0, round(float(clip_t) - float(half_window_s), 3))
+    win_end = round(win_start + 2.0 * float(half_window_s), 3)
+    samples, actual_start = decode_pcm_window(media_path, win_start, win_end, sample_rate=SAMPLE_RATE)
+    repaired, removed_s = splice_pcm_excisions(samples, SAMPLE_RATE, actual_start, excisions_clip or [])
+
+    if want_mp3:
+        play_samples = repaired
+        if sel_start_rel is not None and sel_end_rel is not None and sel_end_rel > sel_start_rel:
+            s0 = max(0, min(len(repaired), int(round(float(sel_start_rel) * SAMPLE_RATE))))
+            s1 = max(s0, min(len(repaired), int(round(float(sel_end_rel) * SAMPLE_RATE))))
+            play_samples = repaired[s0:s1]
+        return {
+            "mp3_bytes": encode_pcm_to_mp3_bytes(play_samples, SAMPLE_RATE),
+            "duration": round(len(play_samples) / float(SAMPLE_RATE), 3),
+            "total_removed_s": removed_s,
+        }
+
+    wf = extract_peaks_from_samples(repaired, num_bins=num_bins, sample_rate=SAMPLE_RATE)
+    return {
+        "win_start_clip": round(actual_start, 3),
+        "win_end_clip": round(actual_start + (len(samples) / float(SAMPLE_RATE)), 3),
+        "original_duration": round(len(samples) / float(SAMPLE_RATE), 3),
+        "duration": wf["duration"],
+        "total_removed_s": removed_s,
+        "bins": wf["bins"],
+        "peaks": wf["peaks"],
+    }
+
+
+def map_clip_excision_to_segments(
+    clip_start: float,
+    clip_end: float,
+    out_segs: List[Dict[str, Any]],
+    intro_duration_s: float = 2.0,
+) -> List[Dict[str, Any]]:
+    """Map an excision range [clip_start, clip_end] in assembled Clip time to speech segment source ranges."""
+    mapped: List[Dict[str, Any]] = []
+    a = float(clip_start)
+    b = float(clip_end)
+    if b <= a + 0.005:
+        return mapped
+    for seg in out_segs:
+        if seg.get("type") != "audio":
+            continue
+        seg_clip_s = float(intro_duration_s) + float(seg.get("mux_start") or 0.0)
+        seg_clip_e = float(intro_duration_s) + float(seg.get("mux_end") or seg_clip_s)
+        ov_a = max(a, seg_clip_s)
+        ov_b = min(b, seg_clip_e)
+        if ov_b > ov_a + 0.005:
+            src_base = float(seg.get("start") or 0.0)
+            src_a = round(src_base + (ov_a - seg_clip_s), 3)
+            src_b = round(src_base + (ov_b - seg_clip_s), 3)
+            mapped.append({
+                "seg_index": int(seg["seg_index"]),
+                "start_s": src_a,
+                "end_s": src_b,
+                "duration_s": round(src_b - src_a, 3),
+            })
+    return mapped
