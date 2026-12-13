@@ -4673,6 +4673,304 @@ class _DiscardBody:
             pass
 
 
+_WORKSPACE_OVERVIEW_CACHE = {"key": None, "ts": 0.0, "data": None}
+_WORKSPACE_OVERVIEW_TTL_S = 30.0
+
+
+def _find_episode_cover_readonly(ep: str, hub_root: Path = None, src_dir: Path = None):
+    """Read-only lookup for an episode cover image (hub first, then src/ddma/docs)."""
+    hr = Path(hub_root) if hub_root else get_dd_hub_root()
+    sd = Path(src_dir) if src_dir else SRC_DIR
+    candidates = [
+        hr / "episodes" / str(ep) / "cover.webp",
+        hr / "episodes" / str(ep) / "cover.png",
+        hr / "episodes" / str(ep) / "cover.jpg",
+        sd / "ddma" / "docs" / "episodes" / str(ep) / "cover.webp",
+        sd / "ddma" / "docs" / "episodes" / str(ep) / "cover.png",
+        sd / "ddma" / "docs" / "episodes" / str(ep) / "cover.jpg",
+    ]
+    for p in candidates:
+        try:
+            if p.exists() and p.is_file() and p.stat().st_size > 0:
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def compute_workspace_overview(hub_root: Path = None, src_dir: Path = None, use_cache: bool = True) -> dict:
+    """Issue 228: 100% read-only, hub-first Workspace overview & live stats.
+
+    Never hardcodes counts, never heals/mutates on view, and degrades gracefully
+    on an empty or freshly created hub. Cached in-memory for 30s per (hub, src).
+    """
+    hr = Path(hub_root) if hub_root is not None else get_dd_hub_root()
+    sd = Path(src_dir) if src_dir is not None else SRC_DIR
+    cache_key = (str(hr), str(sd))
+    now = time.time()
+    if use_cache and _WORKSPACE_OVERVIEW_CACHE["key"] == cache_key and _WORKSPACE_OVERVIEW_CACHE["data"] is not None:
+        if (now - _WORKSPACE_OVERVIEW_CACHE["ts"]) < _WORKSPACE_OVERVIEW_TTL_S:
+            return _WORKSPACE_OVERVIEW_CACHE["data"]
+
+    hub_ok = False
+    try:
+        hub_ok = hr.exists() and hr.is_dir()
+    except OSError:
+        hub_ok = False
+
+    # 1. Research pages (SUMMARY.md links excluding cover/mempool, else numeric src/*.md)
+    research_pages = 0
+    summary_p = sd / "SUMMARY.md"
+    try:
+        if summary_p.exists():
+            txt = summary_p.read_text(encoding="utf-8", errors="ignore")
+            md_links = re.findall(r"\[[^\]]+\]\(([^)]+\.md)\)", txt)
+            research_pages = sum(
+                1 for lk in md_links
+                if os.path.basename(lk).lower() not in ("cover.md", "mempool.md")
+            )
+        elif sd.exists():
+            research_pages = sum(
+                1 for p in sd.glob("*.md")
+                if p.name.lower() not in ("cover.md", "mempool.md", "summary.md")
+            )
+    except Exception:
+        research_pages = 0
+
+    # 2. Discover hub episodes (read-only)
+    episodes_root = hr / "episodes"
+    inputs_root = hr / "inputs"
+    ep_dirs = []
+    if hub_ok and episodes_root.exists():
+        try:
+            for d in episodes_root.iterdir():
+                if d.is_dir() and re.match(r"^\d+$", d.name):
+                    ep_dirs.append(d)
+        except OSError:
+            pass
+    ep_dirs.sort(key=lambda d: int(d.name))
+
+    # Filter out synthetic test fixture directories (>= 900) if real episodes exist
+    real_ep_dirs = [d for d in ep_dirs if int(d.name) < 900]
+    if not real_ep_dirs:
+        real_ep_dirs = ep_dirs
+
+    podcasts_count = 0
+    published_clip_ids = set()
+    total_clips_in_plans = 0
+    longform_films = 0
+    total_media_s = 0.0
+    platforms = set()
+    episode_summaries = []
+
+    if research_pages > 0:
+        platforms.add("web")
+
+    # Pre-scan published mp4s in src/ddma/docs/episodes/<ep>/clips/<ep>-<n>.mp4
+    pub_docs_eps = sd / "ddma" / "docs" / "episodes"
+    if pub_docs_eps.exists():
+        try:
+            for mp4 in pub_docs_eps.glob("*/clips/*.mp4"):
+                m_c = re.match(r"^(\d+)-(\d+)\.mp4$", mp4.name)
+                if m_c and int(m_c.group(1)) < 900:
+                    published_clip_ids.add(f"{m_c.group(1)}-{m_c.group(2)}")
+        except OSError:
+            pass
+
+    for d in real_ep_dirs:
+        ep = d.name
+        has_podcast_urls = (d / "podcast_urls.json").exists()
+        has_trans = (d / "transcription.json").exists()
+        has_input_audio = False
+        inp_ep = inputs_root / ep
+        if inp_ep.exists():
+            try:
+                for f in inp_ep.iterdir():
+                    if f.is_file() and f.suffix.lower() in (".m4a", ".mp3", ".wav", ".ogg", ".aac"):
+                        has_input_audio = True
+                        break
+            except OSError:
+                pass
+        has_audio = has_podcast_urls or has_trans or has_input_audio
+        if has_audio:
+            podcasts_count += 1
+
+        # Episode title resolution (hub podcast_urls -> project_info -> src/<ep>.md -> fallback)
+        ep_title = ""
+        if has_podcast_urls:
+            try:
+                pu = json.loads((d / "podcast_urls.json").read_text(encoding="utf-8"))
+                ep_title = str(pu.get("title") or "").strip()
+                plat_map = pu.get("platforms") if isinstance(pu.get("platforms"), dict) else {}
+                for pk, pv in plat_map.items():
+                    if isinstance(pv, str) and pv.strip():
+                        platforms.add(pk)
+                    elif isinstance(pv, dict) and (pv.get("url") or pv.get("episode_url")):
+                        platforms.add(pk)
+            except Exception:
+                pass
+        if not ep_title and (d / "project_info.json").exists():
+            try:
+                pi = json.loads((d / "project_info.json").read_text(encoding="utf-8"))
+                ep_title = str(pi.get("title") or pi.get("name") or "").strip()
+            except Exception:
+                pass
+        if not ep_title and (sd / f"{ep}.md").exists():
+            try:
+                m_h = re.search(r"^#\s+(.+)$", (sd / f"{ep}.md").read_text(encoding="utf-8", errors="ignore"), re.M)
+                if m_h:
+                    ep_title = m_h.group(1).strip()
+            except Exception:
+                pass
+        if not ep_title:
+            ep_title = f"Episode {ep}"
+
+        # Base episode audio duration from transcription.json (fast, no ffprobe)
+        if has_trans:
+            try:
+                td = json.loads((d / "transcription.json").read_text(encoding="utf-8"))
+                segs = td.get("segments") or []
+                if segs:
+                    last_end = float(segs[-1].get("end") or 0.0)
+                    if last_end > 0:
+                        total_media_s += last_end
+            except Exception:
+                pass
+
+        # Clips count & duration from hub plan.json
+        ep_clips_total = 0
+        ep_clips_pub = 0
+        ep_clips_mosaic = 0
+        plan_p = d / "plan.json"
+        if plan_p.exists():
+            try:
+                pl = json.loads(plan_p.read_text(encoding="utf-8"))
+                if isinstance(pl, list):
+                    for c in pl:
+                        if not isinstance(c, dict):
+                            continue
+                        ep_clips_total += 1
+                        total_clips_in_plans += 1
+                        cn = c.get("num")
+                        cid = f"{ep}-{cn}"
+                        if c.get("published") or cid in published_clip_ids:
+                            ep_clips_pub += 1
+                            published_clip_ids.add(cid)
+                        if c.get("mosaic_run_id"):
+                            ep_clips_mosaic += 1
+                        cdur = float(c.get("rendered_duration") or c.get("audio_duration") or c.get("duration") or 0.0)
+                        if cdur > 0:
+                            total_media_s += cdur
+            except Exception:
+                pass
+
+        # Longform film detection
+        lf_ready = False
+        try:
+            for f in d.iterdir():
+                if f.is_file() and f.suffix.lower() == ".mp4":
+                    fn = f.name.lower()
+                    if "longform" in fn or fn.startswith(f"episode_{ep}_") or fn.startswith(f"{ep}-longform"):
+                        lf_ready = True
+                        break
+        except OSError:
+            pass
+        if lf_ready:
+            longform_films += 1
+
+        web_ready = (sd / f"{ep}.md").exists()
+        cover_p = _find_episode_cover_readonly(ep, hub_root=hr, src_dir=sd)
+
+        # Derive next unfinished step for "Continue where you left off"
+        if not web_ready or not has_audio:
+            cont_app = "cockpit"
+            cont_url = "/cockpit.html"
+            cont_label = "Continue in Cockpit →"
+            next_step = "Add audio & transcribe in Cockpit" if web_ready else "Publish research & audio in Cockpit"
+        elif ep_clips_total == 0 or ep_clips_pub < ep_clips_total:
+            cont_app = "cutroom"
+            cont_url = f"http://localhost:8000/curator.html?project=episode_{ep}"
+            cont_label = f"Continue clips in Cutroom ({ep_clips_pub}/{ep_clips_total}) →"
+            next_step = f"Clips in progress ({ep_clips_pub}/{ep_clips_total} published)"
+        elif not lf_ready:
+            cont_app = "beats"
+            cont_url = f"http://localhost:8001/beats.html?ep={ep}"
+            cont_label = "Assemble longform in Beats Studio →"
+            next_step = "Longform candidate"
+        else:
+            cont_app = "docs"
+            cont_url = f"http://localhost:3000/{ep}.html"
+            cont_label = "View published episode →"
+            next_step = "Published end-to-end ✓"
+
+        status_bits = [
+            f"Web {'✓' if web_ready else '·'}",
+            f"Audio {'✓' if has_audio else '·'}",
+            f"Clips {ep_clips_pub}/{ep_clips_total}" if ep_clips_total else "Clips pending",
+            "Longform ✓" if lf_ready else "Longform candidate",
+        ]
+        episode_summaries.append({
+            "number": ep,
+            "title": ep_title,
+            "cover_url": f"/api/workspace/episode_cover?ep={ep}" if cover_p else "",
+            "web_ready": web_ready,
+            "audio_ready": has_audio,
+            "clips_published": ep_clips_pub,
+            "clips_mosaic": ep_clips_mosaic,
+            "clips_total": ep_clips_total,
+            "longform_ready": lf_ready,
+            "status_line": " · ".join(status_bits),
+            "next_step": next_step,
+            "continue_app": cont_app,
+            "continue_url": cont_url,
+            "continue_label": cont_label,
+        })
+
+    if published_clip_ids or longform_films > 0:
+        platforms.add("youtube")
+
+    latest_ep = episode_summaries[-1] if episode_summaries else None
+    recent_eps = list(reversed(episode_summaries[-3:]))
+    media_hours = round(total_media_s / 3600.0, 1)
+
+    user_name = os.environ.get("DD_WORKSPACE_USER") or os.environ.get("USER") or os.environ.get("USERNAME") or "Local"
+    host_name = socket.gethostname()
+
+    result = {
+        "success": True,
+        "hub_ok": hub_ok,
+        "hub_root": str(hr),
+        "empty_hub": (len(episode_summaries) == 0 and research_pages == 0),
+        "identity": {
+            "user": user_name,
+            "host": host_name,
+            "mode": "Local workspace",
+        },
+        "latest_episode": latest_ep,
+        "recent_episodes": recent_eps,
+        "stats": {
+            "research_pages": research_pages,
+            "podcasts": podcasts_count,
+            "clips_published": len(published_clip_ids),
+            "clips_total": total_clips_in_plans,
+            "longform_films": longform_films,
+            "media_hours": media_hours,
+            "platforms": len(platforms),
+            "platform_names": sorted(platforms),
+        },
+        "river": {
+            "web": research_pages,
+            "audio": podcasts_count,
+            "shorts": len(published_clip_ids),
+            "longform": longform_films,
+        },
+    }
+    _WORKSPACE_OVERVIEW_CACHE["key"] = cache_key
+    _WORKSPACE_OVERVIEW_CACHE["ts"] = now
+    _WORKSPACE_OVERVIEW_CACHE["data"] = result
+    return result
+
+
 class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(INGEST_DIR), **kwargs)
@@ -5131,6 +5429,31 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "dirs": dirs,
                 "roots": roots,
             })
+            return
+
+        if path == "/api/workspace/overview":
+            params = parse_qs(url.query)
+            no_cache = params.get("refresh", ["0"])[0] in ("1", "true")
+            data = compute_workspace_overview(use_cache=(not no_cache))
+            self.send_json(data)
+            return
+
+        if path == "/api/workspace/episode_cover":
+            params = parse_qs(url.query)
+            ep = re.sub(r"[^0-9A-Za-z_-]", "", params.get("ep", [""])[0].strip())
+            cover_path = _find_episode_cover_readonly(ep) if ep else None
+            if not cover_path or not cover_path.exists():
+                self.send_error(404, "Cover not found")
+                return
+            ext = cover_path.suffix.lower()
+            ctype = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
+            raw = cover_path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "max-age=60")
+            self.end_headers()
+            self.wfile.write(raw)
             return
 
         if path == "/api/workspace/test":
