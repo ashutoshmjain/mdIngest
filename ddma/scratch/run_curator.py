@@ -2758,6 +2758,10 @@ def _resolve_canonical_plan_and_audio(project_id):
 
 
 def _draft_clip_sig(clip, ep_title=""):
+    """Issue 224: Hash ONLY the canonical INPUTS to Draft compile (never the
+    generated output `caption_chunks`, which `compile-clip` writes back into
+    plan.json and previously invalidated the signature on the very first run,
+    causing Draft to require two clicks!)."""
     import hashlib
     return hashlib.md5(json.dumps({
         "title": clip.get("title", ""),
@@ -2766,8 +2770,42 @@ def _draft_clip_sig(clip, ep_title=""):
         "segments": clip.get("segments", []),
         "excisions": clip.get("excisions", []),
         "text": clip.get("text", ""),
-        "caption_chunks": clip.get("caption_chunks", []),
     }, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _precision_input_sig(clip):
+    """Issue 224: Shared Whisper 2nd-pass input signature across Audio dialog and
+    Draft. When segments + excisions are unchanged after Audio Whisper Precision,
+    Draft reuses that precision result instead of rerunning Whisper."""
+    import hashlib
+    return hashlib.md5(json.dumps({
+        "segments": clip.get("segments", []),
+        "excisions": clip.get("excisions", []),
+    }, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _precision_sig_path(ep_num, clip_num):
+    return os.path.join("clips", f"{ep_num}-{clip_num}.precision.sig")
+
+
+def _read_precision_sig(ep_num, clip_num):
+    p = _precision_sig_path(ep_num, clip_num)
+    try:
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                return f.read().strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _write_precision_sig(ep_num, clip_num, sig):
+    try:
+        os.makedirs("clips", exist_ok=True)
+        with open(_precision_sig_path(ep_num, clip_num), "w", encoding="utf-8") as f:
+            f.write(str(sig or ""))
+    except Exception:
+        pass
 
 
 def _draft_sig_path(ep_num, clip_num):
@@ -2874,6 +2912,7 @@ def _start_async_draft_compile(project_id, clip_num, force=False, skip_whisper=F
             "cache_valid": False,
             "progress": 5,
             "stage": "Resolving canonical hub plan & audio...",
+            "stage_label": "Init",
             "video_url": "",
             "error": "",
             "stale": False,
@@ -2902,37 +2941,61 @@ def _start_async_draft_compile(project_id, clip_num, force=False, skip_whisper=F
                 raise ValueError(f"Clip {clip_num} not found in canonical plan {plan_path}.")
             ep_title = p_info.get("title") or p_info.get("name") or ""
             sig = _draft_clip_sig(clip, ep_title)
+            prec_sig = _precision_input_sig(clip)
 
-            if not skip_whisper:
-                _set(25, "Running Whisper precision alignment (2nd pass)...")
+            # Issue 224: Reuse Audio dialog's Whisper 2nd-pass precision result
+            # whenever (segments, excisions) are unchanged!
+            reused_precision = bool(prec_sig and _read_precision_sig(ep_num, clip_num) == prec_sig)
+            if not skip_whisper and not reused_precision:
+                _set(25, "Running Whisper precision alignment (2nd pass)...", stage_label="Whisper")
                 try:
                     import draft_waveform as _dw
                     _dw.build_mux_timeline_and_waveforms(audio_file, clip, pad_s=2.5, num_bins=64, run_precision=True)
+                    _write_precision_sig(ep_num, clip_num, prec_sig)
                 except Exception as _pe:
                     print(f"[{project_id}][Clip {clip_num}] Draft precision prewarm note: {_pe}")
+            elif reused_precision:
+                _set(35, "Reusing cached Whisper precision bounds...", stage_label="Whisper ✓")
 
-            _set(55, "Slicing repaired speech & music audio...")
+            _set(55, "Slicing repaired speech & music audio...", stage_label="Audio")
             cut_cmd = [_ddma_python(), "ddma.py", "cut", "--audio", audio_file, "--plan-file", plan_path, "--out-dir", "clips", "--num", str(clip_num)]
-            if skip_whisper:
+            if skip_whisper or reused_precision or _read_precision_sig(ep_num, clip_num) == prec_sig:
                 cut_cmd.append("--skip-precision")
             res_cut = subprocess.run(cut_cmd, capture_output=True, text=True, cwd=".")
             if res_cut.returncode != 0:
                 raise RuntimeError(f"Audio slicing failed: {(res_cut.stderr or res_cut.stdout).strip()[:400]}")
 
-            _set(80, "Compiling Draft Baseline mux + captions...")
+            _set(80, "Compiling Draft Baseline mux + captions...", stage_label="Mux+Cap")
             cmd = [_ddma_python(), "ddma.py", "compile-clip", "--num", str(clip_num), "--plan-file", plan_path, "--force-draft"]
             proc = subprocess.run(cmd, capture_output=True, text=True, cwd=".")
             if proc.returncode != 0:
                 raise RuntimeError(f"Draft compile failed: {(proc.stderr or proc.stdout).strip()[:400]}")
 
+            _set(95, "Verifying Draft artifact & transition waveform slot...", stage_label="Waveform")
+            draft_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}-draft.mp4")
+            if not os.path.exists(draft_mp4) or os.path.getsize(draft_mp4) <= 10000:
+                raise RuntimeError(f"Compiled Draft video missing after compile-clip: {draft_mp4}")
+
+            # Recompute signature from canonical plan after compile so cache_valid is guaranteed True on first open
+            try:
+                with open(plan_path, "r", encoding="utf-8") as _pf_post:
+                    _pdata_post = json.load(_pf_post)
+                _clip_post = next((c for c in _pdata_post if str(c.get("num")) == str(clip_num)), None)
+                if _clip_post:
+                    sig = _draft_clip_sig(_clip_post, ep_title)
+            except Exception:
+                pass
+
             _write_draft_sig(ep_num, clip_num, sig)
             _set(
                 100,
                 "Ready",
+                stage_label="Ready",
                 status="ready",
                 cache_valid=True,
                 video_url=f"/clips/{ep_num}-{clip_num}-draft.mp4?t={int(time.time() * 1000)}",
                 compiled_sig=sig,
+                reused_precision=reused_precision,
                 stale=False,
                 error="",
             )
@@ -4248,6 +4311,21 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 _prec_note = (
                     "Whisper precision applied" if req_precision else "Fast preview (stored bounds, no Whisper 2nd pass)"
                 )
+                # Issue 224: Record precision signature in local derived cache so Draft
+                # can reuse this Whisper 2nd pass without rerunning it when unchanged.
+                if req_precision:
+                    try:
+                        _ep_a = str(project_id).replace("episode_", "")
+                        _clip_num_a = json_data.get("clip_num")
+                        if _clip_num_a is None and clip_idx is not None:
+                            _plan_a = load_plan_readonly(project_id)
+                            if isinstance(_plan_a, list) and 0 <= int(clip_idx) < len(_plan_a):
+                                _clip_num_a = _plan_a[int(clip_idx)].get("num")
+                                _write_precision_sig(_ep_a, _clip_num_a, _precision_input_sig(_plan_a[int(clip_idx)]))
+                        elif _clip_num_a is not None:
+                            _write_precision_sig(_ep_a, _clip_num_a, _precision_input_sig({"segments": segments, "excisions": json_data.get("excisions") or []}))
+                    except Exception:
+                        pass
                 
                 response_data = {
                     "preview_url": f"previews/preview_{project_id}_{clip_idx}.mp3?t={int(time.time() * 1000)}",
@@ -5641,9 +5719,13 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 sel_end = body.get('sel_end')
 
                 ep_num = str(project_id).replace('episode_', '')
-                clip_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
-                if not os.path.exists(clip_mp4):
-                    raise FileNotFoundError(f"Compiled Draft video not found for {project_id} clip {clip_num}.")
+                # Issue 224 Addendum: Resolve canonical Draft slot (-draft.mp4) FIRST
+                # (Issue 222 separated Draft preview from packaged master {ep}-{num}.mp4).
+                draft_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}-draft.mp4")
+                legacy_mp4 = os.path.join("clips", f"{ep_num}-{clip_num}.mp4")
+                clip_mp4 = draft_mp4 if (os.path.exists(draft_mp4) and os.path.getsize(draft_mp4) > 10000) else legacy_mp4
+                if not os.path.exists(clip_mp4) or os.path.getsize(clip_mp4) <= 10000:
+                    raise FileNotFoundError(f"Compiled Draft video not found for {project_id} clip {clip_num} (expected {draft_mp4}).")
 
                 exc_norm = []
                 for ex in excisions_raw:

@@ -5867,7 +5867,7 @@
             }
         }
 
-        function _draftShowWarn(msg, confirmCb = null) {
+        function _draftShowWarn(msg, confirmCb = null, confirmLabel = 'Remove') {
             if (!draftWarnBanner) return;
             if (!msg) {
                 draftWarnBanner.style.display = 'none';
@@ -5876,7 +5876,7 @@
             }
             draftWarnBanner.style.display = 'flex';
             if (confirmCb) {
-                draftWarnBanner.innerHTML = `<span>${escapeHtml(msg)}</span><span style="display:flex;gap:0.4rem;flex-shrink:0;"><button type="button" id="draftWarnConfirmBtn" style="padding:0.22rem 0.6rem;border-radius:5px;border:none;background:#dc2626;color:#fff;font-size:0.75rem;font-weight:700;cursor:pointer;">Remove</button><button type="button" id="draftWarnCancelBtn" style="padding:0.22rem 0.6rem;border-radius:5px;border:1px solid #6b7280;background:#374151;color:#fff;font-size:0.75rem;cursor:pointer;">Cancel</button></span>`;
+                draftWarnBanner.innerHTML = `<span>${escapeHtml(msg)}</span><span style="display:flex;gap:0.4rem;flex-shrink:0;"><button type="button" id="draftWarnConfirmBtn" style="padding:0.22rem 0.6rem;border-radius:5px;border:none;background:#dc2626;color:#fff;font-size:0.75rem;font-weight:700;cursor:pointer;">${escapeHtml(confirmLabel)}</button><button type="button" id="draftWarnCancelBtn" style="padding:0.22rem 0.6rem;border-radius:5px;border:1px solid #6b7280;background:#374151;color:#fff;font-size:0.75rem;cursor:pointer;">Cancel</button></span>`;
                 document.getElementById('draftWarnConfirmBtn')?.addEventListener('click', () => { _draftShowWarn(''); confirmCb(); });
                 document.getElementById('draftWarnCancelBtn')?.addEventListener('click', () => _draftShowWarn(''));
             } else {
@@ -5902,11 +5902,14 @@
         }
 
         function _draftUpdateActionButtons() {
-            const hasSel = _draftHasSelection();
+            const wfOk = draftStudioState.waveformLoaded !== false && !draftStudioState.waveformError;
+            const hasSel = wfOk && _draftHasSelection();
+            if (draftPlayBtn) draftPlayBtn.disabled = !wfOk;
             if (draftPlaySelBtn) draftPlaySelBtn.disabled = !hasSel;
             if (draftRemoveSelBtn) draftRemoveSelBtn.disabled = !hasSel;
-            if (draftUndoBtn) draftUndoBtn.disabled = draftStudioState.excisions.length === 0;
-            if (draftRedoBtn) draftRedoBtn.disabled = draftStudioState.redoStack.length === 0;
+            if (draftAcceptBtn) draftAcceptBtn.disabled = !wfOk;
+            if (draftUndoBtn) draftUndoBtn.disabled = !wfOk || draftStudioState.excisions.length === 0;
+            if (draftRedoBtn) draftRedoBtn.disabled = !wfOk || draftStudioState.redoStack.length === 0;
             if (draftPlayBtn) {
                 draftPlayBtn.textContent = draftStudioState.playingMode === 'transition' ? '⏹ Stop' : '▶ Play';
             }
@@ -5914,12 +5917,19 @@
                 draftPlaySelBtn.textContent = draftStudioState.playingMode === 'selection' ? '⏹ Stop Loop' : '🔁 Play Selection';
             }
             if (draftSelectionInfo) {
-                if (hasSel) {
+                if (!wfOk) {
+                    draftSelectionInfo.textContent = 'Transition waveform failed to load — Remove/Accept disabled until repaired';
+                } else if (hasSel) {
                     const dur = roundMs(draftStudioState.selEndRel - draftStudioState.selStartRel);
                     draftSelectionInfo.textContent = `Selected ${dur.toFixed(2)}s — Shift+Space to loop, Ctrl+X to remove`;
                 } else {
                     draftSelectionInfo.textContent = 'Drag on waveform to select unwanted sound';
                 }
+            }
+            // Issue 224 Addendum: NEVER display 'Ready' when transition waveform failed to load.
+            if (!wfOk) {
+                _draftSetStatusPill('error', 'Error');
+                return;
             }
             const totalRem = _draftTotalRemovedS();
             if (totalRem > 0) {
@@ -6111,13 +6121,25 @@
                 draftStudioState.repairedPeaks = d.peaks || [];
                 draftStudioState.totalRemovedInWin = d.total_removed_s || 0;
                 draftStudioState.cursorRelS = Math.min(draftStudioState.repairedDur, draftStudioState.cursorRelS);
+                draftStudioState.waveformLoaded = Array.isArray(d.peaks) && d.peaks.length > 0;
+                draftStudioState.waveformError = draftStudioState.waveformLoaded ? '' : 'Empty waveform peaks returned';
+                if (!draftStudioState.waveformLoaded) {
+                    throw new Error(draftStudioState.waveformError);
+                }
+                _draftShowWarn('');
                 if (draftMuxVideo && draftMuxVideo.duration && !isNaN(draftMuxVideo.duration)) {
                     try { draftMuxVideo.currentTime = Math.max(0, Math.min(draftMuxVideo.duration, d.win_start_clip)); } catch (e) {}
                 }
                 _draftUpdateCompactCaption(tr.clip_t || 0);
                 renderDraftWaveform();
             } catch (err) {
-                _draftShowWarn(`Could not load transition waveform: ${err.message}`);
+                draftStudioState.waveformLoaded = false;
+                draftStudioState.waveformError = err.message || 'Transition waveform failed to load';
+                draftStudioState.repairedPeaks = [];
+                renderDraftWaveform();
+                _draftSetStatusPill('error', 'Error');
+                _draftUpdateActionButtons();
+                _draftShowWarn(`Could not load transition waveform: ${err.message}`, () => _draftRefreshTransitionWaveform(), 'Retry');
             }
         }
 
@@ -6221,23 +6243,28 @@
 
         function _draftUpdateCardButtonPct(clipNum, job) {
             window.activeCompilingDrafts = window.activeCompilingDrafts || {};
+            window.activeCompilingDraftStages = window.activeCompilingDraftStages || {};
             const clipIdx = clips.findIndex(c => String(c.num) === String(clipNum));
             const btn = clipIdx >= 0 ? document.getElementById(`playVideoBtn_${clipIdx}`) : null;
             if (job.status === 'running') {
                 const pct = job.progress || 5;
+                const stageLbl = job.stage_label || (pct <= 35 ? 'Whisper' : pct <= 65 ? 'Audio' : pct <= 90 ? 'Mux+Cap' : 'Waveform');
                 window.activeCompilingDrafts[clipNum] = pct;
+                window.activeCompilingDraftStages[clipNum] = stageLbl;
                 if (btn) {
-                    btn.innerHTML = `⏳ ${pct}%`;
-                    btn.title = job.stage || `Compiling Draft (${pct}%)`;
+                    btn.innerHTML = `⏳ ${pct}% ${escapeHtml(stageLbl)}`;
+                    btn.title = job.stage || `Compiling Draft (${pct}% ${stageLbl})`;
                 }
             } else if (job.status === 'failed') {
                 delete window.activeCompilingDrafts[clipNum];
+                delete window.activeCompilingDraftStages[clipNum];
                 if (btn) {
                     btn.innerHTML = '⚠ Draft Err';
                     btn.title = job.error || 'Draft compile failed';
                 }
             } else {
                 delete window.activeCompilingDrafts[clipNum];
+                delete window.activeCompilingDraftStages[clipNum];
                 if (btn) {
                     btn.innerHTML = '📹 Draft';
                     btn.title = 'Inspect Draft transitions and remove unwanted sounds';
@@ -6248,55 +6275,65 @@
         async function _draftOpenReadyDialog(projectId, clipIdx, job) {
             const clip = clips[clipIdx];
             if (!clip) return;
-            const res = await fetch(`/draft-waveform?id=${encodeURIComponent(projectId)}&num=${encodeURIComponent(clip.num)}`);
-            const payload = await res.json();
-            if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
-            if (!payload.transitions || !payload.transitions.length) {
-                throw new Error('No transition windows available for this clip.');
-            }
-            if (!job || !job.video_url) {
-                throw new Error('Draft video URL not ready.');
-            }
+            draftStudioState.openingInFlight = draftStudioState.openingInFlight || {};
+            if (draftStudioState.openingInFlight[clip.num]) return;
+            draftStudioState.openingInFlight[clip.num] = true;
+            try {
+                const res = await fetch(`/draft-waveform?id=${encodeURIComponent(projectId)}&num=${encodeURIComponent(clip.num)}`);
+                const payload = await res.json();
+                if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+                if (!payload.transitions || !payload.transitions.length) {
+                    throw new Error('No transition windows available for this clip.');
+                }
+                if (!job || !job.video_url) {
+                    throw new Error('Draft video URL not ready.');
+                }
 
-            pauseFullEpisodeAudio();
-            pauseClipAudioModal();
-            _draftStopScrubPlayback();
+                pauseFullEpisodeAudio();
+                pauseClipAudioModal();
+                _draftStopScrubPlayback();
 
-            draftStudioState.clipIdx = clipIdx;
-            draftStudioState.clipNum = clip.num;
-            draftStudioState.projectId = projectId;
-            draftStudioState.data = payload;
-            draftStudioState.transitions = payload.transitions || [];
-            draftStudioState.activeTransPos = 0;
-            draftStudioState.excisions = [];
-            draftStudioState.redoStack = [];
-            draftStudioState.selStartRel = null;
-            draftStudioState.selEndRel = null;
-            draftStudioState.cursorRelS = 0;
-            draftStudioState.zoom = 1.0;
-            _draftShowWarn('');
+                draftStudioState.clipIdx = clipIdx;
+                draftStudioState.clipNum = clip.num;
+                draftStudioState.projectId = projectId;
+                draftStudioState.data = payload;
+                draftStudioState.transitions = payload.transitions || [];
+                draftStudioState.activeTransPos = 0;
+                draftStudioState.excisions = [];
+                draftStudioState.redoStack = [];
+                draftStudioState.selStartRel = null;
+                draftStudioState.selEndRel = null;
+                draftStudioState.cursorRelS = 0;
+                draftStudioState.zoom = 1.0;
+                draftStudioState.waveformLoaded = false;
+                draftStudioState.waveformError = '';
+                _draftShowWarn('');
 
-            const titleEl = document.getElementById('draftStudioTitle');
-            if (titleEl) titleEl.textContent = `Draft — Part ${clip.num}: ${clip.title || 'Clip'}`;
-            _draftSetStatusPill('ready', 'Ready');
+                const titleEl = document.getElementById('draftStudioTitle');
+                if (titleEl) titleEl.textContent = `Draft — Part ${clip.num}: ${clip.title || 'Clip'}`;
 
-            if (draftMuxVideo) {
-                draftMuxVideo.src = job.video_url;
-                draftMuxVideo.load();
-            }
-            renderDraftSegBar();
-            await _draftRefreshTransitionWaveform();
+                if (draftMuxVideo) {
+                    draftMuxVideo.src = job.video_url;
+                    draftMuxVideo.load();
+                }
+                renderDraftSegBar();
+                await _draftRefreshTransitionWaveform();
 
-            if (draftStudioOverlay) {
-                draftStudioOverlay.style.display = 'flex';
-                draftStudioOverlay.classList.add('active');
+                if (draftStudioOverlay) {
+                    draftStudioOverlay.style.display = 'flex';
+                    draftStudioOverlay.classList.add('active');
+                }
+            } finally {
+                delete draftStudioState.openingInFlight[clip.num];
             }
         }
 
         function _draftPollUntilReady(projectId, clipIdx, clipNum, openWhenReady = true) {
             if (draftStudioState.pollTimers[clipNum]) {
-                clearInterval(draftStudioState.pollTimers[clipNum]);
+                // Issue 224: Reattach to existing single poll without spawning duplicates
+                return;
             }
+            let idleCount = 0;
             draftStudioState.pollTimers[clipNum] = setInterval(async () => {
                 try {
                     const res = await fetch(`/draft-status?id=${encodeURIComponent(projectId)}&num=${encodeURIComponent(clipNum)}`);
@@ -6317,6 +6354,15 @@
                         clearInterval(draftStudioState.pollTimers[clipNum]);
                         delete draftStudioState.pollTimers[clipNum];
                         updateStateBar(`Draft failed for Part ${clipNum}: ${job.error || 'unknown error'}`);
+                    } else if (job.status === 'idle') {
+                        idleCount += 1;
+                        if (idleCount >= 2) {
+                            clearInterval(draftStudioState.pollTimers[clipNum]);
+                            delete draftStudioState.pollTimers[clipNum];
+                            const msg = 'Draft compile finished without valid cache — click Draft to retry.';
+                            _draftUpdateCardButtonPct(clipNum, { status: 'failed', error: msg });
+                            updateStateBar(`Draft failed for Part ${clipNum}: ${msg}`);
+                        }
                     }
                 } catch (e) {}
             }, 850);
@@ -6377,6 +6423,13 @@
                     await _draftOpenReadyDialog(pid, clipIdx, stJob);
                     return;
                 }
+                if (stJob.status === 'running') {
+                    // Issue 224: Reattach to the single running job — never start a duplicate!
+                    _draftUpdateCardButtonPct(cNum, stJob);
+                    updateStateBar(`Draft compile in progress for Part ${cNum} (${stJob.progress || 5}% ${stJob.stage_label || ''}) — dialog will open when ready`);
+                    _draftPollUntilReady(pid, clipIdx, cNum, true);
+                    return;
+                }
 
                 const startRes = await fetch(`/draft-start?id=${encodeURIComponent(pid)}&num=${encodeURIComponent(cNum)}&force=false`, { method: 'POST' });
                 const job = await startRes.json();
@@ -6385,7 +6438,7 @@
                 if (job.status === 'ready' && job.cache_valid) {
                     await _draftOpenReadyDialog(pid, clipIdx, job);
                 } else {
-                    updateStateBar(`Compiling Draft for Part ${cNum} (${job.progress || 5}%) — dialog will open when ready`);
+                    updateStateBar(`Compiling Draft for Part ${cNum} (${job.progress || 5}% ${job.stage_label || ''}) — dialog will open when ready`);
                     _draftPollUntilReady(pid, clipIdx, cNum, true);
                 }
             } catch (err) {
@@ -7537,8 +7590,10 @@
                 const isCompilingDraft = Boolean(window.activeCompilingDrafts && window.activeCompilingDrafts[clip.num]);
 
                 const draftPct = (window.activeCompilingDrafts && window.activeCompilingDrafts[clip.num]) || 0;
+                const draftStage = (window.activeCompilingDraftStages && window.activeCompilingDraftStages[clip.num]) || '';
+                const draftProgressText = draftStage ? `${draftPct}% ${escapeHtml(draftStage)}` : `${draftPct}%`;
                 let videoBtnHtml = isCompilingDraft
-                    ? `<button class="btn btn-mini btn-card-video btn-status-warning" id="playVideoBtn_${index}" style="font-weight:600;" title="Compiling Draft (${draftPct}%) — click to reattach">⏳ ${draftPct}%</button>`
+                    ? `<button class="btn btn-mini btn-card-video btn-status-warning" id="playVideoBtn_${index}" style="font-weight:600;" title="Compiling Draft (${draftProgressText}) — click to reattach">⏳ ${draftProgressText}</button>`
                     : `<button class="btn btn-mini btn-card-video btn-status-warning" id="playVideoBtn_${index}" style="font-weight:600;" title="Inspect Draft Transition Scalpel (mux + 6s transition windows)">📹 Draft</button>`;
                 
                 const activeVisualSource = clip.visual_source || (hasInfographicRender ? 'infographic' : (hasMosaicRender ? 'mosaic' : ''));
