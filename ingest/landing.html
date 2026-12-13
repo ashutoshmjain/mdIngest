@@ -801,7 +801,7 @@ async function loadAgreement() {
 async function takeoverHub() {
   if (!confirm('Take over hub writes for THIS machine? The other machine goes read-only until it takes over.')) return;
   try {
-    const res = await fetch('/api/workspace/takeover', { method: 'POST' });
+    const res = await fetch('/api/workspace/takeover', {method: 'POST'});
     const data = await res.json();
     if (data.success) { await loadAgreement(); }
     else setStatus('workspace-status', '✗ Takeover failed: ' + (data.error || 'unknown'), 'err');
