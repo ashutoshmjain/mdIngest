@@ -1686,62 +1686,76 @@
                     <h3 id="draftStudioTitle" style="margin: 0; font-size: 1.02rem; color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Draft — select a sound to remove</h3>
                     <span id="draftSingleStatusPill" style="font-size: 0.73rem; padding: 0.16rem 0.58rem; border-radius: 999px; background: rgba(34, 197, 94, 0.16); border: 1px solid #22c55e; color: #86efac; font-family: var(--font-mono); white-space: nowrap;">Ready</span>
                 </div>
-                <button type="button" class="icon-btn" id="closeDraftStudioBtn" style="font-size: 1.15rem; color: #cbd5e1; cursor: pointer;" title="Cancel & close (Esc)">✖</button>
+                <button type="button" class="icon-btn" id="closeDraftStudioBtn" style="font-size: 1.15rem; color: #cbd5e1; cursor: pointer;" title="Cancel & close">✖</button>
             </div>
             <div style="display: grid; grid-template-columns: minmax(270px, 340px) 1fr; gap: 1rem; padding: 1rem 1.25rem; overflow-y: auto; flex: 1;">
-                <!-- Left Pane: MUX VIDEO + COMPACT CURRENT-CAPTION STRIP -->
+                <!-- Left Pane: MUX VIDEO + COMPACT DURATION STATUS STRIP (Issue 225: no duplicate caption text) -->
                 <div style="background: #1a1d26; border: 1px solid #2c3242; border-radius: 10px; padding: 0.85rem; display: flex; flex-direction: column; gap: 0.65rem;">
                     <div style="display: flex; align-items: center; justify-content: space-between;">
                         <span style="font-size: 0.76rem; font-weight: 700; letter-spacing: 0.05em; color: #7db4f8;">MUX VIDEO + CAPTIONS</span>
                         <span id="draftVideoTimeReadout" style="font-size: 0.74rem; font-family: var(--font-mono); color: #e2e8f0;">00:00 / 00:00</span>
                     </div>
-                    <div style="position: relative; width: 100%; aspect-ratio: 9 / 16; max-height: 460px; background: #000000; border-radius: 8px; border: 1px solid #2c3242; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+                    <div style="position: relative; width: 100%; aspect-ratio: 9 / 16; max-height: 500px; background: #000000; border-radius: 8px; border: 1px solid #2c3242; overflow: hidden; display: flex; align-items: center; justify-content: center;">
                         <video id="draftMuxVideo" controls playsinline style="width: 100%; height: 100%; object-fit: contain; background: #000;"></video>
                     </div>
-                    <div id="draftLiveCaptionBox" style="background: #0b0d12; border: 1px solid #262b38; border-radius: 6px; padding: 0.4rem 0.65rem; font-size: 0.82rem; color: #fde68a; height: 52px; max-height: 52px; overflow: hidden; display: flex; align-items: center; justify-content: center; text-align: center; line-height: 1.28;">Press Space to preview transition</div>
+                    <div id="draftDurationStrip" style="background: #0b0d12; border: 1px solid #262b38; border-radius: 6px; padding: 0.45rem 0.65rem; font-size: 0.74rem; font-family: var(--font-mono); color: #cbd5e1; display: flex; flex-direction: column; gap: 0.22rem;">
+                        <div id="draftDurCurrentLine">Clip: --</div>
+                        <div id="draftDurDeltaLine" style="font-size: 0.7rem; color: #94a3b8;">No removals yet</div>
+                    </div>
                 </div>
 
-                <!-- Right Pane: TRANSITION SCRUB SPACE (6s) -->
-                <div style="background: #1a1d26; border: 1px solid #2c3242; border-radius: 10px; padding: 0.85rem 1rem; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0;">
+                <!-- Right Pane: FULL CLIP + TRANSITION SCRUB SPACE -->
+                <div style="background: #1a1d26; border: 1px solid #2c3242; border-radius: 10px; padding: 0.85rem 1rem; display: flex; flex-direction: column; gap: 0.65rem; min-width: 0;">
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
-                        <span style="font-size: 0.76rem; font-weight: 700; letter-spacing: 0.05em; color: #7db4f8;">TRANSITION SCRUB SPACE (6s)</span>
+                        <span id="draftScrubSpaceHeading" style="font-size: 0.76rem; font-weight: 700; letter-spacing: 0.05em; color: #7db4f8;">FULL CLIP SCRUB SPACE</span>
                         <div style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.74rem;">
                             <span id="draftSelectionInfo" style="font-family: var(--font-mono); color: #cbd5e1;">Drag on waveform to select unwanted sound</span>
                             <span id="draftZoomReadout" style="font-family: var(--font-mono); color: #94a3b8;">1.0x</span>
                         </div>
                     </div>
 
-                    <!-- Transition Ribbon -->
+                    <!-- Ribbon: Full Clip first, then Transitions -->
                     <div id="draftSegBar" style="display: flex; width: 100%; border-radius: 6px; overflow-x: auto; border: 1px solid #2c3242; min-height: 30px; background: #11131a;"></div>
 
-                    <!-- Interactive 6-second Transition Waveform Canvas -->
-                    <div style="position: relative; width: 100%; height: 270px; background: #11131a; border: 1px solid #2c3242; border-radius: 8px; overflow: hidden; user-select: none;">
-                        <canvas id="draftWaveformCanvas" width="760" height="270" style="width: 100%; height: 100%; display: block; cursor: text;"></canvas>
+                    <!-- Interactive Waveform Canvas -->
+                    <div style="position: relative; width: 100%; height: 245px; background: #11131a; border: 1px solid #2c3242; border-radius: 8px; overflow: hidden; user-select: none;">
+                        <canvas id="draftWaveformCanvas" width="760" height="245" style="width: 100%; height: 100%; display: block; cursor: text;"></canvas>
                     </div>
 
-                    <!-- Plain Confirmation / Error Banner (no technical jargon) -->
+                    <!-- Plain Confirmation / Error Banner -->
                     <div id="draftWarnBanner" style="display: none; padding: 0.5rem 0.75rem; border-radius: 6px; background: rgba(220, 38, 38, 0.16); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; font-size: 0.8rem; align-items: center; justify-content: space-between; gap: 0.5rem;"></div>
 
-                    <!-- Plain Status Readout (no raw source timestamps) -->
-                    <div id="draftReadoutLine" style="font-size: 0.82rem; font-family: var(--font-mono); color: #e2e8f0;">Ready — drag to highlight any unwanted sound, then press Ctrl+X or Delete</div>
+                    <!-- Plain Status Readout -->
+                    <div id="draftReadoutLine" style="font-size: 0.8rem; font-family: var(--font-mono); color: #e2e8f0;">Ready — drag to highlight any unwanted sound or words, then press Ctrl+X or Delete</div>
 
                     <!-- Essential Visible Controls -->
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;">
                         <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
-                            <button type="button" id="draftPlayBtn" style="padding: 0.34rem 0.7rem; border-radius: 6px; border: 1px solid #374151; background: #232838; color: #86efac; font-size: 0.78rem; font-weight: 600; cursor: pointer;" title="Play or stop repaired transition from cursor (Space)">▶ Play</button>
+                            <button type="button" id="draftPlayBtn" style="padding: 0.34rem 0.7rem; border-radius: 6px; border: 1px solid #374151; background: #232838; color: #86efac; font-size: 0.78rem; font-weight: 600; cursor: pointer;" title="Play selection (if selected) or window from cursor (Space)">▶ Play</button>
                             <button type="button" id="draftPlaySelBtn" style="padding: 0.34rem 0.7rem; border-radius: 6px; border: 1px solid #374151; background: #232838; color: #fde68a; font-size: 0.78rem; font-weight: 600; cursor: pointer;" disabled title="Loop highlighted selection only (Shift+Space)">🔁 Play Selection</button>
-                            <button type="button" id="draftRemoveSelBtn" style="padding: 0.34rem 0.7rem; border-radius: 6px; border: 1px solid #dc2626; background: rgba(220, 38, 38, 0.22); color: #fecaca; font-size: 0.78rem; font-weight: 700; cursor: pointer;" disabled title="Remove highlighted sound (Ctrl+X or Delete)">✂ Remove Selection</button>
+                            <button type="button" id="draftRemoveSelBtn" style="padding: 0.34rem 0.7rem; border-radius: 6px; border: 1px solid #dc2626; background: rgba(220, 38, 38, 0.22); color: #fecaca; font-size: 0.78rem; font-weight: 700; cursor: pointer;" disabled title="Remove highlighted sound/words (Ctrl+X or Delete)">✂ Remove Selection</button>
                             <button type="button" id="draftUndoBtn" style="padding: 0.34rem 0.65rem; border-radius: 6px; border: 1px solid #374151; background: #232838; color: #e2e8f0; font-size: 0.78rem; cursor: pointer;" disabled title="Undo last removal (Ctrl+Z)">↩ Undo</button>
                             <button type="button" id="draftRedoBtn" style="padding: 0.34rem 0.65rem; border-radius: 6px; border: 1px solid #374151; background: #232838; color: #e2e8f0; font-size: 0.78rem; cursor: pointer;" disabled title="Redo removal (Ctrl+Shift+Z / Ctrl+Y)">↪ Redo</button>
+                            <button type="button" id="draftZoomSelBtn" style="padding: 0.34rem 0.6rem; border-radius: 6px; border: 1px solid #374151; background: #232838; color: #93c5fd; font-size: 0.76rem; cursor: pointer;" disabled title="Zoom horizontally to active selection">🔍 Zoom Sel</button>
+                            <button type="button" id="draftResetZoomBtn" style="padding: 0.34rem 0.55rem; border-radius: 6px; border: 1px solid #374151; background: #232838; color: #cbd5e1; font-size: 0.76rem; cursor: pointer;" title="Reset zoom to 1.0x">1x</button>
                         </div>
                     </div>
 
-                    <div style="font-size: 0.7rem; color: #94a3b8; font-family: var(--font-mono);">Drag select · Space play/stop · Shift+Space loop selection · Ctrl+X/Del remove · Ctrl+Z undo · ←/→ nudge · Home/End · +/- zoom · Tab next · Enter accept · Esc stop/cancel</div>
+                    <div style="font-size: 0.7rem; color: #94a3b8; font-family: var(--font-mono);">Drag select · Space play/stop (confined to selection) · Shift+Space loop · Ctrl+X/Del remove · Ctrl+Z undo · ←/→ nudge · +/- zoom · Tab next · Enter accept · Esc stop/clear selection (never closes)</div>
 
                     <!-- Primary Action Buttons -->
-                    <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; margin-top: 0.1rem;">
+                    <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; margin-top: 0.05rem;">
                         <button type="button" id="draftAcceptBtn" style="padding: 0.5rem 1.15rem; border-radius: 7px; border: none; background: #16a34a; color: #ffffff; font-weight: 700; font-size: 0.85rem; cursor: pointer;" title="Save removals and rebuild mux + captions (Enter)">Accept</button>
-                        <button type="button" id="draftCancelBtn" style="padding: 0.5rem 1.05rem; border-radius: 7px; border: 1px solid #4b5563; background: #374151; color: #f3f4f6; font-weight: 600; font-size: 0.85rem; cursor: pointer;" title="Discard unsaved removals and close (Esc)">Cancel</button>
+                        <button type="button" id="draftCancelBtn" style="padding: 0.5rem 1.05rem; border-radius: 7px; border: 1px solid #4b5563; background: #374151; color: #f3f4f6; font-weight: 600; font-size: 0.85rem; cursor: pointer;" title="Discard unsaved removals and close">Cancel</button>
+                    </div>
+
+                    <!-- Issue 225: Bottom-right Selection Panel (live words overlapping selected waveform range) -->
+                    <div id="draftSelectionPanel" style="background: #0f121a; border: 1px solid #2c3242; border-radius: 8px; padding: 0.6rem 0.8rem; min-height: 76px; display: flex; flex-direction: column; gap: 0.35rem;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
+                            <span style="font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; color: #93c5fd;">SELECTION PREVIEW (REMOVED FROM AUDIO + CAPTIONS)</span>
+                            <span id="draftSelectionPanelDur" style="font-size: 0.72rem; font-family: var(--font-mono); color: #94a3b8;">--</span>
+                        </div>
+                        <div id="draftSelectionWordsBody" style="font-size: 0.84rem; color: #cbd5e1; line-height: 1.45; word-break: break-word;">Drag across waveform to preview words or non-word sound in selection</div>
                     </div>
                     <audio id="draftSegPreviewAudio" preload="none" style="display: none;"></audio>
                 </div>
@@ -5901,17 +5915,104 @@
             return roundMs(draftStudioState.excisions.reduce((acc, e) => acc + (Number(e.duration_s) || 0), 0));
         }
 
+        const draftZoomSelBtn = document.getElementById('draftZoomSelBtn');
+        const draftResetZoomBtn = document.getElementById('draftResetZoomBtn');
+        const draftScrubSpaceHeading = document.getElementById('draftScrubSpaceHeading');
+        const draftSelectionPanelDur = document.getElementById('draftSelectionPanelDur');
+        const draftSelectionWordsBody = document.getElementById('draftSelectionWordsBody');
+        const draftDurCurrentLine = document.getElementById('draftDurCurrentLine');
+        const draftDurDeltaLine = document.getElementById('draftDurDeltaLine');
+
+        function _draftComputeSelectionWords(clipStart, clipEnd, captionWords) {
+            // Issue 225: Compute words overlapping [clipStart, clipEnd] in Clip time.
+            // Full overlap (>=50% or midpoint inside) vs partial overlap (<50% and midpoint outside).
+            const words = Array.isArray(captionWords) ? captionWords : [];
+            const out = [];
+            for (const w of words) {
+                const ws = Number(w.start);
+                const we = Number(w.end);
+                if (!Number.isFinite(ws) || !Number.isFinite(we)) continue;
+                const ovS = Math.max(ws, clipStart);
+                const ovE = Math.min(we, clipEnd);
+                if (ovE <= ovS + 0.005) continue;
+                const wDur = Math.max(0.01, we - ws);
+                const wMid = (ws + we) / 2.0;
+                const ovRatio = (ovE - ovS) / wDur;
+                const isFull = (wMid >= clipStart && wMid <= clipEnd) || ovRatio >= 0.5;
+                out.push({ word: String(w.word || '').trim(), partial: !isFull, start: ws, end: we });
+            }
+            return out;
+        }
+
+        function _draftUpdateSelectionAndDurationPanels() {
+            const hasSel = _draftHasSelection();
+            const selDur = hasSel ? roundMs(draftStudioState.selEndRel - draftStudioState.selStartRel) : 0;
+            const removedTotal = _draftTotalRemovedS();
+
+            // 1. Bottom-left compact Duration Status Strip (predicted Current -> After pending selection + 3:00 warning)
+            const clipObj = (draftStudioState.clipIdx !== null && clips && clips[draftStudioState.clipIdx]) ? clips[draftStudioState.clipIdx] : null;
+            const basePredicted = clipObj ? calculatePredictedClipVideoDuration(clipObj) : 0;
+            const currentDur = Math.max(0, roundMs(basePredicted - removedTotal));
+            const afterDur = Math.max(0, roundMs(currentDur - selDur));
+            if (draftDurCurrentLine) {
+                const overCur = currentDur >= 180.0;
+                const overAfter = afterDur >= 180.0;
+                const nearAfter = !overAfter && afterDur >= 175.0;
+                const curStr = `${formatExactDuration(currentDur)}`;
+                const afterStr = `${formatExactDuration(afterDur)}`;
+                if (hasSel) {
+                    const warnTag = overAfter ? ' <span style="color:#f87171;font-weight:700;">⚠️ ≥3:00</span>' : (nearAfter ? ' <span style="color:#fbbf24;">near 3:00</span>' : '');
+                    draftDurCurrentLine.innerHTML = `Clip: <b>${curStr}</b> → <b style="color:${overAfter ? '#f87171' : '#86efac'};">${afterStr}</b>${warnTag}`;
+                } else {
+                    const warnTag = overCur ? ' <span style="color:#f87171;font-weight:700;">⚠️ ≥3:00</span>' : (currentDur >= 175.0 ? ' <span style="color:#fbbf24;">near 3:00</span>' : '');
+                    draftDurCurrentLine.innerHTML = `Clip: <b style="color:${overCur ? '#f87171' : '#e2e8f0'};">${curStr}</b>${warnTag}`;
+                }
+            }
+            if (draftDurDeltaLine) {
+                const parts = [];
+                if (removedTotal > 0) parts.push(`Removed: -${removedTotal.toFixed(2)}s`);
+                if (hasSel) parts.push(`Pending sel: -${selDur.toFixed(2)}s`);
+                draftDurDeltaLine.textContent = parts.length ? parts.join(' · ') : 'No removals yet';
+            }
+
+            // 2. Bottom-right Selection Panel (live overlapping words, partial words marked, or sound-only)
+            if (draftSelectionPanelDur) {
+                draftSelectionPanelDur.textContent = hasSel ? `${selDur.toFixed(2)}s selected` : '--';
+            }
+            if (draftSelectionWordsBody) {
+                if (!hasSel) {
+                    draftSelectionWordsBody.innerHTML = '<span style="color:#94a3b8;">Drag across waveform to preview words or non-word sound in selection</span>';
+                } else {
+                    const clipStart = _draftRepairedRelToClipTime(draftStudioState.selStartRel);
+                    const clipEnd = _draftRepairedRelToClipTime(draftStudioState.selEndRel);
+                    const capWords = (draftStudioState.data && draftStudioState.data.caption_words) || [];
+                    const hits = _draftComputeSelectionWords(clipStart, clipEnd, capWords);
+                    if (!hits.length) {
+                        draftSelectionWordsBody.innerHTML = `<span style="color:#fbbf24;font-style:italic;">no words — sound only</span> <span style="color:#94a3b8;font-size:0.75rem;">(${selDur.toFixed(2)}s)</span>`;
+                    } else {
+                        const chips = hits.map(h => h.partial
+                            ? `<span style="display:inline-block;padding:0.08rem 0.35rem;margin:0.1rem;border-radius:4px;background:rgba(245,158,11,0.18);border:1px dashed #f59e0b;color:#fde68a;font-style:italic;" title="Partial word overlap">~${escapeHtml(h.word)}~</span>`
+                            : `<span style="display:inline-block;padding:0.08rem 0.35rem;margin:0.1rem;border-radius:4px;background:rgba(239,68,68,0.22);border:1px solid rgba(248,113,113,0.55);color:#fff;font-weight:700;">${escapeHtml(h.word)}</span>`
+                        ).join(' ');
+                        draftSelectionWordsBody.innerHTML = chips;
+                    }
+                }
+            }
+        }
+
         function _draftUpdateActionButtons() {
             const wfOk = draftStudioState.waveformLoaded !== false && !draftStudioState.waveformError;
             const hasSel = wfOk && _draftHasSelection();
             if (draftPlayBtn) draftPlayBtn.disabled = !wfOk;
             if (draftPlaySelBtn) draftPlaySelBtn.disabled = !hasSel;
             if (draftRemoveSelBtn) draftRemoveSelBtn.disabled = !hasSel;
+            if (draftZoomSelBtn) draftZoomSelBtn.disabled = !hasSel;
             if (draftAcceptBtn) draftAcceptBtn.disabled = !wfOk;
             if (draftUndoBtn) draftUndoBtn.disabled = !wfOk || draftStudioState.excisions.length === 0;
             if (draftRedoBtn) draftRedoBtn.disabled = !wfOk || draftStudioState.redoStack.length === 0;
             if (draftPlayBtn) {
-                draftPlayBtn.textContent = draftStudioState.playingMode === 'transition' ? '⏹ Stop' : '▶ Play';
+                const isMainPlaying = draftStudioState.playingMode === 'transition' || draftStudioState.playingMode === 'selection_once';
+                draftPlayBtn.textContent = isMainPlaying ? '⏹ Stop' : (hasSel ? '▶ Play Sel' : '▶ Play');
             }
             if (draftPlaySelBtn) {
                 draftPlaySelBtn.textContent = draftStudioState.playingMode === 'selection' ? '⏹ Stop Loop' : '🔁 Play Selection';
@@ -5921,11 +6022,12 @@
                     draftSelectionInfo.textContent = 'Transition waveform failed to load — Remove/Accept disabled until repaired';
                 } else if (hasSel) {
                     const dur = roundMs(draftStudioState.selEndRel - draftStudioState.selStartRel);
-                    draftSelectionInfo.textContent = `Selected ${dur.toFixed(2)}s — Shift+Space to loop, Ctrl+X to remove`;
+                    draftSelectionInfo.textContent = `Selected ${dur.toFixed(2)}s — Space play, Shift+Space loop, Ctrl+X remove`;
                 } else {
                     draftSelectionInfo.textContent = 'Drag on waveform to select unwanted sound';
                 }
             }
+            _draftUpdateSelectionAndDurationPanels();
             // Issue 224 Addendum: NEVER display 'Ready' when transition waveform failed to load.
             if (!wfOk) {
                 _draftSetStatusPill('error', 'Error');
@@ -5973,25 +6075,12 @@
             return roundMs(Math.min(wEnd, cur + remaining));
         }
 
-        function _draftUpdateCompactCaption(clipT) {
-            if (!draftLiveCaptionBox || !draftStudioState.data) return;
-            const lines = draftStudioState.data.caption_lines || [];
-            if (!lines.length) {
-                draftLiveCaptionBox.textContent = 'No captions for this clip';
-                return;
-            }
-            const hit = lines.find(l => clipT >= l.start - 0.15 && clipT <= l.end + 0.15)
-                || lines.reduce((best, l) => (!best || Math.abs(l.start - clipT) < Math.abs(best.start - clipT) ? l : best), null);
-            draftLiveCaptionBox.textContent = hit ? hit.text : '—';
-        }
-
         function _draftSyncCursorFromVideo() {
             if (!draftStudioState.data || !draftMuxVideo) return;
             const clipT = draftMuxVideo.currentTime || 0;
             if (draftVideoTimeReadout) {
                 draftVideoTimeReadout.textContent = `${formatTime(clipT)} / ${formatTime(draftMuxVideo.duration || 0)}`;
             }
-            _draftUpdateCompactCaption(clipT);
         }
 
         function _draftViewWindow() {
@@ -6101,13 +6190,18 @@
         async function _draftRefreshTransitionWaveform() {
             const tr = _draftActiveTransition();
             if (!tr || !draftStudioState.projectId) return;
+            const isFull = Boolean(tr.full_clip);
+            if (draftScrubSpaceHeading) {
+                draftScrubSpaceHeading.textContent = isFull ? 'FULL CLIP SCRUB SPACE' : 'TRANSITION SCRUB SPACE (6s)';
+            }
             try {
                 const res = await fetch(`/draft-transition-preview?id=${encodeURIComponent(draftStudioState.projectId)}&num=${encodeURIComponent(draftStudioState.clipNum)}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        clip_t: tr.clip_t,
+                        clip_t: tr.clip_t || 0,
                         half_window_s: 3.0,
+                        full_clip: isFull,
                         excisions: draftStudioState.excisions,
                         format: 'json'
                     })
@@ -6116,7 +6210,7 @@
                 if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
                 draftStudioState.winStartClip = d.win_start_clip;
                 draftStudioState.winEndClip = d.win_end_clip;
-                draftStudioState.originalDur = d.original_duration || 6.0;
+                draftStudioState.originalDur = d.original_duration || (isFull ? d.duration : 6.0);
                 draftStudioState.repairedDur = d.duration || 0;
                 draftStudioState.repairedPeaks = d.peaks || [];
                 draftStudioState.totalRemovedInWin = d.total_removed_s || 0;
@@ -6130,7 +6224,6 @@
                 if (draftMuxVideo && draftMuxVideo.duration && !isNaN(draftMuxVideo.duration)) {
                     try { draftMuxVideo.currentTime = Math.max(0, Math.min(draftMuxVideo.duration, d.win_start_clip)); } catch (e) {}
                 }
-                _draftUpdateCompactCaption(tr.clip_t || 0);
                 renderDraftWaveform();
             } catch (err) {
                 draftStudioState.waveformLoaded = false;
@@ -6146,24 +6239,30 @@
         async function _draftPlayAudio(mode) {
             const tr = _draftActiveTransition();
             if (!tr || !draftSegPreviewAudio || !draftStudioState.projectId) return;
-            if (draftStudioState.playingMode === mode && !draftSegPreviewAudio.paused) {
+            const hasSel = _draftHasSelection();
+            // Issue 225: Space/Play with active selection is strictly confined to selection (non-looping);
+            // Shift+Space / Play Selection loops selection explicitly.
+            const effectiveMode = (mode === 'transition' && hasSel) ? 'selection_once' : mode;
+            if (draftStudioState.playingMode === effectiveMode && !draftSegPreviewAudio.paused) {
                 _draftStopScrubPlayback();
                 return;
             }
-            if (mode === 'selection' && !_draftHasSelection()) return;
+            if ((effectiveMode === 'selection' || effectiveMode === 'selection_once') && !hasSel) return;
 
             pauseFullEpisodeAudio();
             pauseClipAudioModal();
             if (draftMuxVideo) { try { draftMuxVideo.pause(); } catch (e) {} }
             _draftStopScrubPlayback();
 
+            const isConfinedSel = (effectiveMode === 'selection' || effectiveMode === 'selection_once');
             const body = {
-                clip_t: tr.clip_t,
+                clip_t: tr.clip_t || 0,
                 half_window_s: 3.0,
+                full_clip: Boolean(tr.full_clip),
                 excisions: draftStudioState.excisions,
                 format: 'mp3'
             };
-            if (mode === 'selection') {
+            if (isConfinedSel) {
                 body.sel_start = draftStudioState.selStartRel;
                 body.sel_end = draftStudioState.selEndRel;
             }
@@ -6178,12 +6277,26 @@
                 if (draftStudioState.previewBlobUrl) URL.revokeObjectURL(draftStudioState.previewBlobUrl);
                 draftStudioState.previewBlobUrl = URL.createObjectURL(blob);
                 draftSegPreviewAudio.src = draftStudioState.previewBlobUrl;
-                draftSegPreviewAudio.loop = (mode === 'selection');
+                draftSegPreviewAudio.loop = (effectiveMode === 'selection');
                 draftSegPreviewAudio.load();
-                if (mode === 'transition' && draftStudioState.cursorRelS > 0.02 && draftStudioState.cursorRelS < draftStudioState.repairedDur - 0.05) {
+                if (isConfinedSel) {
+                    const selStart = draftStudioState.selStartRel;
+                    const selEnd = draftStudioState.selEndRel;
+                    // Start at paused cursor if inside selection, otherwise at selection start
+                    const insideOffset = (draftStudioState.cursorRelS > selStart + 0.02 && draftStudioState.cursorRelS < selEnd - 0.05)
+                        ? (draftStudioState.cursorRelS - selStart)
+                        : 0;
+                    draftStudioState.confinedSelStart = selStart;
+                    draftStudioState.confinedSelEnd = selEnd;
+                    draftStudioState.cursorRelS = selStart + insideOffset;
+                    if (insideOffset > 0) {
+                        draftSegPreviewAudio.currentTime = insideOffset;
+                    }
+                    renderDraftWaveform();
+                } else if (draftStudioState.cursorRelS > 0.02 && draftStudioState.cursorRelS < draftStudioState.repairedDur - 0.05) {
                     draftSegPreviewAudio.currentTime = draftStudioState.cursorRelS;
                 }
-                draftStudioState.playingMode = mode;
+                draftStudioState.playingMode = effectiveMode;
                 _draftUpdateActionButtons();
                 await draftSegPreviewAudio.play();
             } catch (err) {
@@ -6297,7 +6410,11 @@
                 draftStudioState.clipNum = clip.num;
                 draftStudioState.projectId = projectId;
                 draftStudioState.data = payload;
-                draftStudioState.transitions = payload.transitions || [];
+                // Issue 225: Full Clip is the FIRST ribbon tab, followed by all 6s transition tabs
+                draftStudioState.transitions = [
+                    { id: 'full_clip', label: 'Full Clip', full_clip: true, clip_t: 0, other_label: '' },
+                    ...(payload.transitions || [])
+                ];
                 draftStudioState.activeTransPos = 0;
                 draftStudioState.excisions = [];
                 draftStudioState.redoStack = [];
@@ -6450,15 +6567,17 @@
         function handleDraftStudioKeydown(e) {
             if (!draftStudioOverlay || !draftStudioOverlay.classList.contains('active')) return false;
             if (e.code === 'Escape') {
+                // Issue 225 Refinement: Esc NEVER closes or cancels Draft.
+                // Esc stops playback and/or frees selection ONLY; close only via Accept, Cancel, or X.
                 e.preventDefault();
                 if (draftStudioState.playingMode) {
                     _draftStopScrubPlayback();
-                } else if (_draftHasSelection()) {
+                }
+                if (_draftHasSelection()) {
                     draftStudioState.selStartRel = null;
                     draftStudioState.selEndRel = null;
+                    draftStudioState.activeSelEdge = null;
                     renderDraftWaveform();
-                } else {
-                    closeDraftStudioModal();
                 }
                 return true;
             }
@@ -6534,7 +6653,9 @@
             }
             if (e.key === '+' || e.key === '=') {
                 e.preventDefault();
-                draftStudioState.zoom = Math.min(8.0, roundMs(draftStudioState.zoom * 1.5));
+                const tr = _draftActiveTransition();
+                const maxZ = (tr && tr.full_clip) ? 32.0 : 8.0;
+                draftStudioState.zoom = Math.min(maxZ, roundMs(draftStudioState.zoom * 1.5));
                 renderDraftWaveform();
                 return true;
             }
@@ -6571,18 +6692,41 @@
         if (draftRemoveSelBtn) draftRemoveSelBtn.addEventListener('click', () => _draftExecuteRemoveSelection(false));
         if (draftUndoBtn) draftUndoBtn.addEventListener('click', _draftUndoRemoval);
         if (draftRedoBtn) draftRedoBtn.addEventListener('click', _draftRedoRemoval);
+        if (draftZoomSelBtn) draftZoomSelBtn.addEventListener('click', () => {
+            if (!_draftHasSelection()) return;
+            const fullDur = Math.max(0.5, draftStudioState.repairedDur || 6.0);
+            const selSpan = Math.max(0.2, draftStudioState.selEndRel - draftStudioState.selStartRel);
+            const tr = _draftActiveTransition();
+            const maxZ = (tr && tr.full_clip) ? 32.0 : 8.0;
+            // Frame selection with ~2x breathing room around it
+            draftStudioState.zoom = Math.max(1.0, Math.min(maxZ, roundMs(fullDur / (selSpan * 2.2))));
+            renderDraftWaveform();
+        });
+        if (draftResetZoomBtn) draftResetZoomBtn.addEventListener('click', () => {
+            draftStudioState.zoom = 1.0;
+            renderDraftWaveform();
+        });
 
         if (draftSegPreviewAudio) {
             draftSegPreviewAudio.addEventListener('timeupdate', () => {
                 if (draftStudioState.playingMode === 'transition') {
                     draftStudioState.cursorRelS = Math.min(draftStudioState.repairedDur, draftSegPreviewAudio.currentTime || 0);
                     renderDraftWaveform();
+                } else if (draftStudioState.playingMode === 'selection' || draftStudioState.playingMode === 'selection_once') {
+                    // Issue 225: Green playhead cursor strictly confined inside [selStart, selEnd]
+                    const s0 = draftStudioState.confinedSelStart ?? draftStudioState.selStartRel ?? 0;
+                    const s1 = draftStudioState.confinedSelEnd ?? draftStudioState.selEndRel ?? s0;
+                    draftStudioState.cursorRelS = Math.max(s0, Math.min(s1, s0 + (draftSegPreviewAudio.currentTime || 0)));
+                    renderDraftWaveform();
                 }
             });
             draftSegPreviewAudio.addEventListener('ended', () => {
                 if (!draftSegPreviewAudio.loop) {
+                    if (draftStudioState.playingMode === 'selection_once' && _draftHasSelection()) {
+                        draftStudioState.cursorRelS = draftStudioState.selEndRel;
+                    }
                     draftStudioState.playingMode = null;
-                    _draftUpdateActionButtons();
+                    renderDraftWaveform();
                 }
             });
         }
@@ -6651,11 +6795,7 @@
                 dragMode = null;
             });
         }
-        if (draftStudioOverlay) {
-            draftStudioOverlay.addEventListener('click', (e) => {
-                if (e.target === draftStudioOverlay) closeDraftStudioModal();
-            });
-        }
+        // Issue 225: Deliberate close only (Accept, Cancel, or X) — backdrop click never closes Draft.
 
         // Export Individual Clip File
         function publishClip(clipIdx, btnEl) {

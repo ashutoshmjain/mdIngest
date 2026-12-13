@@ -681,6 +681,25 @@ def encode_pcm_to_mp3_bytes(samples: np.ndarray, sample_rate: int = SAMPLE_RATE)
     return res.stdout
 
 
+def _probe_media_duration(media_path: str) -> float:
+    """Probe media file duration in seconds via ffprobe (returns 0.0 on error)."""
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=15,
+        ).strip()
+        return max(0.0, float(out))
+    except Exception:
+        return 0.0
+
+
 def build_assembled_transition_preview(
     media_path: str,
     clip_t: float,
@@ -690,10 +709,16 @@ def build_assembled_transition_preview(
     sel_start_rel: Optional[float] = None,
     sel_end_rel: Optional[float] = None,
     want_mp3: bool = False,
+    full_clip: bool = False,
 ) -> Dict[str, Any]:
-    """Extract the 6s assembled transition scrub space, splice excisions, return peaks and/or MP3."""
-    win_start = max(0.0, round(float(clip_t) - float(half_window_s), 3))
-    win_end = round(win_start + 2.0 * float(half_window_s), 3)
+    """Extract the 6s transition (or Full Clip) scrub space, splice excisions, return peaks and/or MP3."""
+    if full_clip:
+        media_dur = _probe_media_duration(media_path)
+        win_start = 0.0
+        win_end = round(max(1.0, media_dur), 3)
+    else:
+        win_start = max(0.0, round(float(clip_t) - float(half_window_s), 3))
+        win_end = round(win_start + 2.0 * float(half_window_s), 3)
     samples, actual_start = decode_pcm_window(media_path, win_start, win_end, sample_rate=SAMPLE_RATE)
     repaired, removed_s = splice_pcm_excisions(samples, SAMPLE_RATE, actual_start, excisions_clip or [])
 

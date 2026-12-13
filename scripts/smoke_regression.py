@@ -560,12 +560,13 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
           const btnTxt = document.getElementById('playVideoBtn_${clipNum}')?.textContent?.trim() || '';
           const statusPill = document.getElementById('draftSingleStatusPill')?.textContent?.trim() || '';
           const transBtns = Array.from(document.querySelectorAll('#draftSegBar button')).map(b => b.textContent.trim());
-          const capBox = document.getElementById('draftLiveCaptionBox');
-          const capH = capBox ? Math.round(capBox.getBoundingClientRect().height) : 0;
+          const hasDupCaptionBox = !!document.getElementById('draftLiveCaptionBox');
+          const hasDurStrip = !!document.getElementById('draftDurationStrip');
+          const hasSelPanel = !!document.getElementById('draftSelectionPanel');
           const v = document.getElementById('draftMuxVideo');
           const hasGuardChk = !!document.getElementById('draftOverrideGuardChk');
           return {
-            active, btnTxt, statusPill, transBtns, capH, hasGuardChk,
+            active, btnTxt, statusPill, transBtns, hasDupCaptionBox, hasDurStrip, hasSelPanel, hasGuardChk,
             repairedDur: typeof draftStudioState !== 'undefined' ? draftStudioState.repairedDur : 0,
             peaksLen: typeof draftStudioState !== 'undefined' ? (draftStudioState.repairedPeaks || []).length : 0,
             dur: v && v.duration && !isNaN(v.duration) ? +v.duration.toFixed(2) : 0,
@@ -593,16 +594,43 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
       if (readyState.hasGuardChk) {
         throw new Error('Override guard checkbox should be removed from primary UI (Issue 220)');
       }
-      if (!readyState.transBtns.some(t => t.includes('→'))) {
-        throw new Error(`Transition ribbon missing '→' transitions: ${JSON.stringify(readyState.transBtns)}`);
+      if (readyState.hasDupCaptionBox || !readyState.hasDurStrip || !readyState.hasSelPanel) {
+        throw new Error(`Issue 225 Draft layout check failed: ${JSON.stringify(readyState)}`);
       }
-      if (readyState.capH <= 0 || readyState.capH > 68) {
-        throw new Error(`Caption strip not compact (height=${readyState.capH}px, expected <= 68px)`);
+      if (readyState.transBtns[0] !== 'Full Clip' || !readyState.transBtns.some(t => t.includes('→'))) {
+        throw new Error(`Ribbon must have 'Full Clip' first + '→' transitions: ${JSON.stringify(readyState.transBtns)}`);
       }
 
-      const origWinDur = readyState.repairedDur;
+      // Switch to first 6s transition tab for precision scrub test
+      await evalJs(`document.querySelectorAll('#draftSegBar button')[1].click()`);
+      await sleep(700);
+      const origWinDur = await evalJs(`draftStudioState.repairedDur`);
 
       // Simulate selecting a 0.45s unwanted sound bite on the 6s waveform
+      await evalJs(`(() => {
+        draftStudioState.selStartRel = 1.0;
+        draftStudioState.selEndRel = 1.45;
+        draftStudioState.cursorRelS = 1.0;
+        renderDraftWaveform();
+      })()`);
+      await sleep(150);
+
+      // Verify Esc clears selection and NEVER closes Draft modal (Issue 225)
+      await evalJs(`handleDraftStudioKeydown({ code: 'Escape', preventDefault() {} })`);
+      await sleep(100);
+      const afterEsc = await evalJs(`({ active: document.getElementById('draftStudioModalOverlay').classList.contains('active'), selStart: draftStudioState.selStartRel })`);
+      if (!afterEsc.active || afterEsc.selStart !== null) {
+        throw new Error(`Esc must clear selection and NEVER close Draft: ${JSON.stringify(afterEsc)}`);
+      }
+      // Second Esc with no selection still NEVER closes Draft
+      await evalJs(`handleDraftStudioKeydown({ code: 'Escape', preventDefault() {} })`);
+      await sleep(100);
+      const stillActive = await evalJs(`document.getElementById('draftStudioModalOverlay').classList.contains('active')`);
+      if (!stillActive) {
+        throw new Error('Second Esc closed Draft modal (must NEVER close on Esc)');
+      }
+
+      // Re-select 0.45s for confined playback + Remove + Undo test
       await evalJs(`(() => {
         draftStudioState.selStartRel = 1.0;
         draftStudioState.selEndRel = 1.45;
@@ -657,7 +685,7 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
       const closed = await evalJs(`!document.getElementById('draftStudioModalOverlay').classList.contains('active')`);
       if (!closed) throw new Error('Draft modal did not close on Cancel');
 
-      return `trans=${readyState.transBtns.length}, capH=${readyState.capH}px, win=${origWinDur}s->${afterRemove.dur}s->undo:${afterUndo.dur}s, loop=OK, repairedPlay=OK, cancel=OK`;
+      return `tabs=${readyState.transBtns.length}(FullClip+trans), escSafe=OK, win=${origWinDur}s->${afterRemove.dur}s->undo:${afterUndo.dur}s, loop=OK, repairedPlay=OK, cancel=OK`;
     });
 
     // 8. Beats Studio (8001) — episode/clip preview, design state, merge state

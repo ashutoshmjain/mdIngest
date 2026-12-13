@@ -1448,9 +1448,11 @@ def cut(
                     t_sting = t_cursor + silence_front
                     t_sting_ms = int(round(t_sting * 1000))
 
+                    vol_m = float(seg.get("volume", 1.0))
+                    vol_flt = f",volume={vol_m:.3f}" if abs(vol_m - 1.0) > 1e-3 else ""
                     inputs.extend(["-i", m_path])
                     filter_parts.append(
-                        f"[{in_idx}:a]atrim=0:{dur_m:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_out:.3f},adelay={t_sting_ms}|{t_sting_ms}[m{in_idx}];"
+                        f"[{in_idx}:a]atrim=0:{dur_m:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_out:.3f}{vol_flt},adelay={t_sting_ms}|{t_sting_ms}[m{in_idx}];"
                     )
                     labels.append(f"[m{in_idx}]")
                     in_idx += 1

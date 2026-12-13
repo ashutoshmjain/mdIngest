@@ -59,7 +59,8 @@ class TestIssue219DraftTransitionScalpel(unittest.TestCase):
         self.assertIn('id="draftSingleStatusPill"', self.html)
         self.assertNotIn('id="draftStaleBadge"', self.html)
         self.assertNotIn('id="draftVideoCompilingOverlay"', self.html)
-        self.assertIn('height: 52px; max-height: 52px;', self.html)
+        self.assertIn('id="draftDurationStrip"', self.html)
+        self.assertNotIn('id="draftLiveCaptionBox"', self.html)
         self.assertIn('async function _draftOpenReadyDialog(', self.html)
         self.assertIn('function _draftPollUntilReady(', self.html)
 

@@ -1954,8 +1954,10 @@ def compile_segments_helper(segments, output_path, audio_source_path, chunks=Non
             else:
                 inputs.extend(["-i", m_path])
 
+            vol_m = float(seg.get("volume", 1.0))
+            vol_flt = f",volume={vol_m:.3f}" if abs(vol_m - 1.0) > 1e-3 else ""
             filter_parts.append(
-                f"[{in_idx}:a]atrim=0:{dur_m:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_out:.3f},adelay={t_sting_ms}|{t_sting_ms}[m{in_idx}];"
+                f"[{in_idx}:a]atrim=0:{dur_m:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_out:.3f}{vol_flt},adelay={t_sting_ms}|{t_sting_ms}[m{in_idx}];"
             )
             labels.append(f"[m{in_idx}]")
             in_idx += 1
@@ -5713,6 +5715,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
                 clip_t = float(body.get('clip_t', 0.0))
                 half_win = float(body.get('half_window_s', 3.0))
+                full_clip = bool(body.get('full_clip', False))
                 excisions_raw = body.get('excisions') or []
                 fmt = str(body.get('format') or 'json').lower()
                 sel_start = body.get('sel_start')
@@ -5743,10 +5746,11 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     clip_t=clip_t,
                     half_window_s=half_win,
                     excisions_clip=exc_norm,
-                    num_bins=480,
+                    num_bins=(1200 if full_clip else 480),
                     sel_start_rel=float(sel_start) if sel_start is not None else None,
                     sel_end_rel=float(sel_end) if sel_end is not None else None,
                     want_mp3=(fmt == 'mp3'),
+                    full_clip=full_clip,
                 )
                 if fmt == 'mp3':
                     mp3 = res.get("mp3_bytes") or b""
@@ -6993,6 +6997,27 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     audio_file, clip, pad_s=2.5, num_bins=480, run_precision=run_prec
                 )
                 payload["job"] = _draft_job_snapshot(project_id, clip_num)
+                # Issue 225: Flat sorted word list in Clip coordinates [0..rendered_duration]
+                # for live Selection panel word readout (full & partial word marking).
+                _cap_words = []
+                for _ch in (clip.get("caption_chunks") or []):
+                    for _w in (_ch.get("words") or []):
+                        if _w.get("word") is not None and _w.get("start") is not None:
+                            _cap_words.append({
+                                "word": str(_w["word"]).strip(),
+                                "start": round(float(_w["start"]), 3),
+                                "end": round(float(_w.get("end", _w["start"])), 3),
+                            })
+                if not _cap_words and clip.get("_caption_words"):
+                    _ioff = float(clip.get("intro_offset", 1.7) or 1.7)
+                    for _w in clip["_caption_words"]:
+                        if _w.get("word") is not None and _w.get("start") is not None:
+                            _cap_words.append({
+                                "word": str(_w["word"]).strip(),
+                                "start": round(float(_w["start"]) + _ioff, 3),
+                                "end": round(float(_w.get("end", _w["start"])) + _ioff, 3),
+                            })
+                payload["caption_words"] = _cap_words
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
