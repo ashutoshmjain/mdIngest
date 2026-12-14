@@ -5030,17 +5030,41 @@
             savePlanToServer();
         };
 
-        // Toggle card lock state
-        function toggleClipLock(clipIdx, event) {
+        // Toggle card lock state (Issue 235: canonical hub-first /clip-lock; revert UI if save fails)
+        async function toggleClipLock(clipIdx, event) {
             event.stopPropagation();
-            clips[clipIdx].locked = !clips[clipIdx].locked;
-            
-            if (clips[clipIdx].locked && editingSegmentRef && editingSegmentRef.clipIdx === clipIdx) {
+            const clip = clips[clipIdx];
+            if (!clip || !activeProjectId) return;
+            const prevLocked = Boolean(clip.locked);
+            const nextLocked = !prevLocked;
+            clip.locked = nextLocked;
+
+            if (clip.locked && editingSegmentRef && editingSegmentRef.clipIdx === clipIdx) {
                 editingSegmentRef = null;
             }
-            
             renderClips();
-            savePlanToServer();
+            updateStateBar(`${nextLocked ? 'Locking' : 'Unlocking'} Clip ${clip.num}...`);
+            try {
+                const res = await fetch(`/clip-lock?id=${encodeURIComponent(activeProjectId)}&num=${encodeURIComponent(clip.num)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ locked: nextLocked })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || `HTTP ${res.status}`);
+                }
+                clip.locked = Boolean(data.locked);
+                lastSavedStateString = JSON.stringify(clips);
+                renderClips();
+                updateStateBar(`Clip ${clip.num} ${clip.locked ? 'locked' : 'unlocked'} on hub (rev ${data.plan_rev ?? '?'}).`);
+            } catch (err) {
+                // Revert UI so it NEVER lies about hub lock state
+                clip.locked = prevLocked;
+                renderClips();
+                updateStateBar(`Failed to ${nextLocked ? 'lock' : 'unlock'} Clip ${clip.num}: ${err.message}`);
+                alert(`Could not save lock state for Clip ${clip.num}: ${err.message}`);
+            }
         }
 
         // Move Segment Up
@@ -7636,8 +7660,14 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(clips, null, 4)
             })
-            .then(res => {
-                if (!res.ok) console.error("Auto-save failed");
+            .then(async res => {
+                if (!res.ok) {
+                    const errBody = await res.json().catch(() => ({}));
+                    const msg = errBody.error || `HTTP ${res.status}`;
+                    console.error("Auto-save failed:", msg);
+                    updateStateBar(`Save failed: ${msg}`);
+                    return res;
+                }
                 updateStateBar("Plan saved.");
                 return res;
             })

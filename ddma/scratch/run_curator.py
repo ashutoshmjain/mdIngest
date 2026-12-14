@@ -2989,10 +2989,15 @@ def _start_async_draft_compile(project_id, clip_num, force=False, skip_whisper=F
             if not os.path.exists(draft_mp4) or os.path.getsize(draft_mp4) <= 10000:
                 raise RuntimeError(f"Compiled Draft video missing after compile-clip: {draft_mp4}")
 
-            # Recompute signature from canonical plan after compile so cache_valid is guaranteed True on first open
+            # Recompute signature from canonical plan after compile so cache_valid is guaranteed True on first open.
+            # Issue 235: Also refresh _plan_rev_cache via load_plan() because the ddma.py child process
+            # bumped hub plan_rev (e.g. 316 -> 317); keeping _plan_rev_cache stale caused subsequent
+            # Lock/Save calls from Curator to fail with HTTP 500 STALE plan write REFUSED!
             try:
-                with open(plan_path, "r", encoding="utf-8") as _pf_post:
-                    _pdata_post = json.load(_pf_post)
+                _pdata_post = load_plan(project_id, writer="curator")
+                if not _pdata_post:
+                    with open(plan_path, "r", encoding="utf-8") as _pf_post:
+                        _pdata_post = json.load(_pf_post)
                 _clip_post = next((c for c in _pdata_post if str(c.get("num")) == str(clip_num)), None)
                 if _clip_post:
                     sig = _draft_clip_sig(_clip_post, ep_title)
@@ -5783,6 +5788,46 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        elif parsed_url.path == '/clip-lock':
+            # Issue 235: Canonical atomic hub-first lock toggle for a single clip.
+            # Reads the latest hub plan (so subprocess ddma.py plan_rev bumps never
+            # cause stale-write 500s or clobber excisions/captions), updates ONLY
+            # target_clip['locked'], and writes hub-first via save_plan().
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            try:
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise ValueError("Missing project id or clip number.")
+                content_length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
+                desired_locked = bool(body.get('locked'))
+                plan_data = load_plan(project_id, writer="curator")
+                if not isinstance(plan_data, list) or not plan_data:
+                    raise ValueError(f"Canonical plan for {project_id} is empty or missing.")
+                target_clip = next((c for c in plan_data if str(c.get("num")) == str(clip_num)), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+                target_clip["locked"] = desired_locked
+                new_rev = save_plan(project_id, plan_data, writer="curator")
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "project_id": project_id,
+                    "num": target_clip.get("num"),
+                    "locked": desired_locked,
+                    "plan_rev": new_rev,
+                }).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
             return
 
         elif parsed_url.path == '/draft-accept':
