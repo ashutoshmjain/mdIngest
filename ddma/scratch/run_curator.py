@@ -7031,6 +7031,15 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 "end": round(float(_w.get("end", _w["start"])) + _ioff, 3),
                             })
                 payload["caption_words"] = _cap_words
+                _persisted_exc = list(clip.get("excisions") or [])
+                payload["persisted_excisions"] = _persisted_exc
+                payload["persisted_removed_s"] = round(
+                    sum(float(e.get("duration_s") or 0.0) for e in _persisted_exc if isinstance(e, dict)),
+                    3,
+                )
+                payload["rendered_duration"] = clip.get("rendered_duration")
+                payload["audio_duration"] = clip.get("audio_duration")
+                payload["compiled_sig"] = clip.get("_compiled_sig")
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')

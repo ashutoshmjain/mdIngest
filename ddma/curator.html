@@ -1741,7 +1741,7 @@
                         </div>
                     </div>
 
-                    <div style="font-size: 0.7rem; color: #94a3b8; font-family: var(--font-mono);">Drag select · Space play/stop (confined to selection) · Shift+Space loop · Ctrl+X/Del remove · Ctrl+Z undo · ←/→ nudge · +/- zoom · Tab next · Enter accept · Esc stop/clear selection (never closes)</div>
+                    <div style="font-size: 0.7rem; color: #94a3b8; font-family: var(--font-mono);">Drag select · I/O mark in/out · Space play/stop (confined to selection) · Shift+Space loop · Ctrl+X/Del remove · Ctrl+Z undo · ←/→ nudge · +/- zoom · Tab next · Enter accept · Esc stop/clear selection (never closes)</div>
 
                     <!-- Primary Action Buttons -->
                     <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; margin-top: 0.05rem;">
@@ -5831,6 +5831,9 @@
             selEndRel: null,
             activeSelEdge: null, // 'start' | 'end' | null
             zoom: 1.0,
+            viewStart: 0,        // Issue 232: fixed-viewport scroll offset (never recenters on click/drag)
+            persistedRemovedS: 0, // Issue 233: total seconds already saved on hub plan.json
+            isDragging: false,
             excisions: [],       // [{ clip_start, clip_end, duration_s, transition_id }]
             redoStack: [],
             playingMode: null,   // 'transition' | 'selection' | null
@@ -5947,12 +5950,14 @@
         function _draftUpdateSelectionAndDurationPanels() {
             const hasSel = _draftHasSelection();
             const selDur = hasSel ? roundMs(draftStudioState.selEndRel - draftStudioState.selStartRel) : 0;
-            const removedTotal = _draftTotalRemovedS();
+            const sessionRemoved = _draftTotalRemovedS();
+            const persistedRemoved = roundMs(draftStudioState.persistedRemovedS || 0);
 
             // 1. Bottom-left compact Duration Status Strip (predicted Current -> After pending selection + 3:00 warning)
+            // Note: calculatePredictedClipVideoDuration(clipObj) ALREADY subtracts persisted clipObj.excisions!
             const clipObj = (draftStudioState.clipIdx !== null && clips && clips[draftStudioState.clipIdx]) ? clips[draftStudioState.clipIdx] : null;
             const basePredicted = clipObj ? calculatePredictedClipVideoDuration(clipObj) : 0;
-            const currentDur = Math.max(0, roundMs(basePredicted - removedTotal));
+            const currentDur = Math.max(0, roundMs(basePredicted - sessionRemoved));
             const afterDur = Math.max(0, roundMs(currentDur - selDur));
             if (draftDurCurrentLine) {
                 const overCur = currentDur >= 180.0;
@@ -5970,7 +5975,13 @@
             }
             if (draftDurDeltaLine) {
                 const parts = [];
-                if (removedTotal > 0) parts.push(`Removed: -${removedTotal.toFixed(2)}s`);
+                if (persistedRemoved > 0 && sessionRemoved > 0) {
+                    parts.push(`Removed: -${roundMs(persistedRemoved + sessionRemoved).toFixed(2)}s (-${persistedRemoved.toFixed(2)}s saved, -${sessionRemoved.toFixed(2)}s unsaved)`);
+                } else if (persistedRemoved > 0) {
+                    parts.push(`Removed: -${persistedRemoved.toFixed(2)}s (saved)`);
+                } else if (sessionRemoved > 0) {
+                    parts.push(`Removed: -${sessionRemoved.toFixed(2)}s`);
+                }
                 if (hasSel) parts.push(`Pending sel: -${selDur.toFixed(2)}s`);
                 draftDurDeltaLine.textContent = parts.length ? parts.join(' · ') : 'No removals yet';
             }
@@ -6081,19 +6092,72 @@
             if (draftVideoTimeReadout) {
                 draftVideoTimeReadout.textContent = `${formatTime(clipT)} / ${formatTime(draftMuxVideo.duration || 0)}`;
             }
+            // Issue 233: Keep waveform cursor in sync when playing/seeking left Mux Video
+            if (!draftStudioState.playingMode && !draftStudioState.isDragging && draftStudioState.excisions.length === 0) {
+                const wStart = draftStudioState.winStartClip || 0;
+                const wEnd = draftStudioState.winEndClip || draftStudioState.repairedDur || 0;
+                if (clipT >= wStart && clipT <= wEnd) {
+                    draftStudioState.cursorRelS = roundMs(Math.max(0, Math.min(draftStudioState.repairedDur, clipT - wStart)));
+                    if (!draftMuxVideo.paused) _draftEnsureCursorVisible();
+                    renderDraftWaveform();
+                }
+            }
+        }
+
+        function _draftSyncVideoToCursor(force = false) {
+            if (!draftMuxVideo || !draftStudioState.data) return;
+            // Sync left Mux Video frame (burned captions!) to the waveform playhead cursor
+            if (draftStudioState.excisions.length > 0 && !force) return;
+            const clipT = _draftRepairedRelToClipTime(draftStudioState.cursorRelS || 0);
+            const dur = draftMuxVideo.duration || 0;
+            if (dur > 0 && Number.isFinite(clipT)) {
+                const target = Math.max(0, Math.min(dur - 0.05, clipT));
+                if (Math.abs((draftMuxVideo.currentTime || 0) - target) > 0.12) {
+                    try { draftMuxVideo.currentTime = target; } catch (e) {}
+                }
+                if (draftVideoTimeReadout) {
+                    draftVideoTimeReadout.textContent = `${formatTime(target)} / ${formatTime(dur)}`;
+                }
+            }
         }
 
         function _draftViewWindow() {
+            // Issue 232: Fixed-viewport timeline — cursor and selection move across a stable
+            // waveform without recentering on click or drag.
             const fullDur = Math.max(0.2, draftStudioState.repairedDur || 6.0);
-            const viewSpan = fullDur / Math.max(1.0, draftStudioState.zoom);
-            const center = _draftHasSelection()
-                ? (draftStudioState.selStartRel + draftStudioState.selEndRel) / 2
-                : (draftStudioState.cursorRelS || fullDur / 2);
-            let vStart = center - viewSpan / 2;
-            let vEnd = center + viewSpan / 2;
-            if (vStart < 0) { vStart = 0; vEnd = Math.min(fullDur, viewSpan); }
-            if (vEnd > fullDur) { vEnd = fullDur; vStart = Math.max(0, fullDur - viewSpan); }
+            const viewSpan = Math.min(fullDur, fullDur / Math.max(1.0, draftStudioState.zoom));
+            const maxStart = Math.max(0, fullDur - viewSpan);
+            let vStart = Number.isFinite(draftStudioState.viewStart) ? draftStudioState.viewStart : 0;
+            vStart = Math.max(0, Math.min(maxStart, vStart));
+            draftStudioState.viewStart = vStart;
+            const vEnd = Math.min(fullDur, vStart + viewSpan);
             return { vStart, vEnd, fullDur };
+        }
+
+        function _draftZoomAround(newZoom, anchorRelS) {
+            const fullDur = Math.max(0.2, draftStudioState.repairedDur || 6.0);
+            const tr = _draftActiveTransition();
+            const maxZ = (tr && tr.full_clip) ? 32.0 : 8.0;
+            const clampedZ = Math.max(1.0, Math.min(maxZ, roundMs(newZoom)));
+            const { vStart, vEnd } = _draftViewWindow();
+            const oldSpan = Math.max(0.05, vEnd - vStart);
+            const anchor = Number.isFinite(anchorRelS) ? anchorRelS : (draftStudioState.cursorRelS || (vStart + oldSpan / 2));
+            const ratio = Math.max(0, Math.min(1, (anchor - vStart) / oldSpan));
+            const newSpan = Math.min(fullDur, fullDur / clampedZ);
+            draftStudioState.zoom = clampedZ;
+            draftStudioState.viewStart = Math.max(0, Math.min(Math.max(0, fullDur - newSpan), anchor - ratio * newSpan));
+        }
+
+        function _draftEnsureCursorVisible() {
+            if (draftStudioState.isDragging) return;
+            const { vStart, vEnd, fullDur } = _draftViewWindow();
+            const span = Math.max(0.05, vEnd - vStart);
+            const cur = draftStudioState.cursorRelS || 0;
+            if (cur < vStart) {
+                draftStudioState.viewStart = Math.max(0, cur - span * 0.1);
+            } else if (cur > vEnd) {
+                draftStudioState.viewStart = Math.min(Math.max(0, fullDur - span), cur - span * 0.15);
+            }
         }
 
         function renderDraftWaveform() {
@@ -6176,6 +6240,7 @@
                 btn.addEventListener('click', () => {
                     draftStudioState.activeTransPos = idx;
                     draftStudioState.zoom = 1.0;
+                    draftStudioState.viewStart = 0;
                     draftStudioState.selStartRel = null;
                     draftStudioState.selEndRel = null;
                     draftStudioState.cursorRelS = 0;
@@ -6427,6 +6492,22 @@
                 draftStudioState.clipNum = clip.num;
                 draftStudioState.projectId = projectId;
                 draftStudioState.data = payload;
+                // Issue 233: Sync canonical persisted excisions & durations onto in-memory clip
+                // so bottom-left status AND main Cutroom pill never reset to pre-excision values.
+                if (Array.isArray(payload.persisted_excisions)) {
+                    clip.excisions = payload.persisted_excisions;
+                }
+                if (payload.rendered_duration !== undefined && payload.rendered_duration !== null) {
+                    clip.rendered_duration = payload.rendered_duration;
+                }
+                if (payload.audio_duration !== undefined && payload.audio_duration !== null) {
+                    clip.audio_duration = payload.audio_duration;
+                }
+                if (payload.compiled_sig) {
+                    clip._compiled_sig = payload.compiled_sig;
+                }
+                draftStudioState.persistedRemovedS = roundMs(payload.persisted_removed_s || 0);
+                refreshClipDurationPill(clipIdx);
                 // Issue 225: Full Clip is the FIRST ribbon tab, followed by all 6s transition tabs
                 draftStudioState.transitions = [
                     { id: 'full_clip', label: 'Full Clip', full_clip: true, clip_t: 0, other_label: '' },
@@ -6439,9 +6520,16 @@
                 draftStudioState.selEndRel = null;
                 draftStudioState.cursorRelS = 0;
                 draftStudioState.zoom = 1.0;
+                draftStudioState.viewStart = 0;
+                draftStudioState.isDragging = false;
                 draftStudioState.waveformLoaded = false;
                 draftStudioState.waveformError = '';
                 _draftShowWarn('');
+                if (draftStudioState.persistedRemovedS > 0) {
+                    _draftSetStatusPill('ready', `Ready · -${draftStudioState.persistedRemovedS.toFixed(2)}s`);
+                } else {
+                    _draftSetStatusPill('ready', 'Ready');
+                }
 
                 const titleEl = document.getElementById('draftStudioTitle');
                 if (titleEl) titleEl.textContent = `Draft — Part ${clip.num}: ${clip.title || 'Clip'}`;
@@ -6620,6 +6708,39 @@
                 else _draftPlayAudio('transition');
                 return true;
             }
+            // Issue 232: I marks selection start (in), O marks selection end (out) at playhead cursor
+            if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'KeyI' || e.key === 'i' || e.key === 'I')) {
+                e.preventDefault();
+                const cur = roundMs(Math.max(0, Math.min(draftStudioState.repairedDur, draftStudioState.cursorRelS || 0)));
+                if (draftStudioState.selEndRel !== null && draftStudioState.selEndRel > cur + 0.02) {
+                    draftStudioState.selStartRel = cur;
+                } else if (draftStudioState.selEndRel !== null && cur > draftStudioState.selEndRel + 0.02) {
+                    draftStudioState.selStartRel = draftStudioState.selEndRel;
+                    draftStudioState.selEndRel = cur;
+                } else {
+                    draftStudioState.selStartRel = cur;
+                    draftStudioState.selEndRel = cur;
+                }
+                draftStudioState.activeSelEdge = 'start';
+                renderDraftWaveform();
+                return true;
+            }
+            if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'KeyO' || e.key === 'o' || e.key === 'O')) {
+                e.preventDefault();
+                const cur = roundMs(Math.max(0, Math.min(draftStudioState.repairedDur, draftStudioState.cursorRelS || 0)));
+                if (draftStudioState.selStartRel !== null && cur > draftStudioState.selStartRel + 0.02) {
+                    draftStudioState.selEndRel = cur;
+                } else if (draftStudioState.selStartRel !== null && draftStudioState.selStartRel > cur + 0.02) {
+                    draftStudioState.selEndRel = draftStudioState.selStartRel;
+                    draftStudioState.selStartRel = cur;
+                } else {
+                    draftStudioState.selStartRel = cur;
+                    draftStudioState.selEndRel = cur;
+                }
+                draftStudioState.activeSelEdge = 'end';
+                renderDraftWaveform();
+                return true;
+            }
             if ((e.ctrlKey || e.metaKey) && (e.key === 'x' || e.key === 'X')) {
                 e.preventDefault();
                 _draftExecuteRemoveSelection(false);
@@ -6654,6 +6775,8 @@
                     }
                 } else {
                     draftStudioState.cursorRelS = Math.max(0, roundMs(draftStudioState.cursorRelS - step));
+                    _draftEnsureCursorVisible();
+                    _draftSyncVideoToCursor();
                 }
                 renderDraftWaveform();
                 return true;
@@ -6668,6 +6791,8 @@
                     }
                 } else {
                     draftStudioState.cursorRelS = Math.min(draftStudioState.repairedDur, roundMs(draftStudioState.cursorRelS + step));
+                    _draftEnsureCursorVisible();
+                    _draftSyncVideoToCursor();
                 }
                 renderDraftWaveform();
                 return true;
@@ -6675,26 +6800,28 @@
             if (e.code === 'Home') {
                 e.preventDefault();
                 draftStudioState.cursorRelS = 0;
+                draftStudioState.viewStart = 0;
+                _draftSyncVideoToCursor();
                 renderDraftWaveform();
                 return true;
             }
             if (e.code === 'End') {
                 e.preventDefault();
                 draftStudioState.cursorRelS = draftStudioState.repairedDur;
+                _draftEnsureCursorVisible();
+                _draftSyncVideoToCursor();
                 renderDraftWaveform();
                 return true;
             }
             if (e.key === '+' || e.key === '=') {
                 e.preventDefault();
-                const tr = _draftActiveTransition();
-                const maxZ = (tr && tr.full_clip) ? 32.0 : 8.0;
-                draftStudioState.zoom = Math.min(maxZ, roundMs(draftStudioState.zoom * 1.5));
+                _draftZoomAround(draftStudioState.zoom * 1.5, draftStudioState.cursorRelS);
                 renderDraftWaveform();
                 return true;
             }
             if (e.key === '-' || e.key === '_') {
                 e.preventDefault();
-                draftStudioState.zoom = Math.max(1.0, roundMs(draftStudioState.zoom / 1.5));
+                _draftZoomAround(draftStudioState.zoom / 1.5, draftStudioState.cursorRelS);
                 renderDraftWaveform();
                 return true;
             }
@@ -6702,6 +6829,8 @@
                 e.preventDefault();
                 if (draftStudioState.transitions.length > 1) {
                     draftStudioState.activeTransPos = (draftStudioState.activeTransPos + 1) % draftStudioState.transitions.length;
+                    draftStudioState.zoom = 1.0;
+                    draftStudioState.viewStart = 0;
                     draftStudioState.selStartRel = null; draftStudioState.selEndRel = null; draftStudioState.cursorRelS = 0;
                     _draftStopScrubPlayback();
                     renderDraftSegBar();
@@ -6731,12 +6860,17 @@
             const selSpan = Math.max(0.2, draftStudioState.selEndRel - draftStudioState.selStartRel);
             const tr = _draftActiveTransition();
             const maxZ = (tr && tr.full_clip) ? 32.0 : 8.0;
-            // Frame selection with ~2x breathing room around it
-            draftStudioState.zoom = Math.max(1.0, Math.min(maxZ, roundMs(fullDur / (selSpan * 2.2))));
+            // Frame selection with ~2x breathing room around it, then freeze viewStart
+            const newZ = Math.max(1.0, Math.min(maxZ, roundMs(fullDur / (selSpan * 2.2))));
+            const newSpan = Math.min(fullDur, fullDur / newZ);
+            const mid = (draftStudioState.selStartRel + draftStudioState.selEndRel) / 2;
+            draftStudioState.zoom = newZ;
+            draftStudioState.viewStart = Math.max(0, Math.min(Math.max(0, fullDur - newSpan), mid - newSpan / 2));
             renderDraftWaveform();
         });
         if (draftResetZoomBtn) draftResetZoomBtn.addEventListener('click', () => {
             draftStudioState.zoom = 1.0;
+            draftStudioState.viewStart = 0;
             renderDraftWaveform();
         });
 
@@ -6744,12 +6878,15 @@
             draftSegPreviewAudio.addEventListener('timeupdate', () => {
                 if (draftStudioState.playingMode === 'transition') {
                     draftStudioState.cursorRelS = Math.min(draftStudioState.repairedDur, draftSegPreviewAudio.currentTime || 0);
+                    _draftEnsureCursorVisible();
+                    _draftSyncVideoToCursor();
                     renderDraftWaveform();
                 } else if (draftStudioState.playingMode === 'selection' || draftStudioState.playingMode === 'selection_once') {
                     // Issue 225: Green playhead cursor strictly confined inside [selStart, selEnd]
                     const s0 = draftStudioState.confinedSelStart ?? draftStudioState.selStartRel ?? 0;
                     const s1 = draftStudioState.confinedSelEnd ?? draftStudioState.selEndRel ?? s0;
                     draftStudioState.cursorRelS = Math.max(s0, Math.min(s1, s0 + (draftSegPreviewAudio.currentTime || 0)));
+                    _draftSyncVideoToCursor();
                     renderDraftWaveform();
                 }
             });
@@ -6774,17 +6911,24 @@
             draftMuxVideo.addEventListener('loadedmetadata', _draftSyncCursorFromVideo);
         }
         if (draftWaveformCanvas) {
-            const _timeFromEvent = (ev) => {
-                const rect = draftWaveformCanvas.getBoundingClientRect();
-                const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-                const { vStart, vEnd } = _draftViewWindow();
-                return roundMs(vStart + ratio * (vEnd - vStart));
-            };
             let dragMode = null; // 'new' | 'edge-start' | 'edge-end'
             let anchorT = 0;
+            let dragVStart = 0;
+            let dragVEnd = 6;
+            const _timeFromEvent = (ev, fixedStart = null, fixedEnd = null) => {
+                const rect = draftWaveformCanvas.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+                const win = (fixedStart !== null && fixedEnd !== null)
+                    ? { vStart: fixedStart, vEnd: fixedEnd }
+                    : _draftViewWindow();
+                return roundMs(win.vStart + ratio * (win.vEnd - win.vStart));
+            };
             draftWaveformCanvas.addEventListener('mousedown', (ev) => {
-                const t = _timeFromEvent(ev);
                 const { vStart, vEnd } = _draftViewWindow();
+                dragVStart = vStart;
+                dragVEnd = vEnd;
+                draftStudioState.isDragging = true;
+                const t = _timeFromEvent(ev, dragVStart, dragVEnd);
                 const tol = (vEnd - vStart) * 0.02;
                 if (_draftHasSelection() && Math.abs(t - draftStudioState.selStartRel) <= tol) {
                     dragMode = 'edge-start';
@@ -6799,12 +6943,14 @@
                     draftStudioState.selStartRel = t;
                     draftStudioState.selEndRel = t;
                     draftStudioState.activeSelEdge = 'end';
+                    _draftSyncVideoToCursor();
                 }
                 renderDraftWaveform();
             });
             window.addEventListener('mousemove', (ev) => {
                 if (!dragMode) return;
-                const t = _timeFromEvent(ev);
+                // Issue 232: Use frozen [dragVStart, dragVEnd] so viewport NEVER shifts under pointer
+                const t = _timeFromEvent(ev, dragVStart, dragVEnd);
                 if (dragMode === 'new') {
                     draftStudioState.selStartRel = Math.min(anchorT, t);
                     draftStudioState.selEndRel = Math.max(anchorT, t);
@@ -6823,10 +6969,32 @@
                     draftStudioState.selStartRel = null;
                     draftStudioState.selEndRel = null;
                     draftStudioState.activeSelEdge = null;
+                    _draftSyncVideoToCursor();
                     renderDraftWaveform();
                 }
                 dragMode = null;
+                draftStudioState.isDragging = false;
             });
+            draftWaveformCanvas.addEventListener('wheel', (ev) => {
+                const { vStart, vEnd, fullDur } = _draftViewWindow();
+                const span = Math.max(0.05, vEnd - vStart);
+                if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
+                    // Horizontal pan when zoomed
+                    if (draftStudioState.zoom <= 1.0) return;
+                    ev.preventDefault();
+                    const delta = (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY);
+                    const shift = (delta / 300) * span;
+                    draftStudioState.viewStart = Math.max(0, Math.min(Math.max(0, fullDur - span), vStart + shift));
+                    renderDraftWaveform();
+                } else {
+                    // Wheel zoom around pointer X
+                    ev.preventDefault();
+                    const anchor = _timeFromEvent(ev);
+                    const factor = ev.deltaY < 0 ? 1.25 : 0.8;
+                    _draftZoomAround(draftStudioState.zoom * factor, anchor);
+                    renderDraftWaveform();
+                }
+            }, { passive: false });
         }
         // Issue 225: Deliberate close only (Accept, Cancel, or X) — backdrop click never closes Draft.
 

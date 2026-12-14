@@ -251,9 +251,11 @@ def build_mux_timeline_and_waveforms(
     import whisper_precision as wp  # local ddma module
 
     segments = clip.get("segments") or []
+    clip_excisions = clip.get("excisions") or []
     out_segs: List[Dict[str, Any]] = []
     mux_cursor = 0.0
     speech_counter = 0
+    total_persisted_removed_s = 0.0
 
     for idx, seg in enumerate(segments):
         stype = str(seg.get("type") or "audio")
@@ -279,7 +281,30 @@ def build_mux_timeline_and_waveforms(
 
             eff_start = float(precision_data["cut_start"]) if precision_data else s_start
             eff_end = float(precision_data["cut_end"]) if precision_data else s_end
-            dur = max(0.0, eff_end - eff_start)
+            raw_dur = max(0.0, eff_end - eff_start)
+
+            # Issue 233: Account for already-persisted excisions on this segment so
+            # Round-2+ Draft coordinates match the compiled Draft mp4 with zero drift.
+            seg_cuts: List[Tuple[float, float]] = []
+            for ex in clip_excisions:
+                if not isinstance(ex, dict):
+                    continue
+                if ex.get("seg_index") != idx:
+                    continue
+                ea = max(eff_start, float(ex.get("start_s") or 0.0))
+                eb = min(eff_end, float(ex.get("end_s") or 0.0))
+                if eb > ea + 0.002:
+                    seg_cuts.append((ea, eb))
+            seg_cuts.sort()
+            merged_cuts: List[List[float]] = []
+            for ea, eb in seg_cuts:
+                if not merged_cuts or ea > merged_cuts[-1][1] + 0.002:
+                    merged_cuts.append([round(ea, 3), round(eb, 3)])
+                else:
+                    merged_cuts[-1][1] = round(max(merged_cuts[-1][1], eb), 3)
+            excised_s = sum(b - a for a, b in merged_cuts)
+            total_persisted_removed_s += excised_s
+            dur = max(0.0, raw_dur - excised_s)
 
             # Extract waveform over [eff_start - pad_s, eff_end + pad_s]
             win_start = max(0.0, min(s_start, eff_start) - float(pad_s))
@@ -314,6 +339,8 @@ def build_mux_timeline_and_waveforms(
                 "start": round(eff_start, 3),
                 "end": round(eff_end, 3),
                 "duration": round(dur, 3),
+                "raw_duration": round(raw_dur, 3),
+                "persisted_excisions": merged_cuts,
                 "mux_start": round(mux_cursor, 3),
                 "mux_end": round(mux_cursor + dur, 3),
                 "text": text,
@@ -746,13 +773,38 @@ def build_assembled_transition_preview(
     }
 
 
+def _repaired_seg_offset_to_source(
+    src_start: float,
+    src_end: float,
+    offset_s: float,
+    persisted_cuts: List[List[float]],
+) -> float:
+    """Convert an offset inside an already-excised speech segment back to original source time."""
+    remaining = max(0.0, float(offset_s))
+    cur = float(src_start)
+    for cut in (persisted_cuts or []):
+        ca, cb = float(cut[0]), float(cut[1])
+        if cb <= cur:
+            continue
+        keep = max(0.0, ca - cur)
+        if remaining <= keep:
+            return round(min(src_end, cur + remaining), 3)
+        remaining -= keep
+        cur = max(cur, cb)
+    return round(min(src_end, cur + remaining), 3)
+
+
 def map_clip_excision_to_segments(
     clip_start: float,
     clip_end: float,
     out_segs: List[Dict[str, Any]],
     intro_duration_s: float = 2.0,
 ) -> List[Dict[str, Any]]:
-    """Map an excision range [clip_start, clip_end] in assembled Clip time to speech segment source ranges."""
+    """Map an excision range [clip_start, clip_end] in assembled Clip time to speech segment source ranges.
+
+    Handles both fresh clips and Round-2+ clips that already have persisted excisions
+    (stepping over each segment's ``persisted_excisions`` so source timestamps stay exact).
+    """
     mapped: List[Dict[str, Any]] = []
     a = float(clip_start)
     b = float(clip_end)
@@ -767,12 +819,15 @@ def map_clip_excision_to_segments(
         ov_b = min(b, seg_clip_e)
         if ov_b > ov_a + 0.005:
             src_base = float(seg.get("start") or 0.0)
-            src_a = round(src_base + (ov_a - seg_clip_s), 3)
-            src_b = round(src_base + (ov_b - seg_clip_s), 3)
-            mapped.append({
-                "seg_index": int(seg["seg_index"]),
-                "start_s": src_a,
-                "end_s": src_b,
-                "duration_s": round(src_b - src_a, 3),
-            })
+            src_end = float(seg.get("end") or src_base)
+            persisted = seg.get("persisted_excisions") or []
+            src_a = _repaired_seg_offset_to_source(src_base, src_end, ov_a - seg_clip_s, persisted)
+            src_b = _repaired_seg_offset_to_source(src_base, src_end, ov_b - seg_clip_s, persisted)
+            if src_b > src_a + 0.005:
+                mapped.append({
+                    "seg_index": int(seg["seg_index"]),
+                    "start_s": src_a,
+                    "end_s": src_b,
+                    "duration_s": round(src_b - src_a, 3),
+                })
     return mapped
