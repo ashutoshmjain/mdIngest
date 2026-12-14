@@ -3048,7 +3048,7 @@ if __name__ == '__main__':
                         if (lbBtn) lbBtn.textContent = '🎧 Update Listen Buttons';
                     }
                 }
-                updateClipsSyncBadge(data && data.clips_sync);
+                if (typeof updateClipsSyncBadge === 'function') updateClipsSyncBadge(data && data.clips_sync);
             } catch (err) {
                 renderDisseminationPanel({ filename, has_podcast_urls: false, platforms: {} }, titleText);
             }
