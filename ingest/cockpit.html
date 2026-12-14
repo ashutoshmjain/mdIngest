@@ -2163,6 +2163,19 @@
                 </div>
 
                 <div class="audio-card">
+                    <div class="studio-title" style="margin-bottom: 0.4rem; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
+                        <span>🎬 Episode Page Clips</span>
+                        <span id="clips-sync-badge" style="display: none; font-size: 0.68rem; font-family: var(--font-mono); padding: 0.1rem 0.42rem; border-radius: 999px;"></span>
+                    </div>
+                    <p style="font-size: 0.72rem; color: var(--text-dark-secondary); margin: 0; line-height: 1.4;">
+                        Syncs published clips into the research page carousel (src/&lt;ep&gt;.md). Viewing is read-only; sync runs on publish/push or manually here.
+                    </p>
+                    <button class="btn-cmd" id="btn-sync-episode-clips" style="width: 100%; justify-content: center; padding: 0.6rem; font-weight: 700; margin-top: 0.4rem;" onclick="triggerSyncEpisodeClips()">
+                        🎬 Sync Clips to Page
+                    </button>
+                </div>
+
+                <div class="audio-card">
                     <div class="studio-title" style="margin-bottom: 0.4rem;">
                         <span>🚀 Launch Cutroom</span>
                     </div>
@@ -3035,6 +3048,7 @@ if __name__ == '__main__':
                         if (lbBtn) lbBtn.textContent = '🎧 Update Listen Buttons';
                     }
                 }
+                updateClipsSyncBadge(data && data.clips_sync);
             } catch (err) {
                 renderDisseminationPanel({ filename, has_podcast_urls: false, platforms: {} }, titleText);
             }
@@ -5308,6 +5322,56 @@ if __name__ == '__main__':
             // Fallback: If browser popup blocker completely disallowed window.open, navigate current window
             if (!newWindow || newWindow.closed || typeof newWindow.closed === 'undefined') {
                 window.location.href = targetUrl;
+            }
+        }
+
+        function updateClipsSyncBadge(cs) {
+            const csBadge = document.getElementById('clips-sync-badge');
+            const csBtn = document.getElementById('btn-sync-episode-clips');
+            if (!csBadge) return;
+            if (cs && cs.needs_sync) {
+                const miss = (cs.missing_in_page || []).length;
+                csBadge.textContent = `⚠ ${miss} clip${miss === 1 ? '' : 's'} unsynced`;
+                csBadge.style.display = 'inline-block';
+                csBadge.style.background = 'rgba(245, 158, 11, 0.18)';
+                csBadge.style.color = '#b45309';
+                csBadge.style.border = '1px solid #f59e0b';
+                if (csBtn) csBtn.textContent = `🎬 Sync ${miss} Clip${miss === 1 ? '' : 's'} to Page`;
+            } else if (cs && cs.in_sync && cs.published_count > 0) {
+                csBadge.textContent = `✓ ${cs.published_count} synced`;
+                csBadge.style.display = 'inline-block';
+                csBadge.style.background = 'rgba(16, 185, 129, 0.14)';
+                csBadge.style.color = '#047857';
+                csBadge.style.border = '1px solid #10b981';
+                if (csBtn) csBtn.textContent = '🎬 Sync Clips to Page';
+            } else {
+                csBadge.style.display = 'none';
+                if (csBtn) csBtn.textContent = '🎬 Sync Clips to Page';
+            }
+        }
+
+        async function triggerSyncEpisodeClips() {
+            const epNum = selectedEpisode ? selectedEpisode.filename.replace('.md', '') : '';
+            if (!epNum) {
+                showToast('⚠️ Please select an episode first.');
+                return;
+            }
+            showToast(`🎬 Syncing published clips into src/${epNum}.md...`);
+            try {
+                const res = await fetch('/api/episode/sync_clips', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filename: `${epNum}.md` })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast(`✅ ${data.message}`);
+                    updateClipsSyncBadge(data.clips_sync);
+                } else {
+                    showToast(`⚠️ Error: ${data.error || 'Failed to sync clips'}`);
+                }
+            } catch (err) {
+                showToast(`❌ Network error: ${err.message}`);
             }
         }
 

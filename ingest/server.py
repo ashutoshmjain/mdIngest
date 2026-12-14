@@ -954,23 +954,35 @@ def sync_episode_clips_and_markdown(slug_or_num: str) -> dict:
     if clean_id in _ep_videos_cache:
         del _ep_videos_cache[clean_id]
 
-    # 2. Read plan.json for part titles (supports both list and dict formats, including Clip 0)
+    # 2. Read plan.json for part titles (hub-first, supports both list and dict formats, including Clip 0)
     plan_data = {}
-    dest_plan = deepdive_ep_dir / "plan.json"
-    if dest_plan.exists():
-        try:
-            with open(dest_plan, "r", encoding="utf-8-sig") as pf:
-                p_json = json.load(pf)
-                parts_list = p_json if isinstance(p_json, list) else p_json.get("parts", [])
-                for part in parts_list:
-                    if not isinstance(part, dict):
-                        continue
-                    p_num = part.get("num") if part.get("num") is not None else part.get("part_number")
-                    p_title = part.get("title", "")
-                    if p_num is not None:
-                        plan_data[str(p_num)] = p_title
-        except Exception:
-            pass
+    plan_candidates = []
+    try:
+        _hr = get_dd_hub_root()
+        if _hr and _hr.exists():
+            plan_candidates.append(_hr / "episodes" / clean_id / "plan.json")
+    except Exception:
+        pass
+    plan_candidates.append(deepdive_ep_dir / "plan.json")
+    if merged_ddma:
+        plan_candidates.append(merged_ddma / "projects" / f"episode_{clean_id}" / "plan.json")
+    for cand_plan in plan_candidates:
+        if cand_plan.exists():
+            try:
+                with open(cand_plan, "r", encoding="utf-8-sig") as pf:
+                    p_json = json.load(pf)
+                    parts_list = p_json if isinstance(p_json, list) else (p_json.get("parts") or p_json.get("clips") or [])
+                    for part in parts_list:
+                        if not isinstance(part, dict):
+                            continue
+                        p_num = part.get("num") if part.get("num") is not None else part.get("part_number")
+                        p_title = part.get("title", "")
+                        if p_num is not None and p_title:
+                            plan_data[str(p_num)] = p_title
+                if plan_data:
+                    break
+            except Exception:
+                pass
 
     # 3. Gather all published canonical clips in deepDive
     all_clips = sorted(
@@ -5099,6 +5111,15 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     listen_status = check_listen_buttons_status(clean_id)
                 except Exception:
                     listen_status = {}
+                clips_sync = {}
+                try:
+                    _ddma_dir = str(PROJECT_ROOT / "ddma")
+                    if _ddma_dir not in sys.path:
+                        sys.path.insert(0, _ddma_dir)
+                    import carousel_sync as _cs
+                    clips_sync = _cs.check_carousel_sync_status(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
+                except Exception:
+                    clips_sync = {}
                 self.send_json({
                     "success": True,
                     "filename": f"{page_stem}.md",
@@ -5107,6 +5128,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "web_url": web_url,
                     "platforms": platforms_out,
                     "listen_buttons": listen_status,
+                    "clips_sync": clips_sync,
                 })
             except Exception as e:
                 self.send_json({
@@ -6543,6 +6565,39 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 from update_listen_buttons import update_episode_listen_buttons
                 success = update_episode_listen_buttons(clean_id)
                 self.send_json({"success": success, "clean_id": clean_id, "message": f"Updated listen buttons for {clean_id}"})
+            except Exception as e:
+                self.send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/episode/sync_clips":
+            fn = data.get("filename", "") or data.get("clean_id", "") or data.get("number", "")
+            clean_id = str(fn).replace(".md", "").lstrip("_")
+            if not clean_id:
+                self.send_json({"success": False, "error": "Missing episode identifier."}, status=400)
+                return
+            try:
+                _ddma_dir = str(PROJECT_ROOT / "ddma")
+                if _ddma_dir not in sys.path:
+                    sys.path.insert(0, _ddma_dir)
+                import carousel_sync as _cs
+                hub_root = get_dd_hub_root()
+                res = _cs.sync_episode_carousel(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
+                status = _cs.check_carousel_sync_status(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
+                added = res.get("added") or []
+                msg = (
+                    f"Synced {len(added)} clip(s) into src/{clean_id}.md ({status.get('page_count', 0)} total)."
+                    if added
+                    else f"src/{clean_id}.md already has all {status.get('page_count', 0)} published clip(s)."
+                )
+                self.send_json({
+                    "success": bool(res.get("success")),
+                    "clean_id": clean_id,
+                    "added": added,
+                    "changed": bool(res.get("changed")),
+                    "clips_sync": status,
+                    "message": msg,
+                    "error": res.get("error"),
+                })
             except Exception as e:
                 self.send_json({"success": False, "error": str(e)}, status=500)
             return
