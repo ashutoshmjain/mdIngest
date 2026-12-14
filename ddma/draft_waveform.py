@@ -695,14 +695,18 @@ def splice_pcm_excisions(
 
 
 def encode_pcm_to_mp3_bytes(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
-    """Encode mono float32 PCM [-1, 1] into MP3 bytes via ffmpeg stdin/stdout."""
+    """Encode mono float32 PCM [-1, 1] into seek-accurate CBR MP3 bytes via ffmpeg stdin/stdout.
+
+    Issue 234: Use CBR (-b:a 128k) instead of VBR (-q:a 4) when piping to stdout,
+    because piped VBR MP3 cannot write a Xing seek table and drifts seconds on browser seek.
+    """
     if len(samples) == 0:
         return b""
     pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
-        "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1",
+        "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1",
     ]
     res = subprocess.run(cmd, input=pcm, capture_output=True, check=True)
     return res.stdout

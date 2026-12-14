@@ -5836,8 +5836,11 @@
             isDragging: false,
             excisions: [],       // [{ clip_start, clip_end, duration_s, transition_id }]
             redoStack: [],
-            playingMode: null,   // 'transition' | 'selection' | null
+            playingMode: null,   // 'transition' | 'selection' | 'selection_once' | null
+            playingClock: null,  // 'mux' | 'audio' | null (Issue 234 single playback clock)
             previewBlobUrl: null,
+            previewCacheKey: '',
+            rafId: null,
             pollTimers: {}
         };
 
@@ -6052,12 +6055,118 @@
             }
         }
 
+        function _draftCancelPlaybackRaf() {
+            if (draftStudioState.rafId !== null) {
+                try { cancelAnimationFrame(draftStudioState.rafId); } catch (e) {}
+                draftStudioState.rafId = null;
+            }
+        }
+
         function _draftStopScrubPlayback() {
-            if (draftSegPreviewAudio) {
+            // Issue 234: Pause in place at the EXACT millisecond — zero rewind, zero viewport jump!
+            _draftCancelPlaybackRaf();
+            const clock = draftStudioState.playingClock;
+            const mode = draftStudioState.playingMode;
+            if (clock === 'mux' && draftMuxVideo) {
+                try { draftMuxVideo.pause(); } catch (e) {}
+                const wStart = draftStudioState.winStartClip || 0;
+                const exactRel = roundMs(Math.max(0, Math.min(draftStudioState.repairedDur, (draftMuxVideo.currentTime || 0) - wStart)));
+                draftStudioState.cursorRelS = exactRel;
+                if (draftVideoTimeReadout) {
+                    draftVideoTimeReadout.textContent = `${formatTime(draftMuxVideo.currentTime || 0)} / ${formatTime(draftMuxVideo.duration || 0)}`;
+                }
+            } else if (clock === 'audio' && draftSegPreviewAudio) {
+                try { draftSegPreviewAudio.pause(); draftSegPreviewAudio.loop = false; } catch (e) {}
+                if (mode === 'selection' || mode === 'selection_once') {
+                    const s0 = draftStudioState.confinedSelStart ?? draftStudioState.selStartRel ?? 0;
+                    const s1 = draftStudioState.confinedSelEnd ?? draftStudioState.selEndRel ?? s0;
+                    draftStudioState.cursorRelS = roundMs(Math.max(s0, Math.min(s1, s0 + (draftSegPreviewAudio.currentTime || 0))));
+                } else {
+                    draftStudioState.cursorRelS = roundMs(Math.max(0, Math.min(draftStudioState.repairedDur, draftSegPreviewAudio.currentTime || 0)));
+                }
+            } else if (draftSegPreviewAudio) {
                 try { draftSegPreviewAudio.pause(); draftSegPreviewAudio.loop = false; } catch (e) {}
             }
             draftStudioState.playingMode = null;
+            draftStudioState.playingClock = null;
             _draftUpdateActionButtons();
+            renderDraftWaveform();
+        }
+
+        function _draftStartPlaybackRaf() {
+            _draftCancelPlaybackRaf();
+            const tick = () => {
+                if (!draftStudioState.playingMode) {
+                    draftStudioState.rafId = null;
+                    return;
+                }
+                const clock = draftStudioState.playingClock;
+                const mode = draftStudioState.playingMode;
+                if (clock === 'mux' && draftMuxVideo) {
+                    if (draftMuxVideo.paused) {
+                        draftStudioState.rafId = null;
+                        return;
+                    }
+                    const clipT = draftMuxVideo.currentTime || 0;
+                    const wStart = draftStudioState.winStartClip || 0;
+                    const rel = roundMs(clipT - wStart);
+                    if (draftVideoTimeReadout) {
+                        draftVideoTimeReadout.textContent = `${formatTime(clipT)} / ${formatTime(draftMuxVideo.duration || 0)}`;
+                    }
+                    if (mode === 'selection' || mode === 'selection_once') {
+                        const s0 = draftStudioState.confinedSelStart ?? draftStudioState.selStartRel ?? 0;
+                        const s1 = draftStudioState.confinedSelEnd ?? draftStudioState.selEndRel ?? s0;
+                        if (rel >= s1 - 0.015) {
+                            if (mode === 'selection') {
+                                try { draftMuxVideo.currentTime = wStart + s0; } catch (e) {}
+                                draftStudioState.cursorRelS = s0;
+                            } else {
+                                try { draftMuxVideo.pause(); draftMuxVideo.currentTime = wStart + s1; } catch (e) {}
+                                draftStudioState.cursorRelS = s1;
+                                draftStudioState.playingMode = null;
+                                draftStudioState.playingClock = null;
+                                _draftUpdateActionButtons();
+                                renderDraftWaveform();
+                                draftStudioState.rafId = null;
+                                return;
+                            }
+                        } else {
+                            draftStudioState.cursorRelS = Math.max(s0, Math.min(s1, rel));
+                        }
+                    } else {
+                        if (rel >= draftStudioState.repairedDur - 0.015) {
+                            try { draftMuxVideo.pause(); } catch (e) {}
+                            draftStudioState.cursorRelS = draftStudioState.repairedDur;
+                            draftStudioState.playingMode = null;
+                            draftStudioState.playingClock = null;
+                            _draftUpdateActionButtons();
+                            renderDraftWaveform();
+                            draftStudioState.rafId = null;
+                            return;
+                        }
+                        draftStudioState.cursorRelS = Math.max(0, Math.min(draftStudioState.repairedDur, rel));
+                        _draftEnsureCursorVisible();
+                    }
+                    renderDraftWaveform();
+                } else if (clock === 'audio' && draftSegPreviewAudio) {
+                    if (draftSegPreviewAudio.paused) {
+                        draftStudioState.rafId = null;
+                        return;
+                    }
+                    const at = draftSegPreviewAudio.currentTime || 0;
+                    if (mode === 'selection' || mode === 'selection_once') {
+                        const s0 = draftStudioState.confinedSelStart ?? draftStudioState.selStartRel ?? 0;
+                        const s1 = draftStudioState.confinedSelEnd ?? draftStudioState.selEndRel ?? s0;
+                        draftStudioState.cursorRelS = roundMs(Math.max(s0, Math.min(s1, s0 + at)));
+                    } else {
+                        draftStudioState.cursorRelS = roundMs(Math.max(0, Math.min(draftStudioState.repairedDur, at)));
+                        _draftEnsureCursorVisible();
+                    }
+                    renderDraftWaveform();
+                }
+                draftStudioState.rafId = requestAnimationFrame(tick);
+            };
+            draftStudioState.rafId = requestAnimationFrame(tick);
         }
 
         // Convert a repaired-window relative time [0..repairedDur] back to original Clip time
@@ -6303,12 +6412,18 @@
 
         async function _draftPlayAudio(mode) {
             const tr = _draftActiveTransition();
-            if (!tr || !draftSegPreviewAudio || !draftStudioState.projectId) return;
+            if (!tr || !draftStudioState.projectId) return;
             const hasSel = _draftHasSelection();
             // Issue 225: Space/Play with active selection is strictly confined to selection (non-looping);
             // Shift+Space / Play Selection loops selection explicitly.
             const effectiveMode = (mode === 'transition' && hasSel) ? 'selection_once' : mode;
-            if (draftStudioState.playingMode === effectiveMode && !draftSegPreviewAudio.paused) {
+            const isCurrentlyPlaying = Boolean(
+                draftStudioState.playingMode &&
+                ((draftStudioState.playingClock === 'mux' && draftMuxVideo && !draftMuxVideo.paused) ||
+                 (draftStudioState.playingClock === 'audio' && draftSegPreviewAudio && !draftSegPreviewAudio.paused))
+            );
+            if (isCurrentlyPlaying && draftStudioState.playingMode === effectiveMode) {
+                // Issue 234: Pause at EXACT timestamp — never jump back or scroll timeline
                 _draftStopScrubPlayback();
                 return;
             }
@@ -6316,56 +6431,123 @@
 
             pauseFullEpisodeAudio();
             pauseClipAudioModal();
-            if (draftMuxVideo) { try { draftMuxVideo.pause(); } catch (e) {} }
-            _draftStopScrubPlayback();
+            if (isCurrentlyPlaying) _draftStopScrubPlayback();
 
             const isConfinedSel = (effectiveMode === 'selection' || effectiveMode === 'selection_once');
-            const body = {
-                clip_t: tr.clip_t || 0,
-                half_window_s: 3.0,
-                full_clip: Boolean(tr.full_clip),
-                excisions: draftStudioState.excisions,
-                format: 'mp3'
-            };
-            if (isConfinedSel) {
-                body.sel_start = draftStudioState.selStartRel;
-                body.sel_end = draftStudioState.selEndRel;
+
+            // Issue 234: Single authoritative playback clock!
+            // When there are no unsaved session excisions (and not short-slice loop), play
+            // draftMuxVideo directly so audio, burned captions, video, and green waveform cursor
+            // share ONE exact MP4 clock (zero VBR MP3 seek drift, instant Space pause/resume).
+            if (draftStudioState.excisions.length === 0 && effectiveMode !== 'selection' && draftMuxVideo && draftMuxVideo.src) {
+                try {
+                    if (draftSegPreviewAudio) { try { draftSegPreviewAudio.pause(); } catch (e) {} }
+                    const wStart = draftStudioState.winStartClip || 0;
+                    let targetRel = draftStudioState.cursorRelS || 0;
+                    if (isConfinedSel) {
+                        const s0 = draftStudioState.selStartRel;
+                        const s1 = draftStudioState.selEndRel;
+                        draftStudioState.confinedSelStart = s0;
+                        draftStudioState.confinedSelEnd = s1;
+                        targetRel = (targetRel > s0 + 0.02 && targetRel < s1 - 0.05) ? targetRel : s0;
+                        draftStudioState.cursorRelS = targetRel;
+                    } else if (targetRel >= draftStudioState.repairedDur - 0.05 || targetRel < 0) {
+                        targetRel = 0;
+                        draftStudioState.cursorRelS = 0;
+                    }
+                    const targetClipT = roundMs(wStart + targetRel);
+                    if (Math.abs((draftMuxVideo.currentTime || 0) - targetClipT) > 0.02) {
+                        draftMuxVideo.currentTime = targetClipT;
+                    }
+                    draftStudioState.playingMode = effectiveMode;
+                    draftStudioState.playingClock = 'mux';
+                    _draftUpdateActionButtons();
+                    renderDraftWaveform();
+                    await draftMuxVideo.play();
+                    _draftStartPlaybackRaf();
+                } catch (err) {
+                    draftStudioState.playingMode = null;
+                    draftStudioState.playingClock = null;
+                    _draftUpdateActionButtons();
+                    _draftShowWarn(`Playback failed: ${err.message}`);
+                }
+                return;
             }
+
+            // Unsaved session excisions preview: use cached CBR MP3 blob on draftSegPreviewAudio
+            if (!draftSegPreviewAudio) return;
+            if (draftMuxVideo) { try { draftMuxVideo.pause(); } catch (e) {} }
+            const selStart = isConfinedSel ? draftStudioState.selStartRel : null;
+            const selEnd = isConfinedSel ? draftStudioState.selEndRel : null;
+            const cacheKey = JSON.stringify({
+                pid: draftStudioState.projectId,
+                cNum: draftStudioState.clipNum,
+                trId: tr.id,
+                full: Boolean(tr.full_clip),
+                exc: draftStudioState.excisions,
+                sel: isConfinedSel ? [selStart, selEnd] : null,
+            });
             try {
-                const res = await fetch(`/draft-transition-preview?id=${encodeURIComponent(draftStudioState.projectId)}&num=${encodeURIComponent(draftStudioState.clipNum)}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(body)
-                });
-                if (!res.ok) throw new Error(`Preview HTTP ${res.status}`);
-                const blob = await res.blob();
-                if (draftStudioState.previewBlobUrl) URL.revokeObjectURL(draftStudioState.previewBlobUrl);
-                draftStudioState.previewBlobUrl = URL.createObjectURL(blob);
-                draftSegPreviewAudio.src = draftStudioState.previewBlobUrl;
-                draftSegPreviewAudio.loop = (effectiveMode === 'selection');
-                draftSegPreviewAudio.load();
+                let targetOffset = 0;
                 if (isConfinedSel) {
-                    const selStart = draftStudioState.selStartRel;
-                    const selEnd = draftStudioState.selEndRel;
-                    // Start at paused cursor if inside selection, otherwise at selection start
                     const insideOffset = (draftStudioState.cursorRelS > selStart + 0.02 && draftStudioState.cursorRelS < selEnd - 0.05)
                         ? (draftStudioState.cursorRelS - selStart)
                         : 0;
                     draftStudioState.confinedSelStart = selStart;
                     draftStudioState.confinedSelEnd = selEnd;
-                    draftStudioState.cursorRelS = selStart + insideOffset;
-                    if (insideOffset > 0) {
-                        draftSegPreviewAudio.currentTime = insideOffset;
+                    draftStudioState.cursorRelS = roundMs(selStart + insideOffset);
+                    targetOffset = insideOffset;
+                } else {
+                    if (draftStudioState.cursorRelS >= draftStudioState.repairedDur - 0.05 || draftStudioState.cursorRelS < 0) {
+                        draftStudioState.cursorRelS = 0;
                     }
-                    renderDraftWaveform();
-                } else if (draftStudioState.cursorRelS > 0.02 && draftStudioState.cursorRelS < draftStudioState.repairedDur - 0.05) {
-                    draftSegPreviewAudio.currentTime = draftStudioState.cursorRelS;
+                    targetOffset = draftStudioState.cursorRelS;
+                }
+
+                if (draftStudioState.previewCacheKey !== cacheKey || !draftSegPreviewAudio.src) {
+                    const body = {
+                        clip_t: tr.clip_t || 0,
+                        half_window_s: 3.0,
+                        full_clip: Boolean(tr.full_clip),
+                        excisions: draftStudioState.excisions,
+                        format: 'mp3'
+                    };
+                    if (isConfinedSel) {
+                        body.sel_start = selStart;
+                        body.sel_end = selEnd;
+                    }
+                    const res = await fetch(`/draft-transition-preview?id=${encodeURIComponent(draftStudioState.projectId)}&num=${encodeURIComponent(draftStudioState.clipNum)}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body)
+                    });
+                    if (!res.ok) throw new Error(`Preview HTTP ${res.status}`);
+                    const blob = await res.blob();
+                    if (draftStudioState.previewBlobUrl) URL.revokeObjectURL(draftStudioState.previewBlobUrl);
+                    draftStudioState.previewBlobUrl = URL.createObjectURL(blob);
+                    draftStudioState.previewCacheKey = cacheKey;
+                    draftSegPreviewAudio.src = draftStudioState.previewBlobUrl;
+                    draftSegPreviewAudio.load();
+                    await new Promise((resolve) => {
+                        if (draftSegPreviewAudio.readyState >= 1) return resolve();
+                        const onMeta = () => { draftSegPreviewAudio.removeEventListener('loadedmetadata', onMeta); resolve(); };
+                        draftSegPreviewAudio.addEventListener('loadedmetadata', onMeta);
+                        setTimeout(resolve, 1500);
+                    });
+                }
+                draftSegPreviewAudio.loop = (effectiveMode === 'selection');
+                if (Math.abs((draftSegPreviewAudio.currentTime || 0) - targetOffset) > 0.03) {
+                    draftSegPreviewAudio.currentTime = targetOffset;
                 }
                 draftStudioState.playingMode = effectiveMode;
+                draftStudioState.playingClock = 'audio';
                 _draftUpdateActionButtons();
+                renderDraftWaveform();
                 await draftSegPreviewAudio.play();
+                _draftStartPlaybackRaf();
             } catch (err) {
                 draftStudioState.playingMode = null;
+                draftStudioState.playingClock = null;
                 _draftUpdateActionButtons();
                 _draftShowWarn(`Playback failed: ${err.message}`);
             }
@@ -6522,6 +6704,10 @@
                 draftStudioState.zoom = 1.0;
                 draftStudioState.viewStart = 0;
                 draftStudioState.isDragging = false;
+                draftStudioState.playingMode = null;
+                draftStudioState.playingClock = null;
+                draftStudioState.previewCacheKey = '';
+                _draftCancelPlaybackRaf();
                 draftStudioState.waveformLoaded = false;
                 draftStudioState.waveformError = '';
                 _draftShowWarn('');
@@ -6903,10 +7089,24 @@
         if (draftMuxVideo) {
             draftMuxVideo.addEventListener('play', () => {
                 pauseFullEpisodeAudio(); pauseClipAudioModal();
-                _draftStopScrubPlayback();
+                if (draftStudioState.playingClock !== 'mux') {
+                    if (draftSegPreviewAudio) { try { draftSegPreviewAudio.pause(); } catch (e) {} }
+                    draftStudioState.playingClock = 'mux';
+                    draftStudioState.playingMode = 'transition';
+                    _draftUpdateActionButtons();
+                    _draftStartPlaybackRaf();
+                }
+            });
+            draftMuxVideo.addEventListener('pause', () => {
+                if (draftStudioState.playingClock === 'mux') {
+                    _draftCancelPlaybackRaf();
+                    draftStudioState.playingMode = null;
+                    draftStudioState.playingClock = null;
+                    _draftUpdateActionButtons();
+                }
+                _draftSyncCursorFromVideo();
             });
             draftMuxVideo.addEventListener('timeupdate', _draftSyncCursorFromVideo);
-            draftMuxVideo.addEventListener('pause', _draftSyncCursorFromVideo);
             draftMuxVideo.addEventListener('seeked', _draftSyncCursorFromVideo);
             draftMuxVideo.addEventListener('loadedmetadata', _draftSyncCursorFromVideo);
         }
