@@ -2731,6 +2731,35 @@ def generate_sting_flow_preview(clean_id: str, sting_file: str, at_sec: float, p
 
     return None
 
+def resolve_hub_pickup_dir(custom_dest: str = "", subdir: str = "audio", settings: dict | None = None) -> Path:
+    """Resolve the canonical hub pickup directory for podcast audio/video export.
+
+    Shared vault/settings.json can carry a Windows drive-letter path (e.g.
+    'G:/My Drive/dd_hub/audio') from another machine; on POSIX/WSL, Python
+    treats that as a relative path and would create a bogus 'G:' directory
+    inside the repo. Always reject foreign-OS, template, or relative paths
+    and fall back to canonical get_dd_hub_root() / subdir.
+    """
+    canonical = get_dd_hub_root() / subdir
+    raw = (custom_dest or "").strip()
+    if not raw:
+        st = settings if isinstance(settings, dict) else load_settings()
+        key = "gdrive_video_pickup_path" if subdir == "video" else "gdrive_pickup_path"
+        raw = str(st.get(key) or "").strip()
+    if not raw:
+        return canonical
+    if os.name != "nt" and (re.match(r"^[A-Za-z]:[/\\]", raw) or raw.startswith("\\\\")):
+        return canonical
+    if os.name == "nt" and raw.startswith("/") and not raw.startswith("//"):
+        return canonical
+    if raw.startswith("/path/to/"):
+        return canonical
+    cand = Path(raw)
+    if not cand.is_absolute():
+        return canonical
+    return cand
+
+
 def export_podcast_to_gdrive(clean_id: str, custom_dest: str = "") -> tuple[bool, str]:
     """
     Copies rendered podcast MP3 and companion podcast_meta.json into Google Drive pickup folder for meta-muse.
@@ -2755,17 +2784,13 @@ def export_podcast_to_gdrive(clean_id: str, custom_dest: str = "") -> tuple[bool
             return False, f"Cannot export: Podcast MP3 is not rendered yet ({msg})"
         mp3_path = Path(res_path)
 
-    # 3. Destination folder in the workspace (dd_hub/audio)
-    dest_str = custom_dest.strip()
+    # 3. Destination folder in the workspace (dd_hub/audio) — rejects foreign-OS/relative paths
     settings = load_settings()
-    if not dest_str:
-        dest_str = settings.get("gdrive_pickup_path", str(get_dd_hub_root() / "audio"))
-
-    dest_dir = Path(dest_str)
+    dest_dir = resolve_hub_pickup_dir(custom_dest=custom_dest, subdir="audio", settings=settings)
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
     except Exception as e:
-        return False, f"Could not create destination '{dest_str}': {e}"
+        return False, f"Could not create destination '{dest_dir}': {e}"
 
     target_mp3 = dest_dir / f"podcast_{clean_id}.mp3"
 
@@ -2909,8 +2934,7 @@ def export_video_to_gdrive(clean_id: str, custom_dest: str = None) -> tuple[bool
     if not video_path.exists():
         return False, f"Video not found for episode {clean_id}. Please render the video master first."
 
-    default_dest = get_dd_hub_root() / "video"
-    dest_dir = Path(custom_dest.strip()) if custom_dest and custom_dest.strip() else default_dest
+    dest_dir = resolve_hub_pickup_dir(custom_dest=custom_dest, subdir="video")
 
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -5277,7 +5301,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             mp3_path = resolve_episode_podcast_mp3(clean_id)
             audio_path = get_episode_audio_path(clean_id)
             settings = load_settings()
-            gdrive_folder = settings.get("gdrive_pickup_path", str(get_dd_hub_root() / "audio"))
+            gdrive_folder = str(resolve_hub_pickup_dir(subdir="audio", settings=settings))
 
             audio_rel = None
             if audio_path:
