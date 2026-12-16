@@ -1631,7 +1631,7 @@
     <!-- 1. TOP COMMAND BAR (GLOBAL PUBLISHING & WORKFLOW PILLARS) -->
     <header class="top-command-bar">
         <div class="brand-section">
-            <a href="https://deepdive.shutri.com" target="_blank" class="brand-wordmark">S H U T R I &nbsp;md²</a>
+            <span class="brand-wordmark" id="cockpit-brand-wordmark">COCKPIT</span>
         </div>
 
         <!-- LEVEL 1: GLOBAL WORKFLOW PILLARS (RESEARCH TO REELS) -->
@@ -1652,10 +1652,9 @@
                 <span>🚀</span> Publish
             </button>
 
-            <!-- Unified Top-Right App Navigation (Issue 238: Workspace / Cockpit / Cutroom / Beats Studio / Docs) -->
+            <!-- Unified Top-Right App Navigation (Issue 240: Workspace / Cutroom / Beats Studio / Docs; no Cockpit self-link) -->
             <nav class="cockpit-app-nav" id="cockpit-app-nav" aria-label="App navigation">
                 <a class="cockpit-app-nav-link" data-workspace-home id="btn-workspace" title="Open Workspace home page">Workspace</a>
-                <a class="cockpit-app-nav-link active" data-workspace-home data-workspace-page="cockpit.html" id="btn-nav-cockpit" aria-current="page" title="Current app: mdIngest Cockpit">Cockpit</a>
                 <a class="cockpit-app-nav-link" data-cutroom-home data-cutroom-page="curator.html" id="btn-nav-cutroom" title="Open Cutroom (preserves current episode)">Cutroom</a>
                 <a class="cockpit-app-nav-link" data-beats-home data-beats-page="beats.html" id="btn-nav-beats" title="Open Beats Studio (preserves current episode)">Beats Studio</a>
                 <a class="cockpit-app-nav-link" href="http://localhost:8000/docs/documentation.html" target="_blank" rel="noopener noreferrer" id="btn-nav-docs" title="Open Documentation">Docs</a>
@@ -5169,13 +5168,11 @@ if __name__ == '__main__':
             }
 
             const wsEl = document.getElementById('btn-workspace');
-            const ckEl = document.getElementById('btn-nav-cockpit');
             const crEl = document.getElementById('btn-nav-cutroom');
             const btEl = document.getElementById('btn-nav-beats');
             const dcEl = document.getElementById('btn-nav-docs');
 
             if (wsEl) wsEl.href = wsBase;
-            if (ckEl) ckEl.href = wsBase + 'cockpit.html' + (epNum ? `#${epNum}` : '');
             if (crEl) crEl.href = cutBase + 'curator.html' + (epNum ? `?project=episode_${encodeURIComponent(epNum)}` : '');
             if (btEl) btEl.href = beatsBase + 'beats.html' + (epNum ? `?ep=${encodeURIComponent(epNum)}` : '');
             if (dcEl) dcEl.href = cutBase + 'docs/documentation.html';

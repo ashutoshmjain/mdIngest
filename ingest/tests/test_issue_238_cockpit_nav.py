@@ -1,4 +1,4 @@
-"""Tests for Issue 238 — Cockpit top-right Workspace/Cockpit/Cutroom/Beats Studio/Docs nav."""
+"""Tests for Issue 238 / Issue 240 — Cockpit COCKPIT brand and 4-button top-right nav."""
 import io
 import os
 import re
@@ -12,24 +12,38 @@ INGEST_DIR = Path(__file__).resolve().parent.parent
 
 
 class TestIssue238CockpitNav(unittest.TestCase):
-    def test_cockpit_top_right_nav_order_active_episode_context_and_js_syntax(self):
+    def test_cockpit_brand_and_four_button_top_right_nav(self):
         html_path = INGEST_DIR / "cockpit.html"
         with io.open(html_path, encoding="utf-8") as fh:
             html = fh.read()
 
+        # Issue 240: top-left brand is COCKPIT (not SHUTRI MD²)
+        brand_m = re.search(r'<div class="brand-section">([\s\S]*?)</div>', html)
+        self.assertIsNotNone(brand_m, "Missing .brand-section in cockpit.html")
+        brand_text = re.sub(r'<[^>]+>', '', brand_m.group(1)).strip()
+        self.assertEqual(brand_text, "COCKPIT")
+        self.assertNotIn("S H U T R I", html)
+        self.assertNotIn("SHUTRI MD", html)
+
+        # Issue 240: top-right nav has 4 destination buttons only (no Cockpit self-link)
         m = re.search(r'<nav class="cockpit-app-nav"[^>]*>([\s\S]*?)</nav>', html)
         self.assertIsNotNone(m, "Missing .cockpit-app-nav in cockpit.html")
         nav_html = m.group(1)
 
         labels = [t.strip() for t in re.findall(r'<a [^>]*>([^<]+)</a>', nav_html)]
-        self.assertEqual(labels, ["Workspace", "Cockpit", "Cutroom", "Beats Studio", "Docs"])
+        self.assertEqual(labels, ["Workspace", "Cutroom", "Beats Studio", "Docs"])
 
         self.assertIn('id="btn-workspace"', nav_html)
-        self.assertIn('id="btn-nav-cockpit"', nav_html)
-        self.assertIn('aria-current="page"', nav_html)
+        self.assertNotIn('id="btn-nav-cockpit"', nav_html)
+        self.assertNotIn('id="btn-nav-cockpit"', html)
         self.assertIn('id="btn-nav-cutroom"', nav_html)
         self.assertIn('id="btn-nav-beats"', nav_html)
         self.assertIn('id="btn-nav-docs"', nav_html)
+
+        # Middle Research / Podcast / Reels tabs preserved
+        self.assertIn('id="tab-btn-research"', html)
+        self.assertIn('id="tab-btn-narrative"', html)
+        self.assertIn('id="tab-btn-media"', html)
 
         # Episode context preservation in updateCockpitAppNavLinks()
         self.assertIn("function updateCockpitAppNavLinks()", html)
