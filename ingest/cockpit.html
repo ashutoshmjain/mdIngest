@@ -1602,27 +1602,116 @@
             border-color: var(--accent-amber);
         }
 
-        /* Toast */
+        /* Persistent copyable status banner / toast (Issue 246 standing rule) */
         .toast {
             position: fixed;
-            bottom: 2rem;
-            right: 2rem;
+            bottom: 1.5rem;
+            right: 1.5rem;
+            max-width: min(560px, 92vw);
             background: var(--text-dark-primary);
             color: #ffffff;
             font-family: var(--font-mono);
-            font-size: 0.8rem;
-            padding: 0.75rem 1.25rem;
-            border-radius: 6px;
-            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-            opacity: 0;
-            transform: translateY(10px);
-            transition: all 0.25s ease;
+            font-size: 0.78rem;
+            padding: 0.65rem 0.9rem;
+            border-radius: 8px;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.22);
+            display: none;
+            align-items: flex-start;
+            gap: 0.6rem;
             z-index: 1000;
+            user-select: text;
         }
 
         .toast.show {
-            opacity: 1;
-            transform: translateY(0);
+            display: flex;
+        }
+
+        .toast.toast-error {
+            background: #991b1b;
+            border: 1px solid #fecaca;
+        }
+
+        .toast.toast-success {
+            background: #065f46;
+            border: 1px solid #a7f3d0;
+        }
+
+        .toast-msg {
+            flex: 1;
+            user-select: text;
+            word-break: break-word;
+            line-height: 1.35;
+        }
+
+        .toast-actions {
+            display: flex;
+            gap: 0.3rem;
+            flex-shrink: 0;
+        }
+
+        .toast-btn {
+            background: rgba(255,255,255,0.16);
+            color: #ffffff;
+            border: 1px solid rgba(255,255,255,0.3);
+            border-radius: 4px;
+            padding: 0.15rem 0.45rem;
+            font-family: var(--font-mono);
+            font-size: 0.68rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .toast-btn:hover {
+            background: rgba(255,255,255,0.28);
+        }
+
+        .persistent-status-box {
+            display: flex;
+            align-items: flex-start;
+            gap: 0.45rem;
+            padding: 0.45rem 0.6rem;
+            border-radius: 6px;
+            font-family: var(--font-mono);
+            font-size: 0.7rem;
+            text-align: left;
+            user-select: text;
+            word-break: break-word;
+            margin-top: 0.3rem;
+        }
+
+        .persistent-status-box.status-error {
+            background: #fef2f2;
+            color: #991b1b;
+            border: 1px solid #fecaca;
+        }
+
+        .persistent-status-box.status-success {
+            background: #ecfdf5;
+            color: #065f46;
+            border: 1px solid #a7f3d0;
+        }
+
+        .persistent-status-box.status-info {
+            background: #f8fafc;
+            color: #334155;
+            border: 1px solid #cbd5e1;
+        }
+
+        .persistent-status-box .ps-text {
+            flex: 1;
+            user-select: text;
+        }
+
+        .persistent-status-box .ps-btn {
+            background: #ffffff;
+            color: inherit;
+            border: 1px solid currentColor;
+            border-radius: 4px;
+            padding: 0.1rem 0.35rem;
+            font-size: 0.65rem;
+            font-weight: 700;
+            cursor: pointer;
+            flex-shrink: 0;
         }
     </style>
 </head>
@@ -2192,7 +2281,13 @@ if __name__ == '__main__':
 
     <!-- MODAL 3: SETTINGS (MATCHING DDMA PATTERN) -->
     <!-- Toast Notification -->
-    <div class="toast" id="toast">Action Executed</div>
+    <div class="toast" id="toast" role="status" aria-live="polite">
+        <span class="toast-msg" id="toast-msg">Action Executed</span>
+        <span class="toast-actions">
+            <button type="button" class="toast-btn" id="toast-copy-btn" onclick="copyToastMessage()" title="Copy message">Copy</button>
+            <button type="button" class="toast-btn" id="toast-dismiss-btn" onclick="dismissToast()" title="Dismiss message">✕</button>
+        </span>
+    </div>
 
     <script>
         let currentStatus = null;
@@ -4540,13 +4635,15 @@ if __name__ == '__main__':
                 if (!res.ok || !out.success) {
                     throw new Error(out.error || `HTTP ${res.status}`);
                 }
-                showToast(out.message || `Uploaded ${file.name}`);
-                if (statusEl) statusEl.innerText = out.message || `Ready: ${file.name}`;
+                const msg = out.message || `Uploaded ${file.name}`;
+                showToast(msg, { level: 'success' });
+                setPersistentStatusBox('transcribe-status-text', msg, 'success');
                 await loadPodcastData(selectedEpisode.filename);
                 if (typeof loadAudioStatus === 'function') await loadAudioStatus(selectedEpisode.filename);
             } catch (err) {
-                showToast(`Audio upload failed: ${err.message}`);
-                if (statusEl) statusEl.innerText = `❌ ${err.message}`;
+                const errMsg = `Audio upload failed: ${err.message}`;
+                showToast(errMsg, { level: 'error' });
+                setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
             }
         }
 
@@ -4569,12 +4666,14 @@ if __name__ == '__main__':
                 if (!res.ok || !out.success) {
                     throw new Error(out.error || `HTTP ${res.status}`);
                 }
-                showToast(out.message || 'Stings placed & Cutroom reseeded');
-                if (noteEl) noteEl.innerText = out.message || 'Done';
+                const msg = out.message || 'Stings placed & Cutroom reseeded';
+                showToast(msg, { level: 'success' });
+                setPersistentStatusBox('clip-audit-action-note', msg, 'success');
                 await loadPodcastData(selectedEpisode.filename);
             } catch (err) {
-                showToast(`Accept/Reseed failed: ${err.message}`);
-                if (noteEl) noteEl.innerText = `❌ ${err.message}`;
+                const errMsg = `Accept/Reseed failed: ${err.message}`;
+                showToast(errMsg, { level: 'error' });
+                setPersistentStatusBox('clip-audit-action-note', errMsg, 'error');
             } finally {
                 if (btn) {
                     btn.innerHTML = '<span>✅</span> Accept Audit + Place Stings + Reseed Cutroom';
@@ -5091,11 +5190,76 @@ if __name__ == '__main__':
             document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
         }
 
-        function showToast(msg) {
+        function copyTextToClipboard(text, btnEl) {
+            const val = String(text || '');
+            const done = () => {
+                if (btnEl) {
+                    const prev = btnEl.innerText;
+                    btnEl.innerText = 'Copied';
+                    setTimeout(() => { btnEl.innerText = prev; }, 1200);
+                }
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(val).then(done).catch(() => {
+                    try {
+                        const ta = document.createElement('textarea');
+                        ta.value = val;
+                        document.body.appendChild(ta);
+                        ta.select();
+                        document.execCommand('copy');
+                        ta.remove();
+                        done();
+                    } catch (_) {}
+                });
+            }
+        }
+
+        let lastToastMessage = '';
+
+        function showToast(msg, opts) {
+            // Issue 246 standing rule: all status/error/success messages stay visible
+            // until explicitly dismissed and allow copy (selectable text + Copy button).
             const t = document.getElementById('toast');
-            t.innerText = msg;
+            const mEl = document.getElementById('toast-msg');
+            if (!t) return;
+            const text = String(msg || '');
+            lastToastMessage = text;
+            if (mEl) mEl.innerText = text;
+            else t.innerText = text;
+            t.classList.remove('toast-error', 'toast-success');
+            let level = (opts && opts.level) || '';
+            if (!level) {
+                if (/❌|\bfailed\b|\berror\b|HTTP\s*5\d\d/i.test(text)) level = 'error';
+                else if (/✅|\bsuccess\b|\bready\b|\barchived\b|\breseeded\b/i.test(text)) level = 'success';
+            }
+            if (level === 'error') t.classList.add('toast-error');
+            else if (level === 'success') t.classList.add('toast-success');
             t.classList.add('show');
-            setTimeout(() => t.classList.remove('show'), 2500);
+        }
+
+        function copyToastMessage() {
+            copyTextToClipboard(lastToastMessage, document.getElementById('toast-copy-btn'));
+        }
+
+        function dismissToast() {
+            const t = document.getElementById('toast');
+            if (t) t.classList.remove('show');
+        }
+
+        function setPersistentStatusBox(containerId, msg, level) {
+            const el = document.getElementById(containerId);
+            if (!el) return;
+            const text = String(msg || '');
+            if (!text) {
+                el.innerHTML = '';
+                return;
+            }
+            const cls = level === 'error' ? 'status-error' : (level === 'success' ? 'status-success' : 'status-info');
+            el.innerHTML = `<div class="persistent-status-box ${cls}">` +
+                `<span class="ps-text">${escapeHtml(text)}</span>` +
+                `<button type="button" class="ps-btn" onclick="copyTextToClipboard(this.previousElementSibling.innerText, this)" title="Copy message">Copy</button>` +
+                `<button type="button" class="ps-btn" onclick="this.parentElement.remove()" title="Dismiss">✕</button>` +
+                `</div>`;
         }
 
         function escapeHtml(text) {
@@ -5308,17 +5472,24 @@ if __name__ == '__main__':
                 });
                 const data = await res.json();
                 if (data.success) {
-                    showToast(`⚡ Whisper transcription started in background!`);
+                    const okMsg = `⚡ Whisper transcription started in background (${model})`;
+                    showToast(okMsg, { level: 'info' });
+                    setPersistentStatusBox('transcribe-status-text', okMsg, 'info');
                     await loadAudioStatus(selectedEpisode.filename);
                 } else {
-                    showToast(`Transcription error: ${data.error}`);
+                    const errMsg = `Transcription error: ${data.error || 'Unknown error'}`;
+                    showToast(errMsg, { level: 'error' });
+                    setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
                     btn.disabled = false;
-                    btn.innerHTML = '<span>⚡</span> Transcribe Audio';
+                    btn.innerHTML = '<span>⚡</span> 2 · Transcribe Audio';
                 }
             } catch (err) {
                 console.error("Transcribe request failed:", err);
+                const errMsg = `Transcribe request failed: ${err.message}`;
+                showToast(errMsg, { level: 'error' });
+                setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
                 btn.disabled = false;
-                btn.innerHTML = '<span>⚡</span> Transcribe Audio';
+                btn.innerHTML = '<span>⚡</span> 2 · Transcribe Audio';
             }
         }
 

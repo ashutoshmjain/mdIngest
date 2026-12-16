@@ -6707,14 +6707,19 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"success": False, "error": "clean_id and audio_base64 are required"}, status=400)
                 return
             try:
-                raw_bytes = base64.b64decode(b64_data)
-                ts_tag = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                raw_bytes = base64.b64decode(b64_data, validate=True)
+                if not raw_bytes:
+                    self.send_json({"success": False, "error": "Decoded audio payload is empty"}, status=400)
+                    return
+                ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
                 archived = []
 
                 def _archive_file(src_p: Path, arch_root: Path):
                     if src_p.exists() and src_p.is_file():
                         arch_root.mkdir(parents=True, exist_ok=True)
                         dest = arch_root / src_p.name
+                        if dest.exists():
+                            dest.unlink()
                         shutil.move(str(src_p), str(dest))
                         archived.append(str(dest))
 
@@ -6814,7 +6819,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 edit_data = load_podcast_edit(clean_id)
                 edit_data["stings"] = new_stings
                 edit_data["audit_accepted"] = True
-                edit_data["audit_accepted_at"] = datetime.datetime.now().isoformat()
+                edit_data["audit_accepted_at"] = datetime.now().isoformat()
                 save_podcast_edit(clean_id, edit_data)
 
                 ep_title = ""
