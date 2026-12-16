@@ -115,7 +115,7 @@ class TestSpecFTranscribeTrigger(unittest.TestCase):
 
         # V1 structural check inside #source-audio-track-card
         m_card = re.search(
-            r'<div class="audio-card" id="source-audio-track-card">.*?<!-- 3\. Gemini Musical Director & Pacing -->',
+            r'<div class="audio-card" id="source-audio-track-card">.*?<!-- 4\. Master Podcast Audio',
             self.html,
             re.DOTALL,
         )
@@ -131,10 +131,9 @@ class TestSpecFTranscribeTrigger(unittest.TestCase):
             self.assertIn(f'value="{model_opt}"', card_html)
         self.assertRegex(card_html, r'<option value="large-v3-turbo"[^>]*selected')
 
-        # V3 regression checks on neighbor controls in #right-deck-narrative
+        # V3 regression checks on neighbor controls in #right-deck-narrative (Issue 239: Gemini removed)
         self.assertIn('onclick="setAudioSpeed(1.5)"', card_html)
-        self.assertIn('id="btn-trigger-gemini-deck"', self.html)
-        self.assertIn('onclick="runGeminiReview()"', self.html)
+        self.assertIn('id="btn-render-master-deck"', self.html)
         self.assertIn('id="podcast-export-deck-card"', self.html)
         self.assertIn('onclick="renderPodcast()"', self.html)
 
