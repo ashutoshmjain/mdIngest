@@ -4608,6 +4608,7 @@ if __name__ == '__main__':
             const statusEl = document.getElementById('transcribe-status-text');
             if (statusEl) statusEl.innerText = `⏳ Uploading ${file.name}...`;
 
+            let uploadMsg = '';
             try {
                 const b64 = await new Promise((resolve, reject) => {
                     const reader = new FileReader();
@@ -4635,15 +4636,23 @@ if __name__ == '__main__':
                 if (!res.ok || !out.success) {
                     throw new Error(out.error || `HTTP ${res.status}`);
                 }
-                const msg = out.message || `Uploaded ${file.name}`;
-                showToast(msg, { level: 'success' });
-                setPersistentStatusBox('transcribe-status-text', msg, 'success');
-                await loadPodcastData(selectedEpisode.filename);
-                if (typeof loadAudioStatus === 'function') await loadAudioStatus(selectedEpisode.filename);
+                uploadMsg = out.message || `Uploaded ${file.name}`;
             } catch (err) {
                 const errMsg = `Audio upload failed: ${err.message}`;
                 showToast(errMsg, { level: 'error' });
                 setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
+                return;
+            }
+
+            try {
+                await syncPodcastStudio(selectedEpisode.filename);
+                if (typeof loadAudioStatus === 'function') await loadAudioStatus(selectedEpisode.filename);
+                showToast(uploadMsg, { level: 'success' });
+                setPersistentStatusBox('transcribe-status-text', uploadMsg, 'success');
+            } catch (refreshErr) {
+                const refMsg = `Audio uploaded OK (${uploadMsg}), but UI refresh failed: ${refreshErr.message}`;
+                showToast(refMsg, { level: 'error' });
+                setPersistentStatusBox('transcribe-status-text', refMsg, 'error');
             }
         }
 
@@ -4654,8 +4663,8 @@ if __name__ == '__main__':
             }
             const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
             const btn = document.getElementById('btn-accept-audit-reseed');
-            const noteEl = document.getElementById('clip-audit-action-note');
             if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> Placing stings &amp; reseeding Cutroom...'; }
+            let acceptMsg = '';
             try {
                 const res = await fetch('/api/podcast/accept_audit_and_reseed', {
                     method: 'POST',
@@ -4666,14 +4675,26 @@ if __name__ == '__main__':
                 if (!res.ok || !out.success) {
                     throw new Error(out.error || `HTTP ${res.status}`);
                 }
-                const msg = out.message || 'Stings placed & Cutroom reseeded';
-                showToast(msg, { level: 'success' });
-                setPersistentStatusBox('clip-audit-action-note', msg, 'success');
-                await loadPodcastData(selectedEpisode.filename);
+                acceptMsg = out.message || 'Stings placed & Cutroom reseeded';
             } catch (err) {
                 const errMsg = `Accept/Reseed failed: ${err.message}`;
                 showToast(errMsg, { level: 'error' });
                 setPersistentStatusBox('clip-audit-action-note', errMsg, 'error');
+                if (btn) {
+                    btn.innerHTML = '<span>✅</span> Accept Audit + Place Stings + Reseed Cutroom';
+                    btn.disabled = !(currentPodcastData && currentPodcastData.has_transcription);
+                }
+                return;
+            }
+
+            try {
+                await syncPodcastStudio(selectedEpisode.filename);
+                showToast(acceptMsg, { level: 'success' });
+                setPersistentStatusBox('clip-audit-action-note', acceptMsg, 'success');
+            } catch (refreshErr) {
+                const refMsg = `Audit accepted & Cutroom reseeded OK (${acceptMsg}), but UI refresh failed: ${refreshErr.message}`;
+                showToast(refMsg, { level: 'error' });
+                setPersistentStatusBox('clip-audit-action-note', refMsg, 'error');
             } finally {
                 if (btn) {
                     btn.innerHTML = '<span>✅</span> Accept Audit + Place Stings + Reseed Cutroom';
