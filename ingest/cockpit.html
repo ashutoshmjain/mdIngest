@@ -5474,12 +5474,12 @@ if __name__ == '__main__':
                 if (data.success) {
                     const okMsg = `⚡ Whisper transcription started in background (${model})`;
                     showToast(okMsg, { level: 'info' });
-                    setPersistentStatusBox('transcribe-status-text', okMsg, 'info');
+                    if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('transcribe-status-text', okMsg, 'info');
                     await loadAudioStatus(selectedEpisode.filename);
                 } else {
                     const errMsg = `Transcription error: ${data.error || 'Unknown error'}`;
                     showToast(errMsg, { level: 'error' });
-                    setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
+                    if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
                     btn.disabled = false;
                     btn.innerHTML = '<span>⚡</span> 2 · Transcribe Audio';
                 }
@@ -5487,7 +5487,7 @@ if __name__ == '__main__':
                 console.error("Transcribe request failed:", err);
                 const errMsg = `Transcribe request failed: ${err.message}`;
                 showToast(errMsg, { level: 'error' });
-                setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
+                if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('transcribe-status-text', errMsg, 'error');
                 btn.disabled = false;
                 btn.innerHTML = '<span>⚡</span> 2 · Transcribe Audio';
             }
