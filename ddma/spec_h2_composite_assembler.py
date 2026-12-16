@@ -956,14 +956,104 @@ def resolve_episode_frame_assets(ddma_dir, ep):
     return chrome, strip
 
 
-def extract_clip_body_words(clip):
+def resolve_clip_caption_words(clip, ep=None, ddma_dir=None, dd_hub_root=None):
+    """Resolve canonical body-relative caption word dicts for a clip (Issue 241).
+
+    Order:
+      1. clip['_caption_words'] when non-empty -> (words, 'plan').
+      2. Deterministic read-only mapping from hub/local transcription.json +
+         clip['segments'] (+ clip['excisions']) via ddma.extract_clip_words(...,
+         no_transcribe=True). Never runs Whisper and never recuts duration.
+      3. Empty -> ([], 'missing').
+    """
+    existing = (clip or {}).get("_caption_words") or []
+    if existing:
+        return list(existing), "plan"
+    if not isinstance(clip, dict) or not (clip.get("segments") or []):
+        return [], "missing"
+    ep_s = str(ep).strip() if ep is not None else ""
+    trans_candidates = []
+    if dd_hub_root and ep_s:
+        trans_candidates.append(Path(dd_hub_root) / "episodes" / ep_s / "transcription.json")
+    if ddma_dir and ep_s:
+        trans_candidates.append(Path(ddma_dir) / "projects" / f"episode_{ep_s}" / "transcription.json")
+        trans_candidates.append(Path(ddma_dir) / "docs" / "episodes" / ep_s / "transcription.json")
+    trans_path = next((p for p in trans_candidates if p.exists() and p.stat().st_size > 0), None)
+    if trans_path is None:
+        return [], "missing"
+    try:
+        import sys as _sys
+        _ddma_pkg = str(Path(__file__).resolve().parent)
+        if _ddma_pkg not in _sys.path:
+            _sys.path.insert(0, _ddma_pkg)
+        import ddma as _ddma_mod
+        clip_copy = dict(clip)
+        clip_copy.pop("_caption_words", None)
+        clip_copy.pop("_caption_words_sig", None)
+        derived = _ddma_mod.extract_clip_words(
+            clip_copy,
+            plan_file=str(trans_path.parent / "plan.json"),
+            audio_path=None,
+            force_whisper=False,
+            no_transcribe=True,
+        )
+        if derived:
+            return list(derived), f"transcription.json:{trans_path}"
+    except Exception:
+        pass
+    return [], "missing"
+
+
+def persist_recovered_caption_words(ep, clip_num, words, segments, excisions=None,
+                                    dd_hub_root=None):
+    """Atomically backfill ONLY _caption_words and _caption_words_sig on hub plan.json.
+
+    Called only from explicit Beats write/design actions (never on read-only view).
+    Preserves segments, mosaic_run_id, excisions, and clip duration untouched.
+    """
+    if not words or not dd_hub_root or not _hub_writes_allowed():
+        return False
+    import hashlib as _hl
+    plan_path = Path(dd_hub_root) / "episodes" / str(ep) / "plan.json"
+    if not plan_path.exists():
+        return False
+    try:
+        raw = json.loads(plan_path.read_text(encoding="utf-8"))
+        clips = raw if isinstance(raw, list) else raw.get("clips", [])
+        audio_sig = _hl.md5(json.dumps({
+            "segments": segments or [],
+            "excisions": excisions or [],
+        }, sort_keys=True).encode("utf-8")).hexdigest()
+        updated = False
+        for c in clips:
+            try:
+                if int(c.get("num", -1)) == int(clip_num):
+                    c["_caption_words"] = list(words)
+                    c["_caption_words_sig"] = audio_sig
+                    updated = True
+                    break
+            except Exception:
+                continue
+        if not updated:
+            return False
+        tmp_path = plan_path.parent / f".plan.json.cap.{os.getpid()}.tmp"
+        tmp_path.write_text(json.dumps(raw, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp_path.replace(plan_path)
+        return True
+    except Exception:
+        return False
+
+
+def extract_clip_body_words(clip, ep=None, ddma_dir=None, dd_hub_root=None):
     """Extract body-relative (start, end, word) tuples from a plan clip dict.
 
-    Reads clip['_caption_words'] first (canonical body-relative words).
-    Never reads compiled chunks with the +1.5s intro offset unless no
-    _caption_words exist, and raises CaptionDataMissing if no words exist.
+    Reads clip['_caption_words'] first (canonical body-relative words), and when
+    ep is supplied falls back deterministically to hub/local transcription.json
+    segment mapping (Issue 241). Never reads compiled chunks with the +1.5s
+    intro offset.
     """
-    raw_words = (clip or {}).get("_caption_words") or []
+    raw_words, _src = resolve_clip_caption_words(
+        clip, ep=ep, ddma_dir=ddma_dir, dd_hub_root=dd_hub_root)
     words = []
     for w in raw_words:
         if isinstance(w, dict):
@@ -1578,11 +1668,18 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
     if dur is None or dur <= 0:
         raise RuntimeError(f"clip {c_num}: could not probe positive duration from run {inputs['run']}")
 
-    # Issue 195: strip the trailing music sting for the longform (shorts
-    # keep it). seg_target is what BOTH panes + audio are cut to.
+    # Issue 195 + Issue 241: strip the trailing music sting for the longform (shorts
+    # keep it). If _caption_words is missing from plan.json, derive deterministically
+    # from hub/local transcription.json in-memory so speech guarding still works.
+    _strip_clip = clip
+    if not (clip or {}).get("_caption_words"):
+        _rec_words, _ = resolve_clip_caption_words(
+            clip, ep=ep, ddma_dir=ddma_dir, dd_hub_root=eff_hub_root)
+        if _rec_words:
+            _strip_clip = dict(clip, _caption_words=_rec_words)
     try:
         strip_info = detect_trailing_sting_trim(
-            clip, run_duration=float(dur))
+            _strip_clip, run_duration=float(dur))
     except Exception as se:
         strip_info = {"status": "unproven", "toggle_on": True,
                       "sting_start": None, "longform_end": None,

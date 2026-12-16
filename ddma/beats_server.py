@@ -691,7 +691,12 @@ def _h2_run_design_group(group_id):
             cap = spec_h.validate_clip_captions(
                 job["clip"], job.get("body_words") or [], False)
             if not cap["ok"]:
-                raise RuntimeError(cap["exception"])
+                raise RuntimeError(
+                    f"{cap['exception']}. Recovery: open Cutroom → Captions for "
+                    f"clip {job['clip']} to save word timings, or verify "
+                    f"dd_hub/episodes/{grp.get('ep')}/transcription.json covers "
+                    f"this clip's segments."
+                )
             _job_toc = job.get("toc_items")
             if isinstance(_job_toc, str):
                 _job_toc = _job_toc.splitlines()
@@ -2148,12 +2153,22 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 jobs = []
                 for c, desc in zip(targets, plan["jobs"]):
                     c_num = c.get("num")
+                    raw_words, cap_src = spec_h2.resolve_clip_caption_words(
+                        c, ep=ep, ddma_dir=DDMA_DIR, dd_hub_root=DD_HUB_ROOT)
+                    if raw_words and cap_src != "plan":
+                        spec_h2.persist_recovered_caption_words(
+                            ep, c_num, raw_words,
+                            c.get("segments") or [],
+                            c.get("excisions") or [],
+                            dd_hub_root=DD_HUB_ROOT,
+                        )
                     words = [(float(w.get("start", 0)), float(w.get("end", 0)),
                               str(w.get("word", "")))
-                             for w in (c.get("_caption_words") or [])]
+                             for w in raw_words]
                     j_entry = {"clip": c_num, "status": "queued",
                                "transcript_chars": len(_h2_clip_transcript(c)),
-                               "body_words": words, "shape": desc["shape"],
+                               "body_words": words, "caption_source": cap_src,
+                               "shape": desc["shape"],
                                "directive": _clip_directive,
                                "episode_scope": False,
                                "force_regen": _force_regen,
