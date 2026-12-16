@@ -1735,11 +1735,13 @@
                 <div id="submode-view-podcast" style="display: block; width: 100%;">
                     <!-- Sticky Search & Action Toolbar -->
                     <div class="podcast-toolbar">
-                        <div class="podcast-search-box">
-                            <input type="text" id="tx-search-input" class="podcast-search-input" placeholder="🔍 Search transcript (e.g. 'let me rephrase', bloopers)..." oninput="handleTranscriptSearch(this.value)" onkeydown="if(event.key==='Enter') navigateSearch(event.shiftKey ? -1 : 1)">
+                        <div class="podcast-search-box" style="flex-wrap: wrap;">
+                            <input type="text" id="tx-search-input" class="podcast-search-input" placeholder="🔍 Search transcript (e.g. 'Clip', 'let me rephrase')..." oninput="handleTranscriptSearch(this.value)" onkeydown="if(event.key==='Enter') navigateSearch(event.shiftKey ? -1 : 1)">
                             <button type="button" class="btn-cmd" style="padding: 0.35rem 0.55rem; font-size: 0.75rem;" onclick="navigateSearch(-1)" title="Previous match">◀</button>
                             <button type="button" class="btn-cmd" style="padding: 0.35rem 0.55rem; font-size: 0.75rem;" onclick="navigateSearch(1)" title="Next match">▶</button>
+                            <button type="button" class="btn-cmd" id="btn-tx-search-clear" style="padding: 0.35rem 0.5rem; font-size: 0.72rem; display: none;" onclick="clearTranscriptSearch()" title="Clear search highlights">✕</button>
                             <span id="tx-search-count" class="search-match-badge" style="display: none;">0 of 0</span>
+                            <span style="width: 100%; font-size: 0.66rem; color: var(--text-dark-muted); margin-top: 2px;">Highlights persist during cut/sting/listen activity, Vim-style.</span>
                         </div>
                         <div class="podcast-action-buttons">
                             <button class="btn-cmd danger" id="btn-body-cut" onclick="cutSelectedWords()" disabled title="Cut highlighted speech (Del)">
@@ -1927,6 +1929,33 @@
                     </div>
                 </div>
 
+                <!-- Issue 243: Clip Audit — Before Stings / Render -->
+                <div class="audio-card" id="podcast-clip-audit-card" style="border: 2px solid #d97706; background: #fff7ed; display: none;">
+                    <div class="studio-title" style="margin-bottom: 0.35rem;">
+                        <span style="font-weight: 800; color: #92400e;">📋 CLIP AUDIT — BEFORE STINGS / RENDER</span>
+                        <span id="clip-audit-status-pill" style="font-size: 0.66rem; font-weight: 700; padding: 0.12rem 0.45rem; border-radius: 999px; background: #fef3c7; color: #92400e;">Pending</span>
+                    </div>
+                    <div id="clip-audit-alerts" style="font-size: 0.74rem; font-weight: 700; color: #b91c1c; margin-bottom: 0.3rem;"></div>
+                    <div id="clip-audit-summary" style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-dark-primary); margin-bottom: 0.45rem;"></div>
+                    <div id="clip-audit-table-wrap" style="max-height: 220px; overflow-y: auto; background: #ffffff; border: 1px solid #fed7aa; border-radius: 6px; margin-bottom: 0.5rem;">
+                        <table style="width: 100%; border-collapse: collapse; font-size: 0.72rem;">
+                            <thead>
+                                <tr style="background: #fffbeb; border-bottom: 1px solid #fde68a;">
+                                    <th style="text-align: left; padding: 4px 6px;">Cue</th>
+                                    <th style="text-align: left; padding: 4px 6px;">Time</th>
+                                    <th style="text-align: left; padding: 4px 6px;">Duration</th>
+                                    <th style="text-align: left; padding: 4px 6px;">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="clip-audit-tbody"></tbody>
+                        </table>
+                    </div>
+                    <button type="button" class="btn-cmd primary" id="btn-accept-audit-reseed" style="width: 100%; justify-content: center; padding: 0.5rem; font-weight: 700;" onclick="acceptClipAuditAndReseed()" disabled>
+                        <span>✅</span> Accept Audit + Place Stings + Reseed Cutroom
+                    </button>
+                    <div id="clip-audit-action-note" style="font-family: var(--font-mono); font-size: 0.66rem; color: var(--text-dark-muted); text-align: center; margin-top: 0.25rem;"></div>
+                </div>
+
                 <!-- 1. Source Audio & Auto-Transcription Status -->
                 <div class="audio-card" id="source-audio-track-card">
                     <div class="studio-title" style="margin-bottom: 0.4rem;">
@@ -1949,6 +1978,7 @@
 
                     <!-- Deliberate Whisper Transcription Trigger (Spec F: never automatic) -->
                     <div style="display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.45rem;">
+                        <input type="file" id="podcast-audio-file-input" accept="audio/*,.m4a,.mp3,.wav" style="display: none;" onchange="handlePodcastAudioFileSelected(this)">
                         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
                             <label for="whisper-model-select" style="font-size: 0.7rem; font-weight: 700; color: var(--text-dark-secondary); white-space: nowrap;">Whisper Model</label>
                             <select id="whisper-model-select" style="flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 0.7rem; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--border-light); background: #ffffff; color: var(--text-dark-primary);">
@@ -1960,8 +1990,15 @@
                                 <option value="medium.en">medium.en (High Precision)</option>
                             </select>
                         </div>
+                        <button type="button" class="btn-cmd" id="btn-upload-audio" style="width: 100%; justify-content: center; padding: 0.45rem; font-weight: 700;" onclick="triggerUploadSourceAudio()">
+                            <span>⬆️</span> 1 · Upload Source Audio
+                        </button>
+                        <button type="button" class="btn-cmd danger" id="btn-replace-audio" style="width: 100%; justify-content: center; padding: 0.45rem; font-weight: 700; display: none;" onclick="triggerReplaceSourceAudio()" disabled title="Archive old audio/transcription/plan/edit/master and import a new audio file">
+                            <span>♻️</span> 1 · Replace Audio (Archive Old)
+                        </button>
+                        <div id="replace-audio-hint" style="font-size: 0.66rem; color: var(--text-dark-muted); text-align: center; display: none;">Archives old audio/transcription/plan/edit/master, imports new file (no reseed).</div>
                         <button type="button" class="btn-cmd primary" id="btn-transcribe" style="width: 100%; justify-content: center; padding: 0.5rem; font-weight: 700;" onclick="triggerWhisperTranscribe()">
-                            <span>⚡</span> Transcribe Audio
+                            <span>⚡</span> 2 · Transcribe Audio
                         </button>
                     </div>
                     <div id="transcribe-status-text" style="font-family: var(--font-mono); font-size: 0.68rem; color: var(--text-dark-muted); text-align: center; min-height: 14px; margin-top: 0.25rem;"></div>
@@ -2984,6 +3021,8 @@ if __name__ == '__main__':
         let selectedWordRange = null;
         let searchMatches = [];
         let currentSearchMatchIdx = -1;
+        let activeSearchQuery = '';
+        let pendingAudioUploadMode = 'upload';
 
         // Alias switchTab -> switchMiddleTab for backward compatibility
         window.switchTab = switchMiddleTab;
@@ -3148,8 +3187,13 @@ if __name__ == '__main__':
                 html += `<div class="tx-para">${currentPara.join('')}</div>`;
             }
 
+            const prevScrollTop = paper.scrollTop;
             paper.innerHTML = html;
+            paper.scrollTop = prevScrollTop;
             attachTranscriptSelectionHandlers();
+            if (activeSearchQuery) {
+                applyTranscriptSearchHighlights(true);
+            }
         }
 
         function attachTranscriptSelectionHandlers() {
@@ -3652,22 +3696,26 @@ if __name__ == '__main__':
             }
         }
 
-        function handleTranscriptSearch(query) {
+        function applyTranscriptSearchHighlights(preservePosition) {
             const container = document.getElementById('podcast-transcript-paper');
             const countEl = document.getElementById('tx-search-count');
+            const clearBtn = document.getElementById('btn-tx-search-clear');
             if (!container) return;
 
             container.querySelectorAll('.tx-search-match, .tx-search-current').forEach(el => {
                 el.classList.remove('tx-search-match', 'tx-search-current');
             });
+            const prevIdx = currentSearchMatchIdx;
             searchMatches = [];
-            currentSearchMatchIdx = -1;
 
-            const q = query.trim().toLowerCase();
+            const q = String(activeSearchQuery || '').trim().toLowerCase();
             if (!q) {
+                currentSearchMatchIdx = -1;
                 if (countEl) countEl.style.display = 'none';
+                if (clearBtn) clearBtn.style.display = 'none';
                 return;
             }
+            if (clearBtn) clearBtn.style.display = 'inline-flex';
 
             const words = Array.from(container.querySelectorAll('.tx-word'));
             words.forEach(wEl => {
@@ -3679,16 +3727,50 @@ if __name__ == '__main__':
 
             if (countEl) {
                 countEl.style.display = 'inline-block';
-                countEl.innerText = `${searchMatches.length} found`;
+                countEl.innerText = `${searchMatches.length} matches highlighted`;
             }
 
-            if (searchMatches.length > 0) {
+            if (searchMatches.length === 0) {
+                currentSearchMatchIdx = -1;
+                return;
+            }
+
+            if (preservePosition) {
+                currentSearchMatchIdx = (prevIdx >= 0 && prevIdx < searchMatches.length) ? prevIdx : 0;
+                const cur = searchMatches[currentSearchMatchIdx];
+                cur.classList.add('tx-search-current');
+                if (countEl) {
+                    countEl.innerText = `${currentSearchMatchIdx + 1} of ${searchMatches.length} highlighted`;
+                }
+            } else {
+                currentSearchMatchIdx = -1;
                 navigateSearch(1);
             }
         }
 
+        function handleTranscriptSearch(query) {
+            activeSearchQuery = String(query || '');
+            applyTranscriptSearchHighlights(false);
+        }
+
+        function clearTranscriptSearch() {
+            activeSearchQuery = '';
+            currentSearchMatchIdx = -1;
+            const inp = document.getElementById('tx-search-input');
+            if (inp) inp.value = '';
+            applyTranscriptSearchHighlights(false);
+        }
+
         function navigateSearch(direction) {
+            if (activeSearchQuery && searchMatches.length === 0) {
+                applyTranscriptSearchHighlights(true);
+            }
             if (searchMatches.length === 0) return;
+            // Re-bind if any cached node was detached by a re-render
+            if (!searchMatches[0].isConnected) {
+                applyTranscriptSearchHighlights(true);
+                if (searchMatches.length === 0) return;
+            }
             if (currentSearchMatchIdx >= 0 && currentSearchMatchIdx < searchMatches.length) {
                 searchMatches[currentSearchMatchIdx].classList.remove('tx-search-current');
             }
@@ -3700,7 +3782,7 @@ if __name__ == '__main__':
 
             const countEl = document.getElementById('tx-search-count');
             if (countEl) {
-                countEl.innerText = `${currentSearchMatchIdx + 1} of ${searchMatches.length}`;
+                countEl.innerText = `${currentSearchMatchIdx + 1} of ${searchMatches.length} highlighted`;
             }
         }
 
@@ -4261,6 +4343,243 @@ if __name__ == '__main__':
                     tagEl.innerText = 'Not Rendered';
                 }
                 if (statusEl) statusEl.innerText = 'Click Render Master to build with Loudnorm';
+            }
+
+            updateSourceAudioButtonStates(data);
+            renderPodcastClipAudit(data);
+        }
+
+        function updateSourceAudioButtonStates(data) {
+            const hasAudio = Boolean(data && data.has_audio);
+            const hasTx = Boolean(data && data.has_transcription);
+            const uploadBtn = document.getElementById('btn-upload-audio');
+            const replaceBtn = document.getElementById('btn-replace-audio');
+            const replaceHint = document.getElementById('replace-audio-hint');
+            const transBtn = document.getElementById('btn-transcribe');
+            const acceptBtn = document.getElementById('btn-accept-audit-reseed');
+
+            // Issue 243 explicit button states:
+            // First upload (no transcribed audio): Replace hidden/disabled; Upload enabled.
+            // Replace enabled ONLY when transcribed audio already exists.
+            if (hasTx) {
+                if (uploadBtn) { uploadBtn.style.display = 'none'; uploadBtn.disabled = true; }
+                if (replaceBtn) { replaceBtn.style.display = 'inline-flex'; replaceBtn.disabled = false; }
+                if (replaceHint) replaceHint.style.display = 'block';
+            } else {
+                if (uploadBtn) { uploadBtn.style.display = 'inline-flex'; uploadBtn.disabled = false; }
+                if (replaceBtn) { replaceBtn.style.display = 'none'; replaceBtn.disabled = true; }
+                if (replaceHint) replaceHint.style.display = 'none';
+            }
+            if (transBtn && !transBtn.innerText.includes('Transcribing')) {
+                transBtn.disabled = !hasAudio;
+            }
+            if (acceptBtn) {
+                acceptBtn.disabled = !hasTx;
+            }
+        }
+
+        function formatAuditTime(sec) {
+            if (sec === null || sec === undefined || isNaN(sec)) return '—';
+            const s = Math.max(0, Number(sec));
+            const m = Math.floor(s / 60);
+            const r = Math.floor(s % 60);
+            return `${m}:${String(r).padStart(2, '0')}`;
+        }
+
+        function formatAuditDur(sec) {
+            if (sec === null || sec === undefined || isNaN(sec)) return '—';
+            const s = Math.max(0, Number(sec));
+            const m = Math.floor(s / 60);
+            const r = (s % 60).toFixed(1).padStart(4, '0');
+            return `${m}:${r}`;
+        }
+
+        function scrollToTranscriptWordIndex(wordIdx) {
+            if (wordIdx === null || wordIdx === undefined) return;
+            const paper = document.getElementById('podcast-transcript-paper');
+            if (!paper) return;
+            const target = paper.querySelector(`.tx-word[data-idx="${wordIdx}"]`);
+            if (target) {
+                target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                target.style.outline = '2px solid #d97706';
+                setTimeout(() => { target.style.outline = ''; }, 1600);
+            }
+        }
+
+        function renderPodcastClipAudit(data) {
+            const card = document.getElementById('podcast-clip-audit-card');
+            if (!card) return;
+            const audit = data && data.clip_audit;
+            if (!data || !data.has_transcription || !audit) {
+                card.style.display = 'none';
+                return;
+            }
+            card.style.display = 'block';
+            const pill = document.getElementById('clip-audit-status-pill');
+            const alertsEl = document.getElementById('clip-audit-alerts');
+            const summaryEl = document.getElementById('clip-audit-summary');
+            const tbody = document.getElementById('clip-audit-tbody');
+            const acceptBtn = document.getElementById('btn-accept-audit-reseed');
+            const noteEl = document.getElementById('clip-audit-action-note');
+
+            if (pill) {
+                if (data.audit_accepted) {
+                    pill.style.background = '#d1fae5';
+                    pill.style.color = '#065f46';
+                    pill.innerText = 'Accepted';
+                } else if (audit.has_issues) {
+                    pill.style.background = '#fee2e2';
+                    pill.style.color = '#991b1b';
+                    pill.innerText = 'Review Needed';
+                } else {
+                    pill.style.background = '#fef3c7';
+                    pill.style.color = '#92400e';
+                    pill.innerText = 'Ready to Accept';
+                }
+            }
+
+            const alertParts = [];
+            if (audit.missing_numbers && audit.missing_numbers.length) {
+                alertParts.push(`Missing: ${audit.missing_numbers.map(n => 'Clip ' + n).join(', ')}`);
+            }
+            if (audit.duplicates && audit.duplicates.length) {
+                alertParts.push(`Duplicate: ${audit.duplicates.map(d => 'Clip ' + d.num + ' @ ' + formatAuditTime(d.start)).join(', ')}`);
+            }
+            if (audit.out_of_order && audit.out_of_order.length) {
+                alertParts.push(`Out of order: ${audit.out_of_order.map(d => 'Clip ' + d.num + ' @ ' + formatAuditTime(d.start)).join(', ')}`);
+            }
+            if (alertsEl) {
+                alertsEl.innerText = alertParts.join(' · ');
+                alertsEl.style.display = alertParts.length ? 'block' : 'none';
+            }
+
+            const worstStr = audit.worst_clip ? `${formatAuditDur(audit.worst_clip.duration)} (${audit.worst_clip.cue_label})` : '—';
+            if (summaryEl) {
+                summaryEl.innerText = `Clips found: ${audit.clips_found} · Over 3:00: ${audit.over_limit_count} · Worst: ${worstStr}`;
+            }
+
+            if (tbody) {
+                tbody.innerHTML = (audit.rows || []).map(row => {
+                    let stHtml = '<span style="color:#047857;font-weight:700;">OK</span>';
+                    if (row.status === 'over') stHtml = '<span style="color:#b91c1c;font-weight:800;">Over</span>';
+                    else if (row.status === 'missing') stHtml = '<span style="color:#b91c1c;font-weight:800;">Missing?</span>';
+                    else if (row.status === 'duplicate') stHtml = '<span style="color:#d97706;font-weight:800;">Duplicate</span>';
+                    else if (row.status === 'out_of_order') stHtml = '<span style="color:#d97706;font-weight:800;">Order</span>';
+                    const clickAttr = (row.word_idx !== null && row.word_idx !== undefined)
+                        ? `onclick="scrollToTranscriptWordIndex(${row.word_idx})" style="cursor:pointer;border-bottom:1px solid #f3f4f6;" title="${escapeHtml(row.snippet || '')}"`
+                        : `style="border-bottom:1px solid #f3f4f6;background:#fef2f2;"`;
+                    return `<tr ${clickAttr}>
+                        <td style="padding:4px 6px;font-weight:700;">${escapeHtml(row.cue_label)}</td>
+                        <td style="padding:4px 6px;font-family:var(--font-mono);">${formatAuditTime(row.start)}</td>
+                        <td style="padding:4px 6px;font-family:var(--font-mono);">${formatAuditDur(row.duration)}</td>
+                        <td style="padding:4px 6px;">${stHtml}</td>
+                    </tr>`;
+                }).join('');
+            }
+
+            if (acceptBtn) {
+                acceptBtn.disabled = !audit.clips_found;
+            }
+            if (noteEl) {
+                const gm = audit.generic_mentions_count || 0;
+                noteEl.innerText = gm > 0
+                    ? `${gm} generic "clip" mention(s) ignored for stings.`
+                    : 'Stings placed strictly before spoken Clip N cues.';
+            }
+        }
+
+        function triggerUploadSourceAudio() {
+            if (!selectedEpisode) { showToast('Select an episode first'); return; }
+            pendingAudioUploadMode = 'upload';
+            const inp = document.getElementById('podcast-audio-file-input');
+            if (inp) { inp.value = ''; inp.click(); }
+        }
+
+        function triggerReplaceSourceAudio() {
+            if (!selectedEpisode) { showToast('Select an episode first'); return; }
+            if (!confirm('Archive old audio, transcription, plan, edits, and master MP3, then import a new source audio file?\n\nThis does NOT auto-transcribe or reseed Cutroom.')) {
+                return;
+            }
+            pendingAudioUploadMode = 'replace';
+            const inp = document.getElementById('podcast-audio-file-input');
+            if (inp) { inp.value = ''; inp.click(); }
+        }
+
+        async function handlePodcastAudioFileSelected(inputEl) {
+            if (!selectedEpisode || !inputEl || !inputEl.files || !inputEl.files[0]) return;
+            const file = inputEl.files[0];
+            const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
+            const ext = (file.name.split('.').pop() || 'm4a').toLowerCase();
+            const statusEl = document.getElementById('transcribe-status-text');
+            if (statusEl) statusEl.innerText = `⏳ Uploading ${file.name}...`;
+
+            try {
+                const b64 = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const res = String(reader.result || '');
+                        resolve(res.includes(',') ? res.split(',')[1] : res);
+                    };
+                    reader.onerror = () => reject(new Error('File read failed'));
+                    reader.readAsDataURL(file);
+                });
+                const endpoint = (pendingAudioUploadMode === 'replace')
+                    ? '/api/podcast/replace_audio'
+                    : '/api/audio/upload';
+                const res = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        filename: selectedEpisode.filename,
+                        clean_id: cleanId,
+                        audio_base64: b64,
+                        ext: ext
+                    })
+                });
+                const out = await res.json();
+                if (!res.ok || !out.success) {
+                    throw new Error(out.error || `HTTP ${res.status}`);
+                }
+                showToast(out.message || `Uploaded ${file.name}`);
+                if (statusEl) statusEl.innerText = out.message || `Ready: ${file.name}`;
+                await loadPodcastData(selectedEpisode.filename);
+                if (typeof loadAudioStatus === 'function') await loadAudioStatus(selectedEpisode.filename);
+            } catch (err) {
+                showToast(`Audio upload failed: ${err.message}`);
+                if (statusEl) statusEl.innerText = `❌ ${err.message}`;
+            }
+        }
+
+        async function acceptClipAuditAndReseed() {
+            if (!selectedEpisode || !currentPodcastData || !currentPodcastData.has_transcription) {
+                showToast('Transcribe audio first before accepting Clip Audit');
+                return;
+            }
+            const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
+            const btn = document.getElementById('btn-accept-audit-reseed');
+            const noteEl = document.getElementById('clip-audit-action-note');
+            if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> Placing stings &amp; reseeding Cutroom...'; }
+            try {
+                const res = await fetch('/api/podcast/accept_audit_and_reseed', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ clean_id: cleanId, filename: selectedEpisode.filename })
+                });
+                const out = await res.json();
+                if (!res.ok || !out.success) {
+                    throw new Error(out.error || `HTTP ${res.status}`);
+                }
+                showToast(out.message || 'Stings placed & Cutroom reseeded');
+                if (noteEl) noteEl.innerText = out.message || 'Done';
+                await loadPodcastData(selectedEpisode.filename);
+            } catch (err) {
+                showToast(`Accept/Reseed failed: ${err.message}`);
+                if (noteEl) noteEl.innerText = `❌ ${err.message}`;
+            } finally {
+                if (btn) {
+                    btn.innerHTML = '<span>✅</span> Accept Audit + Place Stings + Reseed Cutroom';
+                    btn.disabled = !(currentPodcastData && currentPodcastData.has_transcription);
+                }
             }
         }
 

@@ -4299,20 +4299,11 @@ def start_auto_transcription_pipeline(clean_id: str, audio_path: Path | None = N
                     with open(proj_dir / "transcript.txt", "w", encoding="utf-8") as ptf:
                         ptf.write(text_out)
 
-            transcription_jobs[cid]["progress"] = "Auto-structuring podcast stings & seeding Cutroom clips..."
-            try:
-                structure_podcast_stings_and_cuts(cid)
-            except Exception as rev_e:
-                print(f"[AUTO-INGEST] structure_podcast_stings_and_cuts warning for {cid}: {rev_e}")
-
-            try:
-                seed_ddma_project_if_missing(cid)
-            except Exception as seed_e:
-                print(f"[AUTO-INGEST] seed_ddma_project_if_missing warning for {cid}: {seed_e}")
-
+            # Issue 243: Do NOT auto-place stings or reseed Cutroom before user reviews
+            # Clip Audit and explicitly accepts!
             transcription_jobs[cid] = {
                 "status": "done",
-                "progress": "Auto-transcription, podcast stings & Cutroom clips ready!",
+                "progress": "Transcription ready — review Clip Audit before placing stings & reseeding Cutroom.",
                 "text": text_out
             }
         except Exception as e:
@@ -5311,6 +5302,14 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 except ValueError:
                     audio_rel = f"/media/{audio_path.name}"
 
+            clip_audit_data = None
+            if words:
+                try:
+                    import clip_audit as _ca
+                    clip_audit_data = _ca.audit_transcript_clips(words)
+                except Exception as _cae:
+                    print(f"[CLIP_AUDIT] Warning computing audit for {clean_id}: {_cae}")
+
             self.send_json({
                 "clean_id": clean_id,
                 "has_audio": audio_path is not None,
@@ -5322,6 +5321,8 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "segments": segments,
                 "full_text": full_text,
                 "edit": edit_data,
+                "clip_audit": clip_audit_data,
+                "audit_accepted": bool(edit_data.get("audit_accepted")),
                 "available_stings": stings,
                 "has_rendered": mp3_path.exists(),
                 "rendered_size": mp3_path.stat().st_size if mp3_path.exists() else 0,
@@ -6693,6 +6694,178 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 return
             ok = save_podcast_edit(clean_id, edit)
             self.send_json({"success": ok, "message": "Saved podcast_edit.json successfully" if ok else "Failed to save"})
+            return
+
+        if path == "/api/podcast/replace_audio":
+            # Issue 243 Bug 4 Step 1: Archive old audio/transcription/plan/edit/master
+            # and import new audio ONLY. Never auto-transcribes or reseeds Cutroom.
+            fn = data.get("filename", "") or data.get("clean_id", "")
+            clean_id = str(fn).replace(".md", "").lstrip("_")
+            b64_data = data.get("audio_base64", "")
+            ext = str(data.get("ext", "m4a")).lstrip(".").lower() or "m4a"
+            if not clean_id or not b64_data:
+                self.send_json({"success": False, "error": "clean_id and audio_base64 are required"}, status=400)
+                return
+            try:
+                raw_bytes = base64.b64decode(b64_data)
+                ts_tag = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                archived = []
+
+                def _archive_file(src_p: Path, arch_root: Path):
+                    if src_p.exists() and src_p.is_file():
+                        arch_root.mkdir(parents=True, exist_ok=True)
+                        dest = arch_root / src_p.name
+                        shutil.move(str(src_p), str(dest))
+                        archived.append(str(dest))
+
+                def _archive_dir(src_d: Path, arch_root: Path):
+                    if src_d.exists() and src_d.is_dir() and any(src_d.iterdir()):
+                        arch_root.mkdir(parents=True, exist_ok=True)
+                        dest = arch_root / src_d.name
+                        if dest.exists():
+                            shutil.rmtree(dest)
+                        shutil.move(str(src_d), str(dest))
+                        archived.append(str(dest))
+
+                # 1. Archive local src/ddma/docs/episodes/<id>/
+                src_ep_dir = SRC_DIR / "ddma" / "docs" / "episodes" / clean_id
+                src_arch = src_ep_dir / "archive" / ts_tag
+                if src_ep_dir.exists():
+                    for pat in (f"{clean_id}.m4a", f"{clean_id}.mp3", f"{clean_id}.wav",
+                                "audio.m4a", "audio.mp3", "audio.wav",
+                                "transcription.json", "transcript.txt", "narrative.md",
+                                "podcast_edit.json", f"podcast_{clean_id}.mp3",
+                                "plan.json", "plan.meta.json"):
+                        _archive_file(src_ep_dir / pat, src_arch)
+
+                # 2. Archive local ddma/projects/episode_<id>/
+                proj_dir = PROJECT_ROOT / "ddma" / "projects" / f"episode_{clean_id}"
+                proj_arch = proj_dir / "archive" / ts_tag
+                if proj_dir.exists():
+                    for pat in ("transcription.json", "transcript.txt", "plan.json", "plan.meta.json"):
+                        _archive_file(proj_dir / pat, proj_arch)
+                    _archive_dir(proj_dir / "storyboards", proj_arch)
+
+                # 3. Archive hub dd_hub/episodes/<id>/ (respecting lease)
+                hub_root = get_dd_hub_root()
+                hub_ep_dir = hub_root / "episodes" / str(clean_id)
+                if hub_ep_dir.exists():
+                    hub_arch = hub_ep_dir / "archive" / ts_tag
+                    for pat in (f"{clean_id}.m4a", f"{clean_id}.mp3", f"{clean_id}.wav",
+                                "transcription.json", "transcript.txt", "podcast_edit.json",
+                                f"podcast_{clean_id}.mp3", "plan.json", "plan.meta.json"):
+                        _archive_file(hub_ep_dir / pat, hub_arch)
+
+                # 4. Write new source audio (src + hub inputs)
+                src_ep_dir.mkdir(parents=True, exist_ok=True)
+                target_name = f"{clean_id}.{ext}"
+                target_file = src_ep_dir / target_name
+                with open(target_file, "wb") as f:
+                    f.write(raw_bytes)
+                try:
+                    hub_in_dir = hub_root / "inputs" / str(clean_id)
+                    hub_in_dir.mkdir(parents=True, exist_ok=True)
+                    with open(hub_in_dir / target_name, "wb") as hf:
+                        hf.write(raw_bytes)
+                except Exception as _he:
+                    print(f"[REPLACE_AUDIO] Warning copying new audio to hub inputs: {_he}")
+
+                transcription_jobs.pop(clean_id, None)
+                self.send_json({
+                    "success": True,
+                    "clean_id": clean_id,
+                    "audio_filename": target_name,
+                    "audio_url": f"/src/ddma/docs/episodes/{clean_id}/{target_name}",
+                    "size_bytes": len(raw_bytes),
+                    "archived_count": len(archived),
+                    "archive_tag": ts_tag,
+                    "reseeded": False,
+                    "message": f"Archived {len(archived)} old artifact(s) and imported {target_name}. Run Transcribe Audio next."
+                })
+            except Exception as e:
+                self.send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/podcast/accept_audit_and_reseed":
+            # Issue 243 Bug 3 & 4 Step 4: Place stings ONLY at spoken Clip+number cues
+            # and reseed Cutroom plan.json from new cues, invalidating stale artifacts/status.
+            clean_id = str(data.get("clean_id", "") or data.get("filename", "")).replace(".md", "").lstrip("_")
+            if not clean_id:
+                self.send_json({"success": False, "error": "clean_id is required"}, status=400)
+                return
+            words, segments, full_text = extract_timed_words_from_transcription(clean_id)
+            if not words:
+                self.send_json({
+                    "success": False,
+                    "error": f"No transcription found for episode {clean_id}. Run Transcribe Audio before accepting Clip Audit."
+                }, status=400)
+                return
+            try:
+                import clip_audit as _ca
+                audit = _ca.audit_transcript_clips(words)
+                if not audit.get("clips"):
+                    self.send_json({
+                        "success": False,
+                        "error": "No spoken 'Clip N' cues found in transcript; cannot place stings or reseed Cutroom."
+                    }, status=400)
+                    return
+
+                new_stings = _ca.build_stings_from_audit(audit, words)
+                edit_data = load_podcast_edit(clean_id)
+                edit_data["stings"] = new_stings
+                edit_data["audit_accepted"] = True
+                edit_data["audit_accepted_at"] = datetime.datetime.now().isoformat()
+                save_podcast_edit(clean_id, edit_data)
+
+                ep_title = ""
+                for pf_cand in (SRC_DIR / f"{clean_id}.md", SRC_DIR / f"_{clean_id}.md"):
+                    if pf_cand.exists():
+                        m = re.search(r"^#\s+(.*)$", pf_cand.read_text(encoding="utf-8"), re.MULTILINE)
+                        if m:
+                            ep_title = m.group(1).strip()
+                            break
+
+                new_plan = _ca.build_reseeded_plan_from_audit(audit, words, episode_title=ep_title)
+                plan_json_text = json.dumps(new_plan, indent=2, ensure_ascii=False)
+
+                written_paths = []
+                # 1. Canonical hub plan.json
+                try:
+                    hub_ep_dir = get_dd_hub_root() / "episodes" / str(clean_id)
+                    hub_ep_dir.mkdir(parents=True, exist_ok=True)
+                    hub_plan = hub_ep_dir / "plan.json"
+                    tmp_hp = hub_ep_dir / f".plan.json.reseed.{os.getpid()}.tmp"
+                    tmp_hp.write_text(plan_json_text, encoding="utf-8")
+                    tmp_hp.replace(hub_plan)
+                    written_paths.append(str(hub_plan))
+                except Exception as _he:
+                    print(f"[RESEED] Warning writing hub plan.json: {_he}")
+
+                # 2. Local src/ddma/docs/episodes/<id>/plan.json
+                src_ep_dir = SRC_DIR / "ddma" / "docs" / "episodes" / clean_id
+                src_ep_dir.mkdir(parents=True, exist_ok=True)
+                src_plan = src_ep_dir / "plan.json"
+                src_plan.write_text(plan_json_text, encoding="utf-8")
+                written_paths.append(str(src_plan))
+
+                # 3. Local ddma/projects/episode_<id>/plan.json + project_info.json
+                proj_dir = PROJECT_ROOT / "ddma" / "projects" / f"episode_{clean_id}"
+                proj_dir.mkdir(parents=True, exist_ok=True)
+                proj_plan = proj_dir / "plan.json"
+                proj_plan.write_text(plan_json_text, encoding="utf-8")
+                written_paths.append(str(proj_plan))
+
+                self.send_json({
+                    "success": True,
+                    "clean_id": clean_id,
+                    "audit": audit,
+                    "stings_placed": len(new_stings),
+                    "clips_seeded": len(new_plan),
+                    "written_paths": written_paths,
+                    "message": f"Placed {len(new_stings)} sting(s) at spoken Clip N cues and reseeded Cutroom with {len(new_plan)} clip(s)."
+                })
+            except Exception as e:
+                self.send_json({"success": False, "error": str(e)}, status=500)
             return
 
         if path == "/api/podcast/review_gemini":
