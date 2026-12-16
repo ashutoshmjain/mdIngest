@@ -141,7 +141,47 @@
         .command-center {
             display: flex;
             align-items: center;
-            gap: 0.65rem;
+            gap: 0.5rem;
+            flex-wrap: nowrap;
+        }
+
+        .cockpit-app-nav {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+        }
+
+        .cockpit-app-nav-link {
+            font-family: var(--font-sans);
+            font-size: 0.74rem;
+            font-weight: 700;
+            padding: 0.34rem 0.72rem;
+            border-radius: 999px;
+            border: 1px solid var(--border-light-hover);
+            background: var(--card-bg);
+            color: var(--text-dark-primary);
+            text-decoration: none;
+            white-space: nowrap;
+            display: inline-flex;
+            align-items: center;
+            transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+        }
+
+        .cockpit-app-nav-link:hover {
+            border-color: var(--accent-amber);
+            color: var(--accent-amber-dark);
+            background: #ffffff;
+        }
+
+        .cockpit-app-nav-link.active {
+            background: var(--text-dark-primary);
+            color: #ffffff;
+            border-color: var(--text-dark-primary);
+        }
+
+        .cockpit-app-nav-link.active:hover {
+            color: #ffffff;
+            border-color: var(--text-dark-primary);
         }
 
         .ep-number-control {
@@ -1612,13 +1652,14 @@
                 <span>🚀</span> Publish
             </button>
 
-            <!-- Workspace home page (landing page, same-tab navigation) -->
-
-            <a class="btn-cmd" data-workspace-home id="btn-workspace" title="Open the Workspace home page">
-
-                <span>🏠</span> Workspace
-
-            </a>
+            <!-- Unified Top-Right App Navigation (Issue 238: Workspace / Cockpit / Cutroom / Beats Studio / Docs) -->
+            <nav class="cockpit-app-nav" id="cockpit-app-nav" aria-label="App navigation">
+                <a class="cockpit-app-nav-link" data-workspace-home id="btn-workspace" title="Open Workspace home page">Workspace</a>
+                <a class="cockpit-app-nav-link active" data-workspace-home data-workspace-page="cockpit.html" id="btn-nav-cockpit" aria-current="page" title="Current app: mdIngest Cockpit">Cockpit</a>
+                <a class="cockpit-app-nav-link" data-cutroom-home data-cutroom-page="curator.html" id="btn-nav-cutroom" title="Open Cutroom (preserves current episode)">Cutroom</a>
+                <a class="cockpit-app-nav-link" data-beats-home data-beats-page="beats.html" id="btn-nav-beats" title="Open Beats Studio (preserves current episode)">Beats Studio</a>
+                <a class="cockpit-app-nav-link" href="http://localhost:8000/docs/documentation.html" target="_blank" rel="noopener noreferrer" id="btn-nav-docs" title="Open Documentation">Docs</a>
+            </nav>
 
         </div>
     </header>
@@ -2731,6 +2772,7 @@ if __name__ == '__main__':
                 }
                 const data = await res.json();
                 selectedEpisode = data;
+                if (typeof updateCockpitAppNavLinks === 'function') updateCockpitAppNavLinks();
 
                 // Save to localStorage & update URL hash for session persistence
                 try {
@@ -5271,6 +5313,35 @@ if __name__ == '__main__':
                 console.error("Failed to load DDMA status:", err);
             }
         }
+
+        function updateCockpitAppNavLinks() {
+            const wsBase = (typeof window.deepdiveWorkspaceUrl === 'function') ? window.deepdiveWorkspaceUrl() : 'http://localhost:8088/';
+            const cutBase = (typeof window.deepdiveCutroomUrl === 'function') ? window.deepdiveCutroomUrl() : 'http://localhost:8000/';
+            const beatsBase = (typeof window.deepdiveBeatsUrl === 'function') ? window.deepdiveBeatsUrl() : 'http://localhost:8001/';
+
+            let epNum = '';
+            if (selectedEpisode) {
+                const raw = selectedEpisode.number || (selectedEpisode.filename ? selectedEpisode.filename.replace(/\.md$/, '').replace(/^_/, '') : '');
+                if (/^\d+$/.test(String(raw))) epNum = String(raw);
+            }
+            if (!epNum && window.location && window.location.hash) {
+                const h = window.location.hash.replace(/^#/, '');
+                if (/^\d+$/.test(h)) epNum = h;
+            }
+
+            const wsEl = document.getElementById('btn-workspace');
+            const ckEl = document.getElementById('btn-nav-cockpit');
+            const crEl = document.getElementById('btn-nav-cutroom');
+            const btEl = document.getElementById('btn-nav-beats');
+            const dcEl = document.getElementById('btn-nav-docs');
+
+            if (wsEl) wsEl.href = wsBase;
+            if (ckEl) ckEl.href = wsBase + 'cockpit.html' + (epNum ? `#${epNum}` : '');
+            if (crEl) crEl.href = cutBase + 'curator.html' + (epNum ? `?project=episode_${encodeURIComponent(epNum)}` : '');
+            if (btEl) btEl.href = beatsBase + 'beats.html' + (epNum ? `?ep=${encodeURIComponent(epNum)}` : '');
+            if (dcEl) dcEl.href = cutBase + 'docs/documentation.html';
+        }
+        document.addEventListener('DOMContentLoaded', updateCockpitAppNavLinks);
 
         function launchDdmaStudio() {
             let epNum = '';
