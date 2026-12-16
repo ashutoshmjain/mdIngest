@@ -2585,6 +2585,7 @@ def suggest_toc_keywords(project_id, clip_num):
     No Mosaic run, no OCR, no Tesseract, no Gemini. Never triggers a run.
     """
     import toc_keywords as _kw
+    import spec_h2_composite_assembler as _h2a
     try:
         plan = load_plan(project_id) or []
     except Exception as e:
@@ -2594,10 +2595,11 @@ def suggest_toc_keywords(project_id, clip_num):
     if not clip:
         return None, ("clip %s not found in %s - open the clip in Cutroom "
                       "first." % (clip_num, project_id))
-    chunks = clip.get("caption_chunks") or []
-    timed = _kw.timed_words_from_chunks(chunks)
-    others = [" ".join(str(ch.get("text") or "")
-                       for ch in (c.get("caption_chunks") or []))
+    ep_str = str(project_id).replace("episode_", "")
+    hub_root = resolve_dd_hub_root()
+    timed, _cap_src = _h2a.resolve_clip_timed_words(
+        clip, ep=ep_str, ddma_dir=DDMA_DIR, dd_hub_root=hub_root)
+    others = [_h2a.resolve_clip_text(c, ep=ep_str, ddma_dir=DDMA_DIR, dd_hub_root=hub_root)
               for c in plan if str(c.get("num")) != str(clip_num)]
     try:
         body = float(clip.get("audio_duration") or clip.get("duration") or 120.0)
@@ -6570,10 +6572,12 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 if force_regen:
                     import manim_fresh_design as _fresh
+                    import spec_h2_composite_assembler as _h2a
                     _plan_pre = load_plan(project_id) or []
                     _pre_clip = next((c for c in _plan_pre if str(c.get("num")) == str(clip_num)), None) or {}
-                    _chunks = _pre_clip.get("caption_chunks") or []
-                    _plan_text = ' '.join(ch.get('text', '') for ch in _chunks).strip()
+                    _hub_root_pre = resolve_dd_hub_root()
+                    _plan_text = _h2a.resolve_clip_text(
+                        _pre_clip, ep=_h2_ep_num, ddma_dir=DDMA_DIR, dd_hub_root=_hub_root_pre)
                     _transcript = str(req_body.get('transcript') or _plan_text or _pre_clip.get('text') or '').strip()
                     _title = str(req_body.get('title') or _pre_clip.get('title') or 'Deep Dive').strip()
                     if not _transcript:
@@ -6605,11 +6609,10 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     _design_dur = float(_pre_clip.get("audio_duration") or _pre_clip.get("duration") or 120.0)
                     _links_map = _fresh.fetch_episode_dissemination_links(_h2_ep_num, hub_root=resolve_dd_hub_root())
                     _want_toc = (str(req_kind or "").strip().lower() == "toc") or _fresh._directive_forces_toc(custom_directive)
-                    import toc_keywords as _kw
-                    _timed_words = (_kw.timed_words_from_chunks(_chunks)
+                    _timed_words = (_h2a.resolve_clip_timed_words(
+                                        _pre_clip, ep=_h2_ep_num, ddma_dir=DDMA_DIR, dd_hub_root=_hub_root_pre)[0]
                                     if _want_toc else [])
-                    _siblings = [" ".join(str(ch.get("text") or "")
-                                          for ch in (oc.get("caption_chunks") or []))
+                    _siblings = [_h2a.resolve_clip_text(oc, ep=_h2_ep_num, ddma_dir=DDMA_DIR, dd_hub_root=_hub_root_pre)
                                  for oc in _plan_pre
                                  if str(oc.get("num")) != str(clip_num)] if _want_toc else []
                     _art, fresh_reports = _fresh.design_clip_artifact(
@@ -6677,10 +6680,12 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         raise Exception(f"No stored design for clip {clip_num} (run Design this clip first)")
                     with open(_sb_file, "r", encoding="utf-8") as _fhr:
                         storyboard = json.load(_fhr)
+                    import spec_h2_composite_assembler as _h2a2
                     _plan_pre = load_plan(project_id) or []
                     _pre_clip = next((c for c in _plan_pre if str(c.get("num")) == str(clip_num)), None) or {}
-                    _chunks = _pre_clip.get("caption_chunks") or []
-                    _plan_text = ' '.join(ch.get('text', '') for ch in _chunks).strip()
+                    _hub_root_re = resolve_dd_hub_root()
+                    _plan_text = _h2a2.resolve_clip_text(
+                        _pre_clip, ep=_h2_ep_num, ddma_dir=DDMA_DIR, dd_hub_root=_hub_root_re)
                     _transcript = str(req_body.get('transcript') or _plan_text or _pre_clip.get('text') or '').strip()
                     _title = str(req_body.get('title') or storyboard.get('clip_title') or _pre_clip.get('title') or 'Deep Dive').strip()
                     _catalog = _fresh.fetch_episode_equations(_h2_ep_num)
@@ -6704,10 +6709,9 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         pass
                     _design_dur = float(storyboard.get("total_duration") or _pre_clip.get("audio_duration") or _pre_clip.get("duration") or 120.0)
                     _links_map = _fresh.fetch_episode_dissemination_links(_h2_ep_num, hub_root=resolve_dd_hub_root())
-                    import toc_keywords as _kw2
-                    _timed_words2 = _kw2.timed_words_from_chunks(_chunks)
-                    _siblings2 = [" ".join(str(ch.get("text") or "")
-                                           for ch in (oc.get("caption_chunks") or []))
+                    _timed_words2, _ = _h2a2.resolve_clip_timed_words(
+                        _pre_clip, ep=_h2_ep_num, ddma_dir=DDMA_DIR, dd_hub_root=_hub_root_re)
+                    _siblings2 = [_h2a2.resolve_clip_text(oc, ep=_h2_ep_num, ddma_dir=DDMA_DIR, dd_hub_root=_hub_root_re)
                                   for oc in _plan_pre
                                   if str(oc.get("num")) != str(clip_num)]
                     storyboard, _changed = _fresh.apply_configurator_overrides_to_storyboard(

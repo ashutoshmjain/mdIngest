@@ -102,6 +102,28 @@ def timed_words_from_chunks(chunks):
     return out
 
 
+def timed_words_from_caption_words(words):
+    """Convert body-relative caption word dicts/tuples into [(word, start)] (Issue 242)."""
+    out = []
+    for w in (words or []):
+        if isinstance(w, dict):
+            word = _clean_word(w.get("word"))
+            raw_start = w.get("start")
+        elif isinstance(w, (list, tuple)) and len(w) >= 3:
+            raw_start = w[0]
+            word = _clean_word(w[2])
+        else:
+            continue
+        try:
+            start = float(raw_start)
+        except (TypeError, ValueError):
+            continue
+        if word:
+            out.append((word, start))
+    out.sort(key=lambda p: p[1])
+    return out
+
+
 def _is_function_edge(word_lc):
     return (not word_lc) or (word_lc in STOPWORDS) or (len(word_lc) == 1 and not word_lc.isdigit())
 

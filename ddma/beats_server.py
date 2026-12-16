@@ -1396,8 +1396,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 clip = next((c for c in clips if int(c.get("num")) == clip_num), {}) or {}
                 transcript = _h2_clip_transcript(clip)
                 if not transcript:
-                    chunks = clip.get("caption_chunks") or []
-                    transcript = " ".join(str(ch.get("text") or "") for ch in chunks).strip() or str(clip.get("text") or "").strip()
+                    import spec_h2_composite_assembler as _h2a_dp
+                    transcript = _h2a_dp.resolve_clip_text(
+                        clip, ep=ep, ddma_dir=DDMA_DIR, dd_hub_root=DD_HUB_ROOT)
                 title = str(clip.get("title") or f"Part {clip_num}").strip()
                 body_dur = float(clip.get("audio_duration") or clip.get("duration") or 120.0)
                 hook = _fresh.hook_sentence(transcript)

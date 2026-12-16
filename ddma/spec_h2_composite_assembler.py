@@ -1044,6 +1044,59 @@ def persist_recovered_caption_words(ep, clip_num, words, segments, excisions=Non
         return False
 
 
+def resolve_clip_timed_words(clip, ep=None, ddma_dir=None, dd_hub_root=None):
+    """Resolve [(word, start_sec)] for TOC keyword extraction (Issue 242).
+
+    Order:
+      1. clip['caption_chunks'] via toc_keywords.timed_words_from_chunks -> (timed, 'caption_chunks')
+      2. resolve_clip_caption_words (plan['_caption_words'] -> hub/local transcription.json
+         segment mapping, no Whisper, no recut) -> (timed, src)
+      3. Empty -> ([], 'missing')
+    """
+    import sys as _sys
+    _ddma_pkg = str(Path(__file__).resolve().parent)
+    if _ddma_pkg not in _sys.path:
+        _sys.path.insert(0, _ddma_pkg)
+    import toc_keywords as _kw
+
+    chunks = (clip or {}).get("caption_chunks") or []
+    timed = _kw.timed_words_from_chunks(chunks)
+    if timed:
+        return timed, "caption_chunks"
+    raw_words, src = resolve_clip_caption_words(
+        clip, ep=ep, ddma_dir=ddma_dir, dd_hub_root=dd_hub_root)
+    if raw_words:
+        timed = _kw.timed_words_from_caption_words(raw_words)
+        if timed:
+            return timed, src
+    return [], "missing"
+
+
+def resolve_clip_text(clip, ep=None, ddma_dir=None, dd_hub_root=None):
+    """Resolve plain transcript text for a clip without requiring caption_chunks (Issue 242)."""
+    if not isinstance(clip, dict):
+        return ""
+    chunks = clip.get("caption_chunks") or []
+    txt = " ".join(str(ch.get("text") or "") for ch in chunks).strip()
+    if txt:
+        return txt
+    seg_txt = " ".join(
+        str(s.get("text") or "").strip()
+        for s in (clip.get("segments") or [])
+        if str(s.get("text") or "").strip()
+    ).strip()
+    if seg_txt:
+        return seg_txt
+    direct = str(clip.get("text") or "").strip()
+    if direct:
+        return direct
+    raw_words, _ = resolve_clip_caption_words(
+        clip, ep=ep, ddma_dir=ddma_dir, dd_hub_root=dd_hub_root)
+    if raw_words:
+        return " ".join(str(w.get("word") or "").strip() for w in raw_words if isinstance(w, dict)).strip()
+    return ""
+
+
 def extract_clip_body_words(clip, ep=None, ddma_dir=None, dd_hub_root=None):
     """Extract body-relative (start, end, word) tuples from a plan clip dict.
 
