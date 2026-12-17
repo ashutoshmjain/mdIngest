@@ -37,10 +37,22 @@ from run_curator import (
 
 class TestMosaicPipelineRecovery(unittest.TestCase):
     def setUp(self):
+        from unittest import mock
         self.test_dir = os.path.join(DDMA_ROOT, "scratch", "test_sandbox")
         os.makedirs(self.test_dir, exist_ok=True)
         self.orig_cwd = os.getcwd()
         os.chdir(self.test_dir)
+        # Issue 253: isolate all recovery tests from live dd_hub vault & mosaic_jobs shadow
+        for p in (
+            mock.patch.object(
+                _rc, "vault_settings_path",
+                return_value=os.path.join(self.test_dir, "_isolated_vault", "settings.json"),
+            ),
+            mock.patch.object(_rc, "_read_hub_mosaic_jobs", return_value={}),
+            mock.patch.object(_rc, "_hub_mosaic_jobs_path", return_value=None),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
 
     def tearDown(self):
         os.chdir(self.orig_cwd)
@@ -86,11 +98,12 @@ class TestMosaicPipelineRecovery(unittest.TestCase):
         settings = load_settings()
         self.assertEqual(settings, {})
 
-        # Corrupt JSON file
+        # Corrupt JSON file raises RuntimeError loudly after retries (never silently returns None)
         with open("corrupt.json", "w", encoding="utf-8") as f:
             f.write("{\"broken_json: unclosed")
 
-        self.assertIsNone(safe_load_json("corrupt.json", retries=2, delay=0.01))
+        with self.assertRaises(RuntimeError):
+            safe_load_json("corrupt.json", retries=2, delay=0.01)
 
     def test_prompt_synthesis_structure(self):
         """Verifies synthesized prompt contains no orphaned brackets and includes full-timeline rules."""

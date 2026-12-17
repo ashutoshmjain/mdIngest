@@ -283,12 +283,9 @@ class TestIssue143ManimPanelLanding(unittest.TestCase):
         if not node:
             self.skipTest("node not available")
         beats_html = (DDMA_DIR / "beats.html").read_text(encoding="utf-8")
-        sb_path = (DDMA_DIR / "projects" / "episode_250" / "storyboards"
-                   / "clip_1_storyboard.json")
-        if sb_path.exists():
-            sb_data = json.loads(sb_path.read_text(encoding="utf-8"))
-        else:
-            sb_data = {
+        # Issue 253: use deterministic inline fixture (live episode_250 clip_1_storyboard.json
+        # in deepDive can be re-designed to diagram/other kinds over time).
+        sb_data = {
                 "clip_num": 1, "clip_title": "Ultimate Anchor",
                 "total_duration": 134.65,
                 "design": {
@@ -361,8 +358,8 @@ eval(panelFn);
     }}));
 }})();
 """
-        proc = subprocess.run([node, "-e", js_harness],
-                              capture_output=True, text=True, timeout=15)
+        proc = subprocess.run([node, "-"], input=js_harness,
+                              capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout.strip())
         html = out["html"]
@@ -696,8 +693,8 @@ for (const fn of [
     }}));
 }})();
 """
-        proc = subprocess.run([node, "-e", js_harness],
-                              capture_output=True, text=True, timeout=15)
+        proc = subprocess.run([node, "-"], input=js_harness,
+                              capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout.strip())
         # V1: clip 3 prefilled with formula, catalog equation 1, directive, stored prompt override, Re-render enabled
@@ -1071,8 +1068,8 @@ for (const fn of [
     }}));
 }})();
 """
-        proc = subprocess.run([node, "-e", js_harness],
-                              capture_output=True, text=True, timeout=15)
+        proc = subprocess.run([node, "-"], input=js_harness,
+                              capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout.strip())
         self.assertIn("lf-cfg-diagram-text", out["slotHtml"])

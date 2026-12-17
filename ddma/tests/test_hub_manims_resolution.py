@@ -59,6 +59,7 @@ class TestManimsSlotDetection(_EnvCase):
             fx = _fixture(t)
             with self._stale_env(fx), \
                     mock.patch.object(A, "GITHUB_ROOT", str(Path(t))), \
+                    mock.patch.object(A, "SCRIPT_DIR", str(fx["ddma_dir"])), \
                     mock.patch.object(A, "SETTINGS_PATH",
                                         str(fx["ddma_dir"] / "settings.json")):
                 self.assertTrue(A._h2_manim_artifact_exists("250", 8))
@@ -143,6 +144,7 @@ class TestStoryboardPlusHubManim(_EnvCase):
                           encoding="utf-8")
             with self._stale_env(fx), \
                     mock.patch.object(A, "GITHUB_ROOT", str(Path(t))), \
+                    mock.patch.object(A, "SCRIPT_DIR", str(fx["ddma_dir"])), \
                     mock.patch.object(A, "SETTINGS_PATH",
                                         str(fx["ddma_dir"] / "settings.json")):
                 self.assertTrue(A._h2_manim_artifact_exists("250", 8))

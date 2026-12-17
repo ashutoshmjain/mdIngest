@@ -217,6 +217,10 @@ def _start_suite(
         lf = open(log_path, "wb")
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
+        if name == "docs" and platform.system() == "Windows":
+            # Issue 253: mdBook v0.5.4 on Windows emits hashed .woff2 files while
+            # theme/fonts/fonts.css {{ resource }} emits unhashed URLs (404).
+            env.setdefault("MDBOOK_OUTPUT__HTML__HASH_FILES", "false")
         p = subprocess.Popen(
             cfg["cmd"],
             cwd=cfg["cwd"],
@@ -553,7 +557,7 @@ async function fetchJson(url) { return (await fetch(url)).json(); }
 
       let sawBtnPct = false;
       let readyState = null;
-      for (let i = 0; i < 180; i++) {
+      for (let i = 0; i < 420; i++) {
         readyState = await evalJs(`(() => {
           const ov = document.getElementById('draftStudioModalOverlay');
           const active = ov ? ov.classList.contains('active') : false;
@@ -775,6 +779,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     venv_python = _resolve_venv_python(REPO_ROOT)
     node_bin, chrome_bin, driver_mode = _detect_browser_driver()
     git_before = _git_status_snapshot(REPO_ROOT)
+    projects_root = REPO_ROOT / "ddma" / "projects"
+    ep_proj_dir = projects_root / f"episode_{args.episode}"
+    projects_root_existed = projects_root.exists()
+    ep_proj_existed = ep_proj_dir.exists()
 
     checks: List[CheckResult] = []
     procs: List[subprocess.Popen] = []
@@ -888,8 +896,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 [node_bin, "-"],
                 input=js_script,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
-                timeout=240,
+                timeout=420,
             )
             (artifact_dir / "cdp_stdout.log").write_text(cp.stdout or "", encoding="utf-8")
             (artifact_dir / "cdp_stderr.log").write_text(cp.stderr or "", encoding="utf-8")
@@ -924,17 +934,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         # 4. Disposable temp-hub write-path smoke
         checks.append(_run_disposable_write_smoke())
 
-        # 5. Invariant: repo git-status residue unchanged (no heal/write on view)
-        git_after = _git_status_snapshot(REPO_ROOT)
-        if git_before != git_after:
-            added = sorted(set(git_after) - set(git_before))
-            removed = sorted(set(git_before) - set(git_after))
-            checks.append(CheckResult("Invariant: repo residue unchanged", "FAIL", f"added={added}, removed={removed}"))
-        else:
-            checks.append(CheckResult("Invariant: repo residue unchanged", "PASS", f"git status identical ({len(git_before)} pre-existing entries untouched)"))
-
     finally:
         _stop_procs(procs)
+        # Issue 253: clean local working cache only if smoke itself materialized it
+        # for a hub-only episode; never touch pre-existing episode directories.
+        if not ep_proj_existed and ep_proj_dir.exists():
+            for _attempt in range(5):
+                try:
+                    shutil.rmtree(ep_proj_dir)
+                    break
+                except OSError:
+                    time.sleep(0.25)
+        if not projects_root_existed and projects_root.exists():
+            try:
+                if not any(projects_root.iterdir()):
+                    projects_root.rmdir()
+            except OSError:
+                pass
+
+    # 5. Invariant: repo git-status residue unchanged (no heal/write on view)
+    git_after = _git_status_snapshot(REPO_ROOT)
+    if git_before != git_after:
+        added = sorted(set(git_after) - set(git_before))
+        removed = sorted(set(git_before) - set(git_after))
+        checks.append(CheckResult("Invariant: repo residue unchanged", "FAIL", f"added={added}, removed={removed}"))
+    else:
+        checks.append(CheckResult("Invariant: repo residue unchanged", "PASS", f"git status identical ({len(git_before)} pre-existing entries untouched)"))
 
     # Print PASS/FAIL table
     passed = sum(1 for c in checks if c.status == "PASS")

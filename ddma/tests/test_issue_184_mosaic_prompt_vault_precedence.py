@@ -160,12 +160,25 @@ class TestIssue184MosaicPromptVaultPrecedence(unittest.TestCase):
         fake_anchor = fake_repo / "ddma" / "venv_python.py"
         fake_anchor.parent.mkdir(parents=True, exist_ok=True)
         fake_anchor.write_text("# anchor\n", encoding="utf-8")
-        fake_bin = fake_repo / ".venv" / "bin" / "python"
-        fake_bin.parent.mkdir(parents=True, exist_ok=True)
-        fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        os.chmod(str(fake_bin), 0o755)
-        with mock.patch.object(venv_python, "_can_import_current", return_value=False):
-            picked = venv_python.resolve_python(("manim", "typer"), anchor=str(fake_anchor))
+        if sys.platform == "win32":
+            # Windows cannot execute POSIX #!/bin/sh scripts; verify Scripts/python.exe
+            # discovery while stubbing _probe_python for the synthetic placeholder exe.
+            fake_bin = fake_repo / ".venv" / "Scripts" / "python.exe"
+            fake_bin.parent.mkdir(parents=True, exist_ok=True)
+            fake_bin.write_bytes(b"")
+            with mock.patch.object(venv_python, "_can_import_current", return_value=False), \
+                    mock.patch.object(
+                        venv_python, "_probe_python",
+                        side_effect=lambda exe, mods: os.path.realpath(exe) == os.path.realpath(str(fake_bin)),
+                    ):
+                picked = venv_python.resolve_python(("manim", "typer"), anchor=str(fake_anchor))
+        else:
+            fake_bin = fake_repo / ".venv" / "bin" / "python"
+            fake_bin.parent.mkdir(parents=True, exist_ok=True)
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            os.chmod(str(fake_bin), 0o755)
+            with mock.patch.object(venv_python, "_can_import_current", return_value=False):
+                picked = venv_python.resolve_python(("manim", "typer"), anchor=str(fake_anchor))
         self.assertEqual(os.path.realpath(picked), os.path.realpath(str(fake_bin)))
 
         # 2. Live check when this repo has a .venv (e.g. deepDive on WSL):

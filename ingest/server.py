@@ -154,11 +154,17 @@ def _ensure_mdserve_running(port: int = 3000, wait_timeout: float = 60.0):
             log_fh = _tf.NamedTemporaryFile(mode="w+", prefix="mdserve_", suffix=".log", delete=False, encoding="utf-8")
             _mdserve_log_path = log_fh.name
             try:
+                md_env = os.environ.copy()
+                if os.name == "nt":
+                    # Issue 253: mdBook v0.5.4 on Windows emits hashed .woff2 files while
+                    # theme/fonts/fonts.css {{ resource }} emits unhashed URLs (404).
+                    md_env.setdefault("MDBOOK_OUTPUT__HTML__HASH_FILES", "false")
                 mdserve_process = subprocess.Popen(
                     ["mdbook", "serve", "--hostname", "0.0.0.0", "-p", str(port)],
                     cwd=str(PROD_ROOT),
                     stdout=log_fh,
                     stderr=subprocess.STDOUT,
+                    env=md_env,
                 )
             finally:
                 try:

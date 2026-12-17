@@ -396,7 +396,7 @@ class TestSpecFMdbookAndMempoolDedup(unittest.TestCase):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 listener.bind(("127.0.0.1", free_port))
-                listener.listen(1)
+                listener.listen(5)
                 self.assertTrue(
                     server.is_mdserve_running(port=free_port),
                     "is_mdserve_running must return True when port is listening",
@@ -405,7 +405,7 @@ class TestSpecFMdbookAndMempoolDedup(unittest.TestCase):
             # 3. _ensure_mdserve_running logs failure (not DEVNULL silence) and reports state='failed' when mdbook exits with an error
             server.mdserve_process = None
 
-            def _failing_popen(cmd, cwd=None, stdout=None, stderr=None):
+            def _failing_popen(cmd, cwd=None, stdout=None, stderr=None, **kwargs):
                 if stdout is not None:
                     stdout.write('ERROR Summary parsing failed: Duplicate file in SUMMARY.md: "_mathematics-of-cognition.md"\n')
                     stdout.flush()
@@ -925,7 +925,7 @@ class TestSpecFIvMdbookServeTimeoutAndStartingState(unittest.TestCase):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 listener.bind(("127.0.0.1", free_port))
-                listener.listen(1)
+                listener.listen(5)
                 self.assertTrue(server.is_mdserve_running(port=free_port))
                 docs_running = server._get_docs_state(port=free_port)
                 self.assertEqual(docs_running["state"], "running")

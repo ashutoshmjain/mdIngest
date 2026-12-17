@@ -227,7 +227,10 @@ class TestManimLinksKindAndQrCode(unittest.TestCase):
         import subprocess
         import tempfile
         from pathlib import Path
-        import cv2
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("cv2 (opencv-python) not installed in this environment")
         import numpy as np
         import manim_infographic_engine as engine
 
