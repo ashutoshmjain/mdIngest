@@ -1957,39 +1957,61 @@ def render_podcast_pipeline(clean_id: str, edit_data: dict = None) -> tuple[bool
     out_mp3 = get_episode_podcast_mp3_path(clean_id)
     temp_dir = SRC_DIR / "ddma" / "docs" / "episodes" / clean_id / "tmp_podcast"
     temp_dir.mkdir(parents=True, exist_ok=True)
+    raw_stings = edit_data.get("stings", [])
+    boundary_audit = []
+    refined_sting_map = {}
 
     try:
+        # Issue 250: Single full decode to 44.1kHz stereo PCM WAV eliminates AAC fast-seek
+        # drift and enables sample-accurate RMS silence-valley + zero-crossing refinement.
+        source_pcm = temp_dir / "source_pcm.wav"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", str(audio_path), "-vn",
+             "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", str(source_pcm)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+        )
+
+        # Refine all cut and sting boundaries using transcript word identity + PCM RMS + zero-crossing
+        if merged_cuts or raw_stings:
+            try:
+                import podcast_boundaries as _pb
+                tx_words, _, _ = extract_timed_words_from_transcription(clean_id)
+                raw_sting_times = []
+                sting_idx_keys = []
+                for si, s_obj in enumerate(raw_stings):
+                    try:
+                        raw_sting_times.append(float(s_obj.get("at", 0.0)))
+                        sting_idx_keys.append(si)
+                    except (ValueError, TypeError):
+                        continue
+                ref_cuts, ref_stings, boundary_audit = _pb.refine_podcast_boundaries(
+                    source_pcm, tx_words, merged_cuts, raw_sting_times, total_dur=total_dur
+                )
+                merged_cuts = [[cs, ce] for cs, ce in ref_cuts]
+                for si_key, rt in zip(sting_idx_keys, ref_stings):
+                    refined_sting_map[si_key] = rt
+            except Exception as _pbe:
+                print(f"[PODCAST RENDER] Boundary refinement warning: {_pbe}")
+
+        # Rebuild keep_ranges from refined cuts
+        keep_ranges = []
+        cursor = 0.0
+        for cs, ce in merged_cuts:
+            if cs > cursor + 0.02:
+                keep_ranges.append((cursor, cs))
+            cursor = max(cursor, ce)
+        if cursor < total_dur - 0.02:
+            keep_ranges.append((cursor, total_dur))
+        if not keep_ranges:
+            return False, "", "Error: Cuts remove entire audio timeline!"
+
         stitched_speech = temp_dir / "stitched_speech.wav"
-        if len(keep_ranges) == 1 and keep_ranges[0][0] <= 0.1 and keep_ranges[0][1] >= total_dur - 0.1:
-            subprocess.run(["ffmpeg", "-y", "-i", str(audio_path), "-vn", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", str(stitched_speech)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        if len(keep_ranges) == 1 and keep_ranges[0][0] <= 0.02 and keep_ranges[0][1] >= total_dur - 0.02:
+            shutil.copy2(str(source_pcm), str(stitched_speech))
         else:
-            slice_files = []
-            for i, (ks, ke) in enumerate(keep_ranges):
-                s_file = temp_dir / f"slice_{i:03d}.wav"
-                dur = ke - ks
-                fade_dur = min(0.02, dur / 3.0)
-                cmd = [
-                    "ffmpeg", "-y", "-ss", f"{ks:.3f}", "-t", f"{dur:.3f}",
-                    "-i", str(audio_path),
-                    "-af", f"afade=t=in:ss=0:d={fade_dur:.3f},afade=t=out:st={(dur - fade_dur):.3f}:d={fade_dur:.3f}",
-                    "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2",
-                    str(s_file)
-                ]
-                subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-                slice_files.append(s_file)
-
-            concat_list = temp_dir / "concat_slices.txt"
-            with open(concat_list, "w", encoding="utf-8") as cf:
-                for sf in slice_files:
-                    cf.write(f"file '{sf.resolve().as_posix()}'\n")
-
-            cmd_concat = [
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                "-i", str(concat_list),
-                "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2",
-                str(stitched_speech)
-            ]
-            subprocess.run(cmd_concat, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            # Rule 5: Speech stays full volume with hard zero-crossed boundaries (ZERO afade on speech!)
+            import podcast_boundaries as _pb
+            _pb.slice_and_concat_wav_hard(source_pcm, keep_ranges, stitched_speech)
 
         stings_dict = {s["filename"]: Path(s["path"]) for s in get_available_stings()}
         intro_name = edit_data.get("intro_sting")
@@ -1999,12 +2021,11 @@ def render_podcast_pipeline(clean_id: str, edit_data: dict = None) -> tuple[bool
 
         current_track = stitched_speech
 
-        raw_stings = edit_data.get("stings", [])
         if raw_stings and stitched_speech.exists():
             valid_stings = []
-            for s in raw_stings:
+            for si, s in enumerate(raw_stings):
                 try:
-                    at_val = float(s.get("at", 0.0))
+                    at_val = float(refined_sting_map.get(si, s.get("at", 0.0)))
                     sf = s.get("music_file", "")
                     sp = stings_dict.get(sf)
                     if sp and sp.exists():
@@ -2207,11 +2228,22 @@ def render_podcast_pipeline(clean_id: str, edit_data: dict = None) -> tuple[bool
             return False, "", f"FFmpeg loudnorm failed: {res_final.stderr[:300]}"
 
         try:
+            audit_path = out_mp3.parent / "last_boundary_audit.json"
+            audit_path.write_text(json.dumps(boundary_audit, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+        try:
             shutil.rmtree(temp_dir, ignore_errors=True)
         except Exception:
             pass
 
-        return True, str(out_mp3), f"Podcast successfully rendered to podcast_{clean_id}.mp3 ({out_mp3.stat().st_size // 1024} KB)"
+        ambiguous_list = [a for a in boundary_audit if a.get("ambiguous")]
+        amb_note = ""
+        if ambiguous_list:
+            amb_desc = ", ".join(f"{a['kind']}@{a['raw_t']}s" for a in ambiguous_list[:5])
+            amb_note = f" [WARN: {len(ambiguous_list)} ambiguous boundary(ies): {amb_desc}]"
+        return True, str(out_mp3), f"Podcast successfully rendered to podcast_{clean_id}.mp3 ({out_mp3.stat().st_size // 1024} KB){amb_note}"
     except Exception as e:
         return False, "", f"Render pipeline failed: {str(e)}"
 
