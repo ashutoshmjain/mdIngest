@@ -2774,39 +2774,75 @@ def _file_stat_info(p: Path) -> dict:
     return {"exists": False, "path": str(p) if p else "", "size": 0, "size_kb": 0, "mtime": 0.0, "mtime_iso": ""}
 
 
-def _probe_gdrive_podcast_file(clean_id: str, remote_dir: str = "gdrive:dd_hub/audio") -> dict:
-    """Read-only probe of Google Drive remote podcast_<id>.mp3 size and mtime via rclone lsl."""
-    fname = f"podcast_{clean_id}.mp3"
+def _probe_gdrive_podcast_file(clean_id: str, remote_dir: str = "gdrive:dd_hub/audio", timeout_s: int = 60) -> dict:
+    """Read-only probe of Google Drive remote podcast_<id>.mp3 + conflict suffixes (Issue 248/249).
+
+    Uses --max-depth 1 to avoid walking subdirectories and inspects both canonical
+    podcast_<id>.mp3 / podcast_<id>_meta.json and any ..path1/..path2 conflict files.
+    """
+    mp3_name = f"podcast_{clean_id}.mp3"
+    meta_name = f"podcast_{clean_id}_meta.json"
+    prefix = f"podcast_{clean_id}"
     rclone_bin = shutil.which("rclone")
+    empty = {
+        "checked": True, "exists": False, "meta_exists": False,
+        "size": 0, "size_kb": 0, "mtime_iso": "", "conflicts": [], "error": "",
+    }
     if not rclone_bin:
-        return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": "rclone not installed"}
+        return dict(empty, error="rclone not installed")
     try:
         res = subprocess.run(
-            [rclone_bin, "lsl", f"{remote_dir}/", "--include", fname],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20,
+            [rclone_bin, "lsl", "--max-depth", "1", f"{remote_dir}/", "--include", f"{prefix}*"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout_s,
         )
         if res.returncode != 0:
             err = (res.stderr or res.stdout or f"rclone exit {res.returncode}").strip()[:300]
-            return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": err}
+            return dict(empty, error=err)
+        out = dict(empty, conflicts=[])
         for line in (res.stdout or "").splitlines():
             m = re.match(r"^\s*(\d+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+(.+?)\s*$", line)
-            if m and m.group(3).strip() == fname:
-                sz = int(m.group(1))
-                return {
-                    "checked": True,
-                    "exists": True,
-                    "size": sz,
-                    "size_kb": sz // 1024,
-                    "mtime_iso": m.group(2),
-                    "error": "",
-                }
-        return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": ""}
+            if not m:
+                continue
+            sz = int(m.group(1))
+            mt = m.group(2)
+            name = m.group(3).strip()
+            if "..path" in name and name.startswith(prefix):
+                out["conflicts"].append(name)
+            elif name == mp3_name:
+                out["exists"] = True
+                out["size"] = sz
+                out["size_kb"] = sz // 1024
+                out["mtime_iso"] = mt
+            elif name == meta_name:
+                out["meta_exists"] = True
+        out["conflicts"].sort()
+        return out
+    except subprocess.TimeoutExpired:
+        return dict(empty, error=f"rclone lsl timed out after {timeout_s}s")
     except Exception as e:
-        return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": str(e)[:300]}
+        return dict(empty, error=str(e)[:300])
+
+
+def _find_local_podcast_conflicts(hub_audio_dir: Path, clean_id: str) -> list[str]:
+    if not hub_audio_dir or not hub_audio_dir.exists():
+        return []
+    prefix = f"podcast_{clean_id}"
+    try:
+        return sorted(
+            p.name for p in hub_audio_dir.iterdir()
+            if p.is_file() and p.name.startswith(prefix) and "..path" in p.name
+        )
+    except Exception:
+        return []
 
 
 def get_podcast_sync_status(clean_id: str, check_drive: bool = False) -> dict:
-    """Return local render vs dd_hub/audio vs Google Drive sync status (Issue 248)."""
+    """Return local render vs dd_hub/audio vs Google Drive sync status (Issue 248/249).
+
+    drive_synced is True ONLY when canonical podcast_<id>.mp3 exists on Drive with
+    matching size, hub is not stale vs local, and ZERO ..path1/..path2 conflict files
+    exist locally or on Drive.
+    """
     local_mp3 = get_episode_podcast_mp3_path(clean_id)
     settings = load_settings()
     hub_audio_dir = resolve_hub_pickup_dir(subdir="audio", settings=settings)
@@ -2820,33 +2856,61 @@ def get_podcast_sync_status(clean_id: str, check_drive: bool = False) -> dict:
             or (local_info["mtime"] - hub_info["mtime"]) > 2.0
         )
     )
+    local_conflicts = _find_local_podcast_conflicts(hub_audio_dir, clean_id)
     drive_info = (
         _probe_gdrive_podcast_file(clean_id)
         if check_drive
-        else {"checked": False, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": ""}
+        else {"checked": False, "exists": False, "meta_exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "conflicts": [], "error": ""}
     )
+    all_conflicts = sorted(set(local_conflicts + list(drive_info.get("conflicts") or [])))
     drive_synced = bool(
         drive_info.get("checked")
         and drive_info.get("exists")
         and hub_info["exists"]
         and not hub_stale
         and int(drive_info.get("size") or 0) == int(hub_info["size"])
+        and len(all_conflicts) == 0
     )
     return {
         "clean_id": clean_id,
         "local": local_info,
         "hub": hub_info,
         "hub_stale": hub_stale,
+        "local_conflicts": local_conflicts,
+        "conflicts": all_conflicts,
         "drive": drive_info,
         "drive_synced": drive_synced,
     }
 
 
-def sync_podcast_to_drive(clean_id: str, custom_dest: str = "") -> dict:
-    """Stage latest local podcast MP3 to dd_hub/audio and push directly to Google Drive via rclone (Issue 248).
+def _wait_for_bisync_lock_release(lock_path: Path, max_wait_s: int = 90) -> bool:
+    """Wait for an in-flight sync-gdrive.sh cron run to release its flock."""
+    import time as _t
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    deadline = _t.time() + max_wait_s
+    while _t.time() < deadline:
+        try:
+            with open(lock_path, "a+") as lf:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                return True
+        except BlockingIOError:
+            _t.sleep(1.5)
+        except Exception:
+            return True
+    return False
 
-    Never falsely reports Drive synced: distinguishes local_ready, hub_staged, and drive_synced
-    with verified size/mtime and actionable error details.
+
+def sync_podcast_to_drive(clean_id: str, custom_dest: str = "") -> dict:
+    """Single-writer sync: stage to dd_hub/audio and trigger rclone/sync-gdrive.sh (Issue 249).
+
+    NEVER calls `rclone copyto` directly against gdrive:dd_hub/audio/ because that races
+    with `rclone bisync` cron and causes ..path1/..path2 conflict renames.
+    Instead, stages locally into dd_hub/audio/ and coordinates through the single-writer
+    `rclone/sync-gdrive.sh` script (shared /tmp/rclone_bisync.lock).
     """
     local_mp3 = get_episode_podcast_mp3_path(clean_id)
     if not local_mp3.exists():
@@ -2876,49 +2940,64 @@ def sync_podcast_to_drive(clean_id: str, custom_dest: str = "") -> dict:
 
     settings = load_settings()
     hub_audio_dir = resolve_hub_pickup_dir(custom_dest=custom_dest, subdir="audio", settings=settings)
-    rclone_bin = shutil.which("rclone")
-    if not rclone_bin:
+    local_conflicts = _find_local_podcast_conflicts(hub_audio_dir, clean_id)
+    if local_conflicts:
         st = get_podcast_sync_status(clean_id, check_drive=False)
+        err_detail = f"Conflict files present in dd_hub/audio: {', '.join(local_conflicts)}"
         return {
             "success": False,
             "local_ready": True,
             "hub_staged": True,
             "drive_synced": False,
             "sync_status": st,
-            "error": "rclone not installed on this host",
-            "message": f"Staged to {hub_audio_dir} ({st['hub']['size_kb']} KB), but rclone is not installed to push to Drive.",
+            "error": err_detail,
+            "message": f"Local ready ({st['local']['size_kb']} KB) · Hub staged · {err_detail}",
         }
 
-    files_to_push = [
-        hub_audio_dir / f"podcast_{clean_id}.mp3",
-        hub_audio_dir / f"podcast_{clean_id}_meta.json",
-        hub_audio_dir / f"podcast_{clean_id}_cover.jpg",
-    ]
-    push_errors = []
-    for fpath in files_to_push:
-        if not fpath.exists():
-            continue
-        try:
-            res = subprocess.run(
-                [
-                    rclone_bin, "copyto",
-                    "--drive-chunk-size", "8M",
-                    str(fpath),
-                    f"gdrive:dd_hub/audio/{fpath.name}",
-                ],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180,
-            )
-            if res.returncode != 0:
-                err_txt = (res.stderr or res.stdout or f"rclone exit {res.returncode}").strip()[:300]
-                push_errors.append(f"{fpath.name}: {err_txt}")
-        except Exception as pe:
-            push_errors.append(f"{fpath.name}: {pe}")
+    sync_script = PROJECT_ROOT / "rclone" / "sync-gdrive.sh"
+    bash_bin = shutil.which("bash")
+    lock_file = Path(os.environ.get("RCLONE_HUB_LOCK", "/tmp/rclone_bisync.lock"))
+    if not sync_script.exists() or not bash_bin:
+        st = get_podcast_sync_status(clean_id, check_drive=False)
+        err_detail = f"Single-writer sync script unavailable ({sync_script})"
+        return {
+            "success": False,
+            "local_ready": True,
+            "hub_staged": True,
+            "drive_synced": False,
+            "sync_status": st,
+            "error": err_detail,
+            "message": f"Hub staged ({st['hub']['size_kb']} KB), but {err_detail}",
+        }
+
+    _wait_for_bisync_lock_release(lock_file, max_wait_s=90)
+    sync_err = ""
+    try:
+        res = subprocess.run(
+            [bash_bin, str(sync_script)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240,
+        )
+        if res.returncode != 0:
+            sync_err = (res.stderr or res.stdout or f"sync-gdrive.sh exit {res.returncode}").strip()[:300]
+    except subprocess.TimeoutExpired:
+        sync_err = "sync-gdrive.sh timed out after 240s"
+    except Exception as se:
+        sync_err = str(se)[:300]
 
     st = get_podcast_sync_status(clean_id, check_drive=True)
-    if push_errors or not st["drive_synced"]:
-        err_detail = "; ".join(push_errors) or st["drive"].get("error") or (
-            f"Drive size mismatch (hub={st['hub']['size']}B, drive={st['drive']['size']}B)"
-        )
+    if sync_err or not st["drive_synced"]:
+        reasons = []
+        if sync_err:
+            reasons.append(sync_err)
+        if st["conflicts"]:
+            reasons.append(f"conflict suffixes detected: {', '.join(st['conflicts'])}")
+        if st["drive"].get("error"):
+            reasons.append(st["drive"]["error"])
+        elif not st["drive"].get("exists"):
+            reasons.append(f"canonical podcast_{clean_id}.mp3 missing on Drive")
+        elif int(st["drive"].get("size") or 0) != int(st["hub"]["size"]):
+            reasons.append(f"Drive size mismatch (hub={st['hub']['size']}B, drive={st['drive']['size']}B)")
+        err_detail = "; ".join(reasons) or "Drive sync not verified"
         return {
             "success": False,
             "local_ready": True,

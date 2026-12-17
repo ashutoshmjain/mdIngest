@@ -4239,13 +4239,19 @@ if __name__ == '__main__':
                 else drvStr = 'Missing on Drive';
             }
 
+            const conflicts = st.conflicts || [];
             rowsEl.innerHTML =
                 `<div><b>Local:</b> ${escapeHtml(locStr)}</div>` +
                 `<div><b>Hub:</b> ${escapeHtml(hubStr)}</div>` +
-                `<div><b>Drive:</b> ${escapeHtml(drvStr)}</div>`;
+                `<div><b>Drive:</b> ${escapeHtml(drvStr)}</div>` +
+                (conflicts.length ? `<div style="color:#991b1b;font-weight:700;"><b>Conflicts:</b> ${escapeHtml(conflicts.join(', '))}</div>` : '');
 
             if (pill) {
-                if (st.drive_synced) {
+                if (conflicts.length) {
+                    pill.style.background = '#fee2e2';
+                    pill.style.color = '#991b1b';
+                    pill.innerText = 'Conflict!';
+                } else if (st.drive_synced) {
                     pill.style.background = '#d1fae5';
                     pill.style.color = '#065f46';
                     pill.innerText = 'Drive Synced ✓';
