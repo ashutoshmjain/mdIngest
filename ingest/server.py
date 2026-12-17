@@ -1754,9 +1754,20 @@ def get_available_stings() -> list[dict]:
     return stings
 
 def load_podcast_edit(clean_id: str) -> dict:
-    """Loads podcast_edit.json or returns default non-destructive schema."""
-    edit_path = get_episode_podcast_edit_path(clean_id)
-    if edit_path.exists():
+    """Loads podcast_edit.json (hub-first / newest between hub and local) or returns default schema (Issue 252)."""
+    local_path = get_episode_podcast_edit_path(clean_id)
+    candidates = []
+    if local_path.exists():
+        candidates.append(local_path)
+    try:
+        hub_path = get_dd_hub_root() / "episodes" / str(clean_id) / "podcast_edit.json"
+        if hub_path.exists():
+            candidates.append(hub_path)
+    except Exception:
+        pass
+    # Prefer the most recently modified copy when both exist
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for edit_path in candidates:
         try:
             with open(edit_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -1783,17 +1794,30 @@ def load_podcast_edit(clean_id: str) -> dict:
     }
 
 def save_podcast_edit(clean_id: str, edit_data: dict) -> bool:
-    """Saves updated cuts, stings and parameters to podcast_edit.json."""
+    """Atomically saves updated cuts, stings and parameters to local AND hub podcast_edit.json (Issue 252)."""
     try:
         edit_path = get_episode_podcast_edit_path(clean_id)
+        edit_path.parent.mkdir(parents=True, exist_ok=True)
         edit_data["episode"] = clean_id
         edit_data["updated_at"] = datetime.now().isoformat()
         if "cuts" in edit_data and isinstance(edit_data["cuts"], list):
             edit_data["cuts"] = sorted(edit_data["cuts"], key=lambda c: float(c.get("start", 0)))
         if "stings" in edit_data and isinstance(edit_data["stings"], list):
             edit_data["stings"] = sorted(edit_data["stings"], key=lambda s: float(s.get("at", 0)))
-        with open(edit_path, "w", encoding="utf-8") as f:
-            json.dump(edit_data, f, indent=2)
+        payload = json.dumps(edit_data, indent=2, ensure_ascii=False)
+        tmp_local = edit_path.parent / f".podcast_edit.{os.getpid()}.tmp"
+        tmp_local.write_text(payload, encoding="utf-8")
+        tmp_local.replace(edit_path)
+        # Mirror atomically to dd_hub/episodes/<id>/podcast_edit.json (best-effort)
+        try:
+            hub_ep = get_dd_hub_root() / "episodes" / str(clean_id)
+            hub_ep.mkdir(parents=True, exist_ok=True)
+            hub_path = hub_ep / "podcast_edit.json"
+            tmp_hub = hub_ep / f".podcast_edit.{os.getpid()}.tmp"
+            tmp_hub.write_text(payload, encoding="utf-8")
+            tmp_hub.replace(hub_path)
+        except Exception as _he:
+            print(f"[PODCAST] Warning mirroring podcast_edit.json to hub for {clean_id}: {_he}")
         return True
     except Exception as e:
         print(f"[PODCAST] Failed to save {clean_id} podcast_edit.json: {e}")
@@ -2585,6 +2609,34 @@ def structure_podcast_stings_and_cuts(clean_id: str) -> dict:
         "edit": edit_data
     }
 
+def _build_pre_slices(at_sec: float, pre_sec: float, cuts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Walk backwards from at_sec skipping cut regions until pre_sec of kept speech is collected (Issue 252)."""
+    cursor = max(0.0, float(at_sec))
+    rem = max(0.0, float(pre_sec))
+    slices_rev = []
+    for cs, ce in sorted(cuts, key=lambda x: x[0], reverse=True):
+        if cs >= cursor:
+            continue
+        if ce < cursor:
+            avail = cursor - ce
+            take = min(rem, avail)
+            if take > 0.08:
+                slices_rev.append((cursor - take, take))
+                rem -= take
+        cursor = min(cursor, cs)
+        if rem <= 0.05 or cursor <= 0.02:
+            break
+    if rem > 0.05 and cursor > 0.02:
+        take = min(rem, cursor)
+        if take > 0.08:
+            slices_rev.append((cursor - take, take))
+    slices_rev.reverse()
+    if not slices_rev:
+        s0 = max(0.0, float(at_sec) - float(pre_sec))
+        slices_rev = [(s0, max(0.5, float(at_sec) - s0))]
+    return slices_rev
+
+
 def generate_sting_flow_preview(clean_id: str, sting_file: str, at_sec: float, pre_sec: float = 15.0, post_sec: float = 15.0) -> Path | None:
     """
     Generates a contextual preview around the sting at at_sec:
@@ -2624,17 +2676,38 @@ def generate_sting_flow_preview(clean_id: str, sting_file: str, at_sec: float, p
     preview_dir = get_episode_podcast_dir(clean_id) / "previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
     clean_stem = re.sub(r'[^a-zA-Z0-9_-]', '_', Path(sting_file).stem)
-    # Issue 192: window is part of the cache key so a 3.5/8 popover preview
-    # never reuses a stale default-window (15/15) render.
-    out_file = preview_dir / f"flow_{int(at_sec * 100)}_{clean_stem}_p{pre_sec:g}q{post_sec:g}.mp3"
+
+    # Issue 252: load cuts BEFORE computing cache key and honor cuts on BOTH pre-sting and post-sting sides!
+    edit_data = load_podcast_edit(clean_id)
+    cuts = []
+    for c in edit_data.get("cuts", []):
+        try:
+            cs, ce = float(c.get("start", 0.0)), float(c.get("end", 0.0))
+            if ce > cs + 0.05:
+                cuts.append((cs, ce))
+        except Exception:
+            pass
+    cuts.sort(key=lambda x: x[0])
+
+    import hashlib as _hl
+    near_cuts = [
+        [round(cs, 3), round(ce, 3)]
+        for cs, ce in cuts
+        if ce >= (at_sec - pre_sec - 45.0) and cs <= (at_sec + post_sec + 45.0)
+    ]
+    cuts_sig = _hl.md5(json.dumps(near_cuts).encode("utf-8")).hexdigest()[:10]
+    out_file = preview_dir / f"flow_{int(at_sec * 100)}_{clean_stem}_p{pre_sec:g}q{post_sec:g}_c{cuts_sig}.mp3"
+
+    # Reuse cached short slice if cuts signature and audio mtime still match
+    if out_file.exists() and out_file.stat().st_size > 1000 and out_file.stat().st_mtime >= audio_path.stat().st_mtime:
+        return out_file
 
     # Check if this is the outro conclusion sting at the very end of the speech track
     is_outro_ending = (at_sec >= total_dur - 3.0) or ("conclusion" in sting_file and at_sec >= total_dur - 45.0)
 
     if is_outro_ending:
-        # Previews the final 18 seconds of dialogue up to the final words, followed by 0.2s silence and 5.5s conclusion sting fading out over 2.0s!
-        seg1_dur = min(18.0, at_sec)
-        seg1_start = max(0.0, at_sec - seg1_dur)
+        pre_slices = _build_pre_slices(at_sec, min(18.0, at_sec), cuts)
+        seg1_dur = sum(d for _, d in pre_slices)
         silence_front = 0.2
         sting_start_s = seg1_dur + silence_front
         sting_start_ms = int(sting_start_s * 1000)
@@ -2643,16 +2716,30 @@ def generate_sting_flow_preview(clean_id: str, sting_file: str, at_sec: float, p
         fade_out_dur = min(2.0, eff_outro_dur)
         fade_out_st = max(0.0, eff_outro_dur - fade_out_dur)
 
-        filter_str = (
-            f"[1:a]atrim=0:{eff_outro_dur:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_out_dur:.3f},adelay={sting_start_ms}|{sting_start_ms}[sting_delayed];"
-            f"[0:a][sting_delayed]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[out]"
+        inputs = []
+        filter_parts = []
+        mix_labels = []
+        cur_d = 0.0
+        for idx_pre, (ps, pd) in enumerate(pre_slices):
+            inputs.extend(["-ss", f"{ps:.3f}", "-t", f"{pd:.3f}", "-i", str(audio_path)])
+            d_ms = int(cur_d * 1000)
+            filter_parts.append(f"[{idx_pre}:a]adelay={d_ms}|{d_ms}[spre{idx_pre}];")
+            mix_labels.append(f"[spre{idx_pre}]")
+            cur_d += pd
+        st_idx = len(pre_slices)
+        inputs.extend(["-i", str(sting_path)])
+        filter_parts.append(
+            f"[{st_idx}:a]atrim=0:{eff_outro_dur:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_out_dur:.3f},adelay={sting_start_ms}|{sting_start_ms}[sting_delayed];"
+        )
+        mix_labels.append("[sting_delayed]")
+        filter_parts.append(
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:dropout_transition=0:normalize=0[out]"
         )
 
         cmd = [
             "ffmpeg", "-y",
-            "-ss", f"{seg1_start:.3f}", "-t", f"{seg1_dur:.3f}", "-i", str(audio_path),
-            "-i", str(sting_path),
-            "-filter_complex", filter_str,
+        ] + inputs + [
+            "-filter_complex", "".join(filter_parts),
             "-map", "[out]",
             "-c:a", "libmp3lame", "-b:a", "128k",
             str(out_file)
@@ -2665,21 +2752,9 @@ def generate_sting_flow_preview(clean_id: str, sting_file: str, at_sec: float, p
             print(f"[PODCAST] Outro flow preview ffmpeg error: {e}")
         return None
 
-    # Mid-roll / Intro transition:
-    # Check if podcast_edit.json has cuts right around at_sec (e.g., stripped welcome sentence)
-    edit_data = load_podcast_edit(clean_id)
-    cuts = []
-    for c in edit_data.get("cuts", []):
-        try:
-            cs, ce = float(c.get("start", 0.0)), float(c.get("end", 0.0))
-            if ce > cs + 0.05:
-                cuts.append((cs, ce))
-        except Exception:
-            pass
-    cuts.sort(key=lambda x: x[0])
-
-    seg1_start = max(0.0, at_sec - pre_sec)
-    seg1_dur = max(0.5, at_sec - seg1_start)
+    # Mid-roll / Intro transition (honors cuts on BOTH pre-sting and post-sting sides)
+    pre_slices = _build_pre_slices(at_sec, pre_sec, cuts)
+    seg1_dur = sum(d for _, d in pre_slices)
 
     # Build post-sting speech intervals skipping any cut regions in [at_sec, at_sec + post_sec + 10]
     post_cursor = min(total_dur, at_sec)
@@ -2720,24 +2795,31 @@ def generate_sting_flow_preview(clean_id: str, sting_file: str, at_sec: float, p
     crossfade_dur = 1.0
     seg2_start_s = max(seg1_dur, sting_start_s + eff_sting_dur - crossfade_dur)
 
-    inputs = ["-ss", f"{seg1_start:.3f}", "-t", f"{seg1_dur:.3f}", "-i", str(audio_path)]
-    post_labels = []
+    inputs = []
+    filter_parts = []
+    mix_labels = []
+    in_counter = 0
+    cur_pre_s = 0.0
+    for idx_pre, (ps, pd) in enumerate(pre_slices):
+        inputs.extend(["-ss", f"{ps:.3f}", "-t", f"{pd:.3f}", "-i", str(audio_path)])
+        d_ms = int(cur_pre_s * 1000)
+        filter_parts.append(f"[{in_counter}:a]adelay={d_ms}|{d_ms}[spre{idx_pre}];")
+        mix_labels.append(f"[spre{idx_pre}]")
+        cur_pre_s += pd
+        in_counter += 1
+
     cur_delay_s = seg2_start_s
     for idx_p, (ps, pd) in enumerate(post_slices):
         inputs.extend(["-ss", f"{ps:.3f}", "-t", f"{pd:.3f}", "-i", str(audio_path)])
         delay_ms = int(cur_delay_s * 1000)
         # Strictly ZERO afade=t=in on human speech so incoming words enter at 100% full volume
-        post_labels.append((idx_p + 1, delay_ms, f"[spost{idx_p}]"))
+        filter_parts.append(f"[{in_counter}:a]adelay={delay_ms}|{delay_ms}[spost{idx_p}];")
+        mix_labels.append(f"[spost{idx_p}]")
         cur_delay_s += pd
+        in_counter += 1
 
-    sting_in_idx = len(post_slices) + 1
+    sting_in_idx = in_counter
     inputs.extend(["-i", str(sting_path)])
-
-    filter_parts = []
-    mix_labels = ["[0:a]"]
-    for in_i, d_ms, lbl in post_labels:
-        filter_parts.append(f"[{in_i}:a]adelay={d_ms}|{d_ms}{lbl};")
-        mix_labels.append(lbl)
     filter_parts.append(
         f"[{sting_in_idx}:a]atrim=0:{eff_sting_dur:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_out_dur:.3f},adelay={sting_start_ms}|{sting_start_ms}[sting_delayed];"
     )
@@ -2806,11 +2888,16 @@ def _file_stat_info(p: Path) -> dict:
     return {"exists": False, "path": str(p) if p else "", "size": 0, "size_kb": 0, "mtime": 0.0, "mtime_iso": ""}
 
 
-def _probe_gdrive_podcast_file(clean_id: str, remote_dir: str = "gdrive:dd_hub/audio", timeout_s: int = 60) -> dict:
-    """Read-only probe of Google Drive remote podcast_<id>.mp3 + conflict suffixes (Issue 248/249).
+DRIVE_SYNC_JOBS: dict[str, dict] = {}
+DRIVE_SYNC_LOCK = threading.Lock()
 
-    Uses --max-depth 1 to avoid walking subdirectories and inspects both canonical
-    podcast_<id>.mp3 / podcast_<id>_meta.json and any ..path1/..path2 conflict files.
+
+def _probe_gdrive_podcast_file(clean_id: str, remote_dir: str = "gdrive:dd_hub/audio", timeout_s: int = 90) -> dict:
+    """Read-only probe of Google Drive remote podcast_<id>.mp3 + conflict suffixes (Issue 248/249/251).
+
+    Uses --max-depth 1 and --contimeout/--timeout so dead post-sleep TCP sockets fail fast
+    and retry instead of hanging. Returns timed_out=True on timeout so callers never confuse
+    a slow probe with a failed upload.
     """
     mp3_name = f"podcast_{clean_id}.mp3"
     meta_name = f"podcast_{clean_id}_meta.json"
@@ -2818,13 +2905,17 @@ def _probe_gdrive_podcast_file(clean_id: str, remote_dir: str = "gdrive:dd_hub/a
     rclone_bin = shutil.which("rclone")
     empty = {
         "checked": True, "exists": False, "meta_exists": False,
-        "size": 0, "size_kb": 0, "mtime_iso": "", "conflicts": [], "error": "",
+        "size": 0, "size_kb": 0, "mtime_iso": "", "conflicts": [], "error": "", "timed_out": False,
     }
     if not rclone_bin:
         return dict(empty, error="rclone not installed")
     try:
         res = subprocess.run(
-            [rclone_bin, "lsl", "--max-depth", "1", f"{remote_dir}/", "--include", f"{prefix}*"],
+            [
+                rclone_bin, "lsl", "--max-depth", "1",
+                "--contimeout", "15s", "--timeout", "30s", "--retries", "2",
+                f"{remote_dir}/", "--include", f"{prefix}*",
+            ],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout_s,
         )
         if res.returncode != 0:
@@ -2850,7 +2941,7 @@ def _probe_gdrive_podcast_file(clean_id: str, remote_dir: str = "gdrive:dd_hub/a
         out["conflicts"].sort()
         return out
     except subprocess.TimeoutExpired:
-        return dict(empty, error=f"rclone lsl timed out after {timeout_s}s")
+        return dict(empty, timed_out=True, error=f"rclone lsl timed out after {timeout_s}s (does not prove upload failed)")
     except Exception as e:
         return dict(empty, error=str(e)[:300])
 
@@ -2903,8 +2994,26 @@ def get_podcast_sync_status(clean_id: str, check_drive: bool = False) -> dict:
         and int(drive_info.get("size") or 0) == int(hub_info["size"])
         and len(all_conflicts) == 0
     )
+    with DRIVE_SYNC_LOCK:
+        job = dict(DRIVE_SYNC_JOBS.get(clean_id) or {})
+    if all_conflicts:
+        state = "conflict"
+    elif drive_synced:
+        state = "synced"
+    elif job.get("state") == "syncing":
+        state = "syncing"
+    elif drive_info.get("timed_out") or job.get("state") == "pending_verification":
+        state = "pending_verification"
+    elif drive_info.get("checked") and drive_info.get("error"):
+        state = "failed"
+    elif hub_stale or (drive_info.get("checked") and not drive_synced):
+        state = "not_synced"
+    else:
+        state = "local_ready" if local_info["exists"] else "no_render"
     return {
         "clean_id": clean_id,
+        "state": state,
+        "in_progress": state == "syncing",
         "local": local_info,
         "hub": hub_info,
         "hub_stale": hub_stale,
@@ -2912,6 +3021,7 @@ def get_podcast_sync_status(clean_id: str, check_drive: bool = False) -> dict:
         "conflicts": all_conflicts,
         "drive": drive_info,
         "drive_synced": drive_synced,
+        "sync_job": job,
     }
 
 
@@ -3004,53 +3114,162 @@ def sync_podcast_to_drive(clean_id: str, custom_dest: str = "") -> dict:
 
     _wait_for_bisync_lock_release(lock_file, max_wait_s=90)
     sync_err = ""
+    timed_out = False
     try:
+        env = dict(os.environ)
+        env.setdefault("RCLONE_CONTIMEOUT", "15s")
+        env.setdefault("RCLONE_TIMEOUT", "60s")
         res = subprocess.run(
             [bash_bin, str(sync_script)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=240,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=900, env=env,
         )
         if res.returncode != 0:
             sync_err = (res.stderr or res.stdout or f"sync-gdrive.sh exit {res.returncode}").strip()[:300]
     except subprocess.TimeoutExpired:
-        sync_err = "sync-gdrive.sh timed out after 240s"
+        timed_out = True
+        sync_err = "sync-gdrive.sh timed out after 900s (timeout does not prove upload failed)"
     except Exception as se:
         sync_err = str(se)[:300]
 
+    # Issue 251: Always re-verify canonical Drive pair BEFORE declaring FAILED!
     st = get_podcast_sync_status(clean_id, check_drive=True)
-    if sync_err or not st["drive_synced"]:
-        reasons = []
-        if sync_err:
-            reasons.append(sync_err)
-        if st["conflicts"]:
-            reasons.append(f"conflict suffixes detected: {', '.join(st['conflicts'])}")
-        if st["drive"].get("error"):
-            reasons.append(st["drive"]["error"])
-        elif not st["drive"].get("exists"):
-            reasons.append(f"canonical podcast_{clean_id}.mp3 missing on Drive")
-        elif int(st["drive"].get("size") or 0) != int(st["hub"]["size"]):
-            reasons.append(f"Drive size mismatch (hub={st['hub']['size']}B, drive={st['drive']['size']}B)")
-        err_detail = "; ".join(reasons) or "Drive sync not verified"
+    if st["drive_synced"]:
+        return {
+            "success": True,
+            "state": "synced",
+            "in_progress": False,
+            "local_ready": True,
+            "hub_staged": True,
+            "drive_synced": True,
+            "sync_status": st,
+            "error": "",
+            "message": (
+                f"Local ready ({st['local']['size_kb']} KB) · "
+                f"Drive synced ({st['drive']['size_kb']} KB @ {st['drive']['mtime_iso']})"
+            ),
+        }
+
+    is_timeout = timed_out or bool(st["drive"].get("timed_out"))
+    reasons = []
+    if sync_err:
+        reasons.append(sync_err)
+    if st["conflicts"]:
+        reasons.append(f"conflict suffixes detected: {', '.join(st['conflicts'])}")
+    if st["drive"].get("error"):
+        reasons.append(st["drive"]["error"])
+    elif not st["drive"].get("exists"):
+        reasons.append(f"canonical podcast_{clean_id}.mp3 missing on Drive")
+    elif int(st["drive"].get("size") or 0) != int(st["hub"]["size"]):
+        reasons.append(f"Drive size mismatch (hub={st['hub']['size']}B, drive={st['drive']['size']}B)")
+    err_detail = "; ".join(reasons) or "Drive sync not verified"
+    if is_timeout and not st["conflicts"]:
         return {
             "success": False,
+            "state": "pending_verification",
+            "in_progress": False,
             "local_ready": True,
             "hub_staged": True,
             "drive_synced": False,
-            "sync_status": st,
+            "sync_status": dict(st, state="pending_verification"),
             "error": err_detail,
-            "message": f"Local render ready ({st['local']['size_kb']} KB) · Hub staged ({st['hub']['size_kb']} KB) · Drive sync FAILED: {err_detail}",
+            "message": f"Local ready ({st['local']['size_kb']} KB) · Hub staged ({st['hub']['size_kb']} KB) · Pending Drive check (timeout does not prove upload failed): {err_detail}",
         }
-
     return {
-        "success": True,
+        "success": False,
+        "state": "conflict" if st["conflicts"] else "failed",
+        "in_progress": False,
         "local_ready": True,
         "hub_staged": True,
-        "drive_synced": True,
+        "drive_synced": False,
+        "sync_status": st,
+        "error": err_detail,
+        "message": f"Local render ready ({st['local']['size_kb']} KB) · Hub staged ({st['hub']['size_kb']} KB) · Drive sync FAILED: {err_detail}",
+    }
+
+
+def start_async_podcast_drive_sync(clean_id: str, custom_dest: str = "") -> dict:
+    """Stage locally and kick off single-writer sync-gdrive.sh asynchronously without blocking render (Issue 251)."""
+    local_mp3 = get_episode_podcast_mp3_path(clean_id)
+    if not local_mp3.exists():
+        st = get_podcast_sync_status(clean_id, check_drive=False)
+        return {
+            "success": False, "state": "failed", "in_progress": False,
+            "local_ready": False, "hub_staged": False, "drive_synced": False,
+            "sync_status": st,
+            "error": f"Local podcast_{clean_id}.mp3 not rendered yet.",
+            "message": f"Local podcast_{clean_id}.mp3 not rendered yet.",
+        }
+    exp_ok, exp_msg = export_podcast_to_gdrive(clean_id, custom_dest=custom_dest)
+    if not exp_ok:
+        st = get_podcast_sync_status(clean_id, check_drive=False)
+        return {
+            "success": False, "state": "failed", "in_progress": False,
+            "local_ready": True, "hub_staged": False, "drive_synced": False,
+            "sync_status": st, "error": exp_msg,
+            "message": f"Local render ready ({local_mp3.stat().st_size // 1024} KB), but hub export failed: {exp_msg}",
+        }
+    settings = load_settings()
+    hub_audio_dir = resolve_hub_pickup_dir(custom_dest=custom_dest, subdir="audio", settings=settings)
+    local_conflicts = _find_local_podcast_conflicts(hub_audio_dir, clean_id)
+    if local_conflicts:
+        st = get_podcast_sync_status(clean_id, check_drive=False)
+        err_detail = f"Conflict files present in dd_hub/audio: {', '.join(local_conflicts)}"
+        return {
+            "success": False, "state": "conflict", "in_progress": False,
+            "local_ready": True, "hub_staged": True, "drive_synced": False,
+            "sync_status": st, "error": err_detail,
+            "message": f"Local ready ({st['local']['size_kb']} KB) · Hub staged · {err_detail}",
+        }
+
+    with DRIVE_SYNC_LOCK:
+        cur = DRIVE_SYNC_JOBS.get(clean_id)
+        if cur and cur.get("state") == "syncing":
+            st = get_podcast_sync_status(clean_id, check_drive=False)
+            return {
+                "success": True, "state": "syncing", "in_progress": True,
+                "local_ready": True, "hub_staged": True, "drive_synced": False,
+                "sync_status": st, "error": "",
+                "message": f"Local ready ({st['local']['size_kb']} KB) · Drive sync already running in background...",
+            }
+        DRIVE_SYNC_JOBS[clean_id] = {
+            "state": "syncing",
+            "started_at": datetime.now().isoformat(),
+            "message": "Syncing to Google Drive via single-writer bisync...",
+        }
+
+    def _worker():
+        try:
+            out = sync_podcast_to_drive(clean_id, custom_dest=custom_dest)
+            with DRIVE_SYNC_LOCK:
+                DRIVE_SYNC_JOBS[clean_id] = {
+                    "state": out.get("state", "failed"),
+                    "finished_at": datetime.now().isoformat(),
+                    "message": out.get("message", ""),
+                    "error": out.get("error", ""),
+                    "drive_synced": bool(out.get("drive_synced")),
+                }
+        except Exception as exc:
+            with DRIVE_SYNC_LOCK:
+                DRIVE_SYNC_JOBS[clean_id] = {
+                    "state": "pending_verification",
+                    "finished_at": datetime.now().isoformat(),
+                    "message": f"Background sync exception: {exc}",
+                    "error": str(exc),
+                    "drive_synced": False,
+                }
+
+    threading.Thread(target=_worker, daemon=True).start()
+    st = get_podcast_sync_status(clean_id, check_drive=False)
+    return {
+        "success": True,
+        "state": "syncing",
+        "in_progress": True,
+        "local_ready": True,
+        "hub_staged": True,
+        "drive_synced": False,
         "sync_status": st,
         "error": "",
-        "message": (
-            f"Local ready ({st['local']['size_kb']} KB) · "
-            f"Drive synced ({st['drive']['size_kb']} KB @ {st['drive']['mtime_iso']})"
-        ),
+        "message": f"Local ready ({st['local']['size_kb']} KB) · Hub staged ({st['hub']['size_kb']} KB) · Syncing to Google Drive in background...",
     }
 
 
@@ -6999,7 +7218,11 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"success": False, "error": "clean_id is required"}, status=400)
                 return
             ok = save_podcast_edit(clean_id, edit)
-            self.send_json({"success": ok, "message": "Saved podcast_edit.json successfully" if ok else "Failed to save"})
+            saved = load_podcast_edit(clean_id) if ok else edit
+            self.send_json(
+                {"success": ok, "edit": saved, "message": "Saved podcast_edit.json successfully" if ok else "Failed to save podcast_edit.json"},
+                status=200 if ok else 500,
+            )
             return
 
         if path == "/api/podcast/replace_audio":
@@ -7200,12 +7423,16 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             mp3_path = get_episode_podcast_mp3_path(clean_id)
             drive_res = None
             if success and mp3_path.exists():
-                drive_res = sync_podcast_to_drive(clean_id)
+                drive_res = start_async_podcast_drive_sync(clean_id)
             sync_st = (drive_res or {}).get("sync_status") or get_podcast_sync_status(clean_id, check_drive=False)
             drive_synced = bool((drive_res or {}).get("drive_synced"))
             combined_msg = (drive_res or {}).get("message") if drive_res else msg
+            if drive_res and msg and "[WARN:" in msg:
+                combined_msg = f"{combined_msg} {msg[msg.index('[WARN:'):]}"
             self.send_json({
                 "success": success,
+                "state": (drive_res or {}).get("state", "failed"),
+                "in_progress": bool((drive_res or {}).get("in_progress")),
                 "local_ready": bool(success and mp3_path.exists()),
                 "drive_synced": drive_synced,
                 "drive_error": (drive_res or {}).get("error", ""),
@@ -7225,8 +7452,9 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             if not clean_id:
                 self.send_json({"success": False, "error": "clean_id is required"}, status=400)
                 return
-            res = sync_podcast_to_drive(clean_id, custom_dest=custom_dest)
-            self.send_json(res, status=200 if res.get("success") else 500)
+            res = start_async_podcast_drive_sync(clean_id, custom_dest=custom_dest)
+            status_code = 200 if (res.get("success") or res.get("in_progress")) else 500
+            self.send_json(res, status=status_code)
             return
 
         if path == "/api/podcast/render_video":

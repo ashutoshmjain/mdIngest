@@ -3276,7 +3276,8 @@ if __name__ == '__main__':
 
                 const cutObj = isWordCut(w);
                 if (cutObj) {
-                    currentPara.push(`<span class="tx-word tx-cut" data-idx="${idx}" data-start="${w.start}" data-end="${w.end}" data-cut-id="${escapeHtml(cutObj.id || '')}">${escapeHtml(w.word)} </span>`);
+                    const cid = String(cutObj.id || '');
+                    currentPara.push(`<span class="tx-word tx-cut" data-idx="${idx}" data-start="${w.start}" data-end="${w.end}" data-cut-id="${escapeHtml(cid)}" style="cursor:pointer;" title="Click to restore this cut" onclick="handleCutWordClick(event, '${escapeHtml(cid)}', ${cutObj.start}, ${cutObj.end})">${escapeHtml(w.word)} </span>`);
                 } else {
                     currentPara.push(`<span class="tx-word" data-idx="${idx}" data-start="${w.start}" data-end="${w.end}">${escapeHtml(w.word)} </span>`);
                 }
@@ -3390,15 +3391,60 @@ if __name__ == '__main__':
             renderPodcastStudioView(currentPodcastData);
         }
 
+        function handleCutWordClick(ev, cutId, cutStart, cutEnd) {
+            const sel = window.getSelection ? window.getSelection() : null;
+            if (sel && !sel.isCollapsed && String(sel.toString() || '').trim().length > 0) {
+                return; // user is dragging a text selection, not clicking to restore
+            }
+            if (ev) ev.stopPropagation();
+            restoreCutById(cutId, cutStart, cutEnd);
+        }
+
+        async function restoreCutById(cutId, cutStart, cutEnd) {
+            if (!currentPodcastData) return;
+            const curEdit = currentPodcastData.edit || { cuts: [], stings: [] };
+            const origCuts = curEdit.cuts || [];
+            let removed = null;
+            const remaining = origCuts.filter(c => {
+                if (removed) return true;
+                const matchById = cutId && c.id && String(c.id) === String(cutId);
+                const matchBySpan = (!cutId || !c.id) &&
+                    Math.abs(Number(c.start) - Number(cutStart)) < 0.05 &&
+                    Math.abs(Number(c.end) - Number(cutEnd)) < 0.05;
+                if (matchById || matchBySpan) {
+                    removed = c;
+                    return false;
+                }
+                return true;
+            });
+            if (!removed) return;
+            const nextEdit = Object.assign({}, curEdit, { cuts: remaining });
+            const ok = await savePodcastEditToServer(nextEdit);
+            if (!ok) {
+                showToast('Failed to persist restored cut to server — cut kept.', { level: 'error' });
+                return;
+            }
+            renderPodcastStudioView(currentPodcastData);
+            const snippet = String(removed.text || '').slice(0, 40);
+            showToast(`Restored cut: "${snippet}${snippet.length >= 40 ? '...' : ''}"`, { level: 'success' });
+        }
+
         async function undoLastCut() {
             if (!currentPodcastData) return;
-            const edit = currentPodcastData.edit || { cuts: [], stings: [] };
-            if (!edit.cuts || edit.cuts.length === 0) return;
+            const curEdit = currentPodcastData.edit || { cuts: [], stings: [] };
+            const origCuts = curEdit.cuts || [];
+            if (origCuts.length === 0) return;
 
-            const removed = edit.cuts.pop();
-            showToast(`Restored cut: "${removed.text.slice(0, 30)}..."`);
-            await savePodcastEditToServer(edit);
+            const remaining = origCuts.slice(0, -1);
+            const removed = origCuts[origCuts.length - 1];
+            const nextEdit = Object.assign({}, curEdit, { cuts: remaining });
+            const ok = await savePodcastEditToServer(nextEdit);
+            if (!ok) {
+                showToast('Failed to persist undo cut to server — cut kept.', { level: 'error' });
+                return;
+            }
             renderPodcastStudioView(currentPodcastData);
+            showToast(`Restored cut: "${String(removed.text || '').slice(0, 30)}..."`, { level: 'success' });
         }
 
         async function removeSting(stingId) {
@@ -3793,7 +3839,7 @@ if __name__ == '__main__':
 
 
         async function savePodcastEditToServer(editObj) {
-            if (!selectedEpisode) return;
+            if (!selectedEpisode) return false;
             const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
             try {
                 const res = await fetch('/api/podcast/save_edit', {
@@ -3801,11 +3847,16 @@ if __name__ == '__main__':
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ clean_id: cleanId, edit: editObj })
                 });
-                if (res.ok) {
-                    if (currentPodcastData) currentPodcastData.edit = editObj;
+                const out = await res.json().catch(() => ({}));
+                if (res.ok && out.success !== false) {
+                    if (currentPodcastData) currentPodcastData.edit = out.edit || editObj;
+                    return true;
                 }
+                console.error("Save podcast edit rejected:", out);
+                return false;
             } catch (e) {
                 console.error("Failed to save podcast edit:", e);
+                return false;
             }
         }
 
@@ -4038,7 +4089,7 @@ if __name__ == '__main__':
                 btnEl.innerHTML = '⏳ Mixing...';
             }
 
-            const url = `/api/podcast/preview_flow?filename=${encodeURIComponent(cleanId)}&sting=${encodeURIComponent(stingFile)}&at=${encodeURIComponent(atSec)}`;
+            const url = `/api/podcast/preview_flow?filename=${encodeURIComponent(cleanId)}&sting=${encodeURIComponent(stingFile)}&at=${encodeURIComponent(atSec)}&_t=${Date.now()}`;
             const audio = new Audio(url);
             currentFlowAudio = audio;
             currentFlowBtn = btnEl;
@@ -4189,10 +4240,14 @@ if __name__ == '__main__':
                     return;
                 }
 
-                // Issue 248: Distinguish local render ready vs Google Drive synced (never false success)
+                // Issue 248/251: Distinguish local render ready vs async Drive syncing vs pending vs failed
                 if (data.drive_synced) {
                     showToast(data.message, { level: 'success' });
                     if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('podcast-render-status-deck', data.message, 'success');
+                } else if (data.in_progress || data.state === 'syncing' || data.state === 'pending_verification') {
+                    showToast(data.message, { level: 'info' });
+                    if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('podcast-render-status-deck', data.message, 'info');
+                    if (data.in_progress || data.state === 'syncing') pollPodcastDriveStatus(cleanId);
                 } else {
                     const warnMsg = data.message || `Local render ready (${(data.rendered_size / 1024).toFixed(0)} KB), but Drive sync failed: ${data.drive_error || 'not verified'}`;
                     showToast(warnMsg, { level: 'error' });
@@ -4251,10 +4306,18 @@ if __name__ == '__main__':
                     pill.style.background = '#fee2e2';
                     pill.style.color = '#991b1b';
                     pill.innerText = 'Conflict!';
-                } else if (st.drive_synced) {
+                } else if (st.drive_synced || st.state === 'synced') {
                     pill.style.background = '#d1fae5';
                     pill.style.color = '#065f46';
                     pill.innerText = 'Drive Synced ✓';
+                } else if (st.in_progress || st.state === 'syncing') {
+                    pill.style.background = '#fef3c7';
+                    pill.style.color = '#92400e';
+                    pill.innerText = 'Syncing...';
+                } else if (st.state === 'pending_verification' || (drv.checked && drv.timed_out)) {
+                    pill.style.background = '#fef3c7';
+                    pill.style.color = '#92400e';
+                    pill.innerText = 'Pending Check';
                 } else if (drv.checked && drv.error) {
                     pill.style.background = '#fee2e2';
                     pill.style.color = '#991b1b';
@@ -4293,11 +4356,40 @@ if __name__ == '__main__':
             }
         }
 
+        let driveSyncPollTimer = null;
+        function pollPodcastDriveStatus(cleanId) {
+            if (driveSyncPollTimer) clearTimeout(driveSyncPollTimer);
+            driveSyncPollTimer = setTimeout(async () => {
+                try {
+                    const res = await fetch(`/api/podcast/drive_status?filename=${encodeURIComponent(cleanId)}`);
+                    const out = await res.json();
+                    if (out && out.sync_status) {
+                        renderPodcastDriveSyncStatus(out.sync_status);
+                        const st = out.sync_status;
+                        if (st.drive_synced) {
+                            const okMsg = `Drive synced (${st.drive.size_kb.toLocaleString()} KB @ ${st.drive.mtime_iso})`;
+                            showToast(okMsg, { level: 'success' });
+                            setPersistentStatusBox('podcast-drive-sync-msg', okMsg, 'success');
+                            return;
+                        }
+                        if (st.in_progress || st.state === 'syncing') {
+                            pollPodcastDriveStatus(cleanId);
+                            return;
+                        }
+                        const jMsg = (st.sync_job && st.sync_job.message) || st.drive.error || '';
+                        if (jMsg) {
+                            setPersistentStatusBox('podcast-drive-sync-msg', jMsg, st.state === 'pending_verification' ? 'info' : 'error');
+                        }
+                    }
+                } catch (_) {}
+            }, 10000);
+        }
+
         async function syncPodcastToDrive() {
             if (!selectedEpisode) { showToast('Select an episode first'); return; }
             const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
             const btn = document.getElementById('btn-sync-podcast-drive');
-            if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> Syncing to Drive...'; }
+            if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> Starting Drive sync...'; }
             try {
                 const res = await fetch('/api/podcast/sync_drive', {
                     method: 'POST',
@@ -4306,14 +4398,20 @@ if __name__ == '__main__':
                 });
                 const out = await res.json();
                 if (out.sync_status) renderPodcastDriveSyncStatus(out.sync_status);
-                if (!res.ok || !out.drive_synced) {
-                    const errMsg = out.message || out.error || `Drive sync failed (HTTP ${res.status})`;
-                    showToast(errMsg, { level: 'error' });
-                    setPersistentStatusBox('podcast-drive-sync-msg', errMsg, 'error');
+                if (out.drive_synced) {
+                    showToast(out.message, { level: 'success' });
+                    setPersistentStatusBox('podcast-drive-sync-msg', out.message, 'success');
                     return;
                 }
-                showToast(out.message, { level: 'success' });
-                setPersistentStatusBox('podcast-drive-sync-msg', out.message, 'success');
+                if (out.in_progress || out.state === 'syncing' || out.state === 'pending_verification') {
+                    showToast(out.message, { level: 'info' });
+                    setPersistentStatusBox('podcast-drive-sync-msg', out.message, 'info');
+                    if (out.in_progress || out.state === 'syncing') pollPodcastDriveStatus(cleanId);
+                    return;
+                }
+                const errMsg = out.message || out.error || `Drive sync failed (HTTP ${res.status})`;
+                showToast(errMsg, { level: 'error' });
+                setPersistentStatusBox('podcast-drive-sync-msg', errMsg, 'error');
             } catch (err) {
                 const errMsg = `Drive sync request failed: ${err.message}`;
                 showToast(errMsg, { level: 'error' });
