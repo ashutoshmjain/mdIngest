@@ -2108,10 +2108,28 @@
                         Audio mastering with non-destructive cuts &amp; music stings.
                     </p>
 
-                    <button class="btn-cmd emerald" id="btn-render-master-deck" style="width: 100%; justify-content: center; padding: 0.55rem; margin-bottom: 0.5rem;" onclick="renderPodcast()">
+                    <button class="btn-cmd emerald" id="btn-render-master-deck" style="width: 100%; justify-content: center; padding: 0.55rem; margin-bottom: 0.45rem;" onclick="renderPodcast()">
                         <span>🎧</span> Render Master (-16 LUFS Audio)
                     </button>
-                    <div id="podcast-render-status-deck" style="font-family: var(--font-mono); font-size: 0.68rem; color: var(--text-dark-muted); text-align: center; min-height: 14px; margin-bottom: 0.5rem;"></div>
+                    <div id="podcast-render-status-deck" style="font-family: var(--font-mono); font-size: 0.68rem; color: var(--text-dark-muted); text-align: center; min-height: 14px; margin-bottom: 0.45rem;"></div>
+
+                    <!-- Issue 248: Local vs Hub vs Google Drive Sync Visibility + Retry -->
+                    <div id="podcast-drive-sync-panel" style="background: #f8fafc; border: 1px solid var(--border-light); border-radius: 6px; padding: 0.45rem 0.55rem; margin-bottom: 0.5rem; font-family: var(--font-mono); font-size: 0.68rem; user-select: text;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.3rem;">
+                            <strong style="color: var(--text-dark-secondary);">☁️ Local vs Google Drive</strong>
+                            <span id="podcast-drive-sync-pill" style="font-size: 0.64rem; font-weight: 700; padding: 0.1rem 0.4rem; border-radius: 999px; background: #e2e8f0; color: #475569;">Unchecked</span>
+                        </div>
+                        <div id="podcast-drive-sync-rows" style="display: flex; flex-direction: column; gap: 2px; color: var(--text-dark-primary); margin-bottom: 0.4rem;"></div>
+                        <div style="display: flex; gap: 0.35rem;">
+                            <button type="button" class="btn-cmd" id="btn-sync-podcast-drive" style="flex: 1; justify-content: center; padding: 0.32rem 0.45rem; font-size: 0.68rem; font-weight: 700;" onclick="syncPodcastToDrive()">
+                                <span>☁️</span> Sync / Retry Drive
+                            </button>
+                            <button type="button" class="btn-cmd" id="btn-check-podcast-drive" style="padding: 0.32rem 0.45rem; font-size: 0.68rem;" onclick="checkPodcastDriveStatus()" title="Probe Google Drive size and mtime">
+                                🔍 Check
+                            </button>
+                        </div>
+                        <div id="podcast-drive-sync-msg"></div>
+                    </div>
 
                     <!-- Master Audio Player -->
                     <div id="podcast-master-player-wrap" style="display: none; background: #f8fafc; border: 1px solid var(--border-light); border-radius: 6px; padding: 0.5rem;">
@@ -4160,8 +4178,9 @@ if __name__ == '__main__':
                 });
                 const data = await res.json();
                 if (!res.ok || !data.success) {
-                    showToast(data.message || "Podcast rendering failed");
-                    if (statusEl) statusEl.innerText = "Error: " + (data.message || "Render failed");
+                    const errMsg = data.message || "Podcast rendering failed";
+                    showToast(errMsg, { level: 'error' });
+                    if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('podcast-render-status-deck', errMsg, 'error');
                     if (tagEl) {
                         tagEl.style.background = '#fee2e2';
                         tagEl.style.color = '#991b1b';
@@ -4170,12 +4189,20 @@ if __name__ == '__main__':
                     return;
                 }
 
-                showToast(data.message);
-                if (statusEl) statusEl.innerText = `Render complete! (${(data.rendered_size / 1024 / 1024).toFixed(1)} MB)`;
+                // Issue 248: Distinguish local render ready vs Google Drive synced (never false success)
+                if (data.drive_synced) {
+                    showToast(data.message, { level: 'success' });
+                    if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('podcast-render-status-deck', data.message, 'success');
+                } else {
+                    const warnMsg = data.message || `Local render ready (${(data.rendered_size / 1024).toFixed(0)} KB), but Drive sync failed: ${data.drive_error || 'not verified'}`;
+                    showToast(warnMsg, { level: 'error' });
+                    if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('podcast-render-status-deck', warnMsg, 'error');
+                }
+                if (data.sync_status) renderPodcastDriveSyncStatus(data.sync_status);
                 if (tagEl) {
                     tagEl.style.background = '#d1fae5';
                     tagEl.style.color = '#065f46';
-                    tagEl.innerText = '-16 LUFS OK';
+                    tagEl.innerText = data.drive_synced ? '-16 LUFS · Drive OK' : '-16 LUFS Local Only';
                 }
 
                 const wrap = document.getElementById('podcast-master-player-wrap');
@@ -4189,7 +4216,104 @@ if __name__ == '__main__':
 
                 syncPodcastStudio(cleanId);
             } catch (err) {
-                showToast("Rendering error: " + err.message);
+                const errMsg = "Rendering error: " + err.message;
+                showToast(errMsg, { level: 'error' });
+                if (typeof setPersistentStatusBox === 'function') setPersistentStatusBox('podcast-render-status-deck', errMsg, 'error');
+            }
+        }
+
+        function renderPodcastDriveSyncStatus(st) {
+            const pill = document.getElementById('podcast-drive-sync-pill');
+            const rowsEl = document.getElementById('podcast-drive-sync-rows');
+            if (!rowsEl || !st) return;
+            const loc = st.local || {};
+            const hub = st.hub || {};
+            const drv = st.drive || {};
+
+            const locStr = loc.exists ? `${loc.size_kb.toLocaleString()} KB · ${loc.mtime_iso}` : 'Not rendered';
+            const hubStr = hub.exists ? `${hub.size_kb.toLocaleString()} KB · ${hub.mtime_iso}${st.hub_stale ? ' (STALE)' : ''}` : 'Not staged';
+            let drvStr = 'Click Check to probe Drive';
+            if (drv.checked) {
+                if (drv.error) drvStr = `Error: ${drv.error}`;
+                else if (drv.exists) drvStr = `${drv.size_kb.toLocaleString()} KB · ${drv.mtime_iso}`;
+                else drvStr = 'Missing on Drive';
+            }
+
+            rowsEl.innerHTML =
+                `<div><b>Local:</b> ${escapeHtml(locStr)}</div>` +
+                `<div><b>Hub:</b> ${escapeHtml(hubStr)}</div>` +
+                `<div><b>Drive:</b> ${escapeHtml(drvStr)}</div>`;
+
+            if (pill) {
+                if (st.drive_synced) {
+                    pill.style.background = '#d1fae5';
+                    pill.style.color = '#065f46';
+                    pill.innerText = 'Drive Synced ✓';
+                } else if (drv.checked && drv.error) {
+                    pill.style.background = '#fee2e2';
+                    pill.style.color = '#991b1b';
+                    pill.innerText = 'Drive Error';
+                } else if (st.hub_stale || (drv.checked && !st.drive_synced)) {
+                    pill.style.background = '#fef3c7';
+                    pill.style.color = '#92400e';
+                    pill.innerText = 'Not Synced';
+                } else {
+                    pill.style.background = '#e2e8f0';
+                    pill.style.color = '#475569';
+                    pill.innerText = loc.exists ? 'Local Ready' : 'No Render';
+                }
+            }
+        }
+
+        async function checkPodcastDriveStatus() {
+            if (!selectedEpisode) return;
+            const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
+            const btn = document.getElementById('btn-check-podcast-drive');
+            if (btn) { btn.disabled = true; btn.innerText = '⏳'; }
+            try {
+                const res = await fetch(`/api/podcast/drive_status?filename=${encodeURIComponent(cleanId)}`);
+                const out = await res.json();
+                if (!res.ok || !out.success) throw new Error(out.error || `HTTP ${res.status}`);
+                renderPodcastDriveSyncStatus(out.sync_status);
+                if (out.sync_status && out.sync_status.drive && out.sync_status.drive.error) {
+                    setPersistentStatusBox('podcast-drive-sync-msg', `Drive probe error: ${out.sync_status.drive.error}`, 'error');
+                }
+            } catch (err) {
+                const msg = `Drive check failed: ${err.message}`;
+                showToast(msg, { level: 'error' });
+                setPersistentStatusBox('podcast-drive-sync-msg', msg, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = '🔍 Check'; }
+            }
+        }
+
+        async function syncPodcastToDrive() {
+            if (!selectedEpisode) { showToast('Select an episode first'); return; }
+            const cleanId = selectedEpisode.filename.replace('.md', '').replace(/^_/, '');
+            const btn = document.getElementById('btn-sync-podcast-drive');
+            if (btn) { btn.disabled = true; btn.innerHTML = '<span>⏳</span> Syncing to Drive...'; }
+            try {
+                const res = await fetch('/api/podcast/sync_drive', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ clean_id: cleanId })
+                });
+                const out = await res.json();
+                if (out.sync_status) renderPodcastDriveSyncStatus(out.sync_status);
+                if (!res.ok || !out.drive_synced) {
+                    const errMsg = out.message || out.error || `Drive sync failed (HTTP ${res.status})`;
+                    showToast(errMsg, { level: 'error' });
+                    setPersistentStatusBox('podcast-drive-sync-msg', errMsg, 'error');
+                    return;
+                }
+                showToast(out.message, { level: 'success' });
+                setPersistentStatusBox('podcast-drive-sync-msg', out.message, 'success');
+            } catch (err) {
+                const errMsg = `Drive sync request failed: ${err.message}`;
+                showToast(errMsg, { level: 'error' });
+                setPersistentStatusBox('podcast-drive-sync-msg', errMsg, 'error');
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerHTML = '<span>☁️</span> Sync / Retry Drive'; }
             }
         }
 
@@ -4442,6 +4566,7 @@ if __name__ == '__main__':
 
             updateSourceAudioButtonStates(data);
             renderPodcastClipAudit(data);
+            if (data.sync_status) renderPodcastDriveSyncStatus(data.sync_status);
         }
 
         function updateSourceAudioButtonStates(data) {

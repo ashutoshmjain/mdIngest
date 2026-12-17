@@ -2760,6 +2760,189 @@ def resolve_hub_pickup_dir(custom_dest: str = "", subdir: str = "audio", setting
     return cand
 
 
+def _file_stat_info(p: Path) -> dict:
+    if p and p.exists() and p.is_file():
+        st = p.stat()
+        return {
+            "exists": True,
+            "path": str(p),
+            "size": st.st_size,
+            "size_kb": st.st_size // 1024,
+            "mtime": round(st.st_mtime, 2),
+            "mtime_iso": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    return {"exists": False, "path": str(p) if p else "", "size": 0, "size_kb": 0, "mtime": 0.0, "mtime_iso": ""}
+
+
+def _probe_gdrive_podcast_file(clean_id: str, remote_dir: str = "gdrive:dd_hub/audio") -> dict:
+    """Read-only probe of Google Drive remote podcast_<id>.mp3 size and mtime via rclone lsl."""
+    fname = f"podcast_{clean_id}.mp3"
+    rclone_bin = shutil.which("rclone")
+    if not rclone_bin:
+        return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": "rclone not installed"}
+    try:
+        res = subprocess.run(
+            [rclone_bin, "lsl", f"{remote_dir}/", "--include", fname],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=20,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or f"rclone exit {res.returncode}").strip()[:300]
+            return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": err}
+        for line in (res.stdout or "").splitlines():
+            m = re.match(r"^\s*(\d+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+(.+?)\s*$", line)
+            if m and m.group(3).strip() == fname:
+                sz = int(m.group(1))
+                return {
+                    "checked": True,
+                    "exists": True,
+                    "size": sz,
+                    "size_kb": sz // 1024,
+                    "mtime_iso": m.group(2),
+                    "error": "",
+                }
+        return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": ""}
+    except Exception as e:
+        return {"checked": True, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": str(e)[:300]}
+
+
+def get_podcast_sync_status(clean_id: str, check_drive: bool = False) -> dict:
+    """Return local render vs dd_hub/audio vs Google Drive sync status (Issue 248)."""
+    local_mp3 = get_episode_podcast_mp3_path(clean_id)
+    settings = load_settings()
+    hub_audio_dir = resolve_hub_pickup_dir(subdir="audio", settings=settings)
+    hub_mp3 = hub_audio_dir / f"podcast_{clean_id}.mp3"
+
+    local_info = _file_stat_info(local_mp3)
+    hub_info = _file_stat_info(hub_mp3)
+    hub_stale = bool(
+        local_info["exists"] and (
+            not hub_info["exists"]
+            or (local_info["mtime"] - hub_info["mtime"]) > 2.0
+        )
+    )
+    drive_info = (
+        _probe_gdrive_podcast_file(clean_id)
+        if check_drive
+        else {"checked": False, "exists": False, "size": 0, "size_kb": 0, "mtime_iso": "", "error": ""}
+    )
+    drive_synced = bool(
+        drive_info.get("checked")
+        and drive_info.get("exists")
+        and hub_info["exists"]
+        and not hub_stale
+        and int(drive_info.get("size") or 0) == int(hub_info["size"])
+    )
+    return {
+        "clean_id": clean_id,
+        "local": local_info,
+        "hub": hub_info,
+        "hub_stale": hub_stale,
+        "drive": drive_info,
+        "drive_synced": drive_synced,
+    }
+
+
+def sync_podcast_to_drive(clean_id: str, custom_dest: str = "") -> dict:
+    """Stage latest local podcast MP3 to dd_hub/audio and push directly to Google Drive via rclone (Issue 248).
+
+    Never falsely reports Drive synced: distinguishes local_ready, hub_staged, and drive_synced
+    with verified size/mtime and actionable error details.
+    """
+    local_mp3 = get_episode_podcast_mp3_path(clean_id)
+    if not local_mp3.exists():
+        st = get_podcast_sync_status(clean_id, check_drive=False)
+        return {
+            "success": False,
+            "local_ready": False,
+            "hub_staged": False,
+            "drive_synced": False,
+            "sync_status": st,
+            "error": f"Local podcast_{clean_id}.mp3 not rendered yet. Render Master first.",
+            "message": f"Local podcast_{clean_id}.mp3 not rendered yet.",
+        }
+
+    exp_ok, exp_msg = export_podcast_to_gdrive(clean_id, custom_dest=custom_dest)
+    if not exp_ok:
+        st = get_podcast_sync_status(clean_id, check_drive=False)
+        return {
+            "success": False,
+            "local_ready": True,
+            "hub_staged": False,
+            "drive_synced": False,
+            "sync_status": st,
+            "error": exp_msg,
+            "message": f"Local render ready ({local_mp3.stat().st_size // 1024} KB), but hub export failed: {exp_msg}",
+        }
+
+    settings = load_settings()
+    hub_audio_dir = resolve_hub_pickup_dir(custom_dest=custom_dest, subdir="audio", settings=settings)
+    rclone_bin = shutil.which("rclone")
+    if not rclone_bin:
+        st = get_podcast_sync_status(clean_id, check_drive=False)
+        return {
+            "success": False,
+            "local_ready": True,
+            "hub_staged": True,
+            "drive_synced": False,
+            "sync_status": st,
+            "error": "rclone not installed on this host",
+            "message": f"Staged to {hub_audio_dir} ({st['hub']['size_kb']} KB), but rclone is not installed to push to Drive.",
+        }
+
+    files_to_push = [
+        hub_audio_dir / f"podcast_{clean_id}.mp3",
+        hub_audio_dir / f"podcast_{clean_id}_meta.json",
+        hub_audio_dir / f"podcast_{clean_id}_cover.jpg",
+    ]
+    push_errors = []
+    for fpath in files_to_push:
+        if not fpath.exists():
+            continue
+        try:
+            res = subprocess.run(
+                [
+                    rclone_bin, "copyto",
+                    "--drive-chunk-size", "8M",
+                    str(fpath),
+                    f"gdrive:dd_hub/audio/{fpath.name}",
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180,
+            )
+            if res.returncode != 0:
+                err_txt = (res.stderr or res.stdout or f"rclone exit {res.returncode}").strip()[:300]
+                push_errors.append(f"{fpath.name}: {err_txt}")
+        except Exception as pe:
+            push_errors.append(f"{fpath.name}: {pe}")
+
+    st = get_podcast_sync_status(clean_id, check_drive=True)
+    if push_errors or not st["drive_synced"]:
+        err_detail = "; ".join(push_errors) or st["drive"].get("error") or (
+            f"Drive size mismatch (hub={st['hub']['size']}B, drive={st['drive']['size']}B)"
+        )
+        return {
+            "success": False,
+            "local_ready": True,
+            "hub_staged": True,
+            "drive_synced": False,
+            "sync_status": st,
+            "error": err_detail,
+            "message": f"Local render ready ({st['local']['size_kb']} KB) · Hub staged ({st['hub']['size_kb']} KB) · Drive sync FAILED: {err_detail}",
+        }
+
+    return {
+        "success": True,
+        "local_ready": True,
+        "hub_staged": True,
+        "drive_synced": True,
+        "sync_status": st,
+        "error": "",
+        "message": (
+            f"Local ready ({st['local']['size_kb']} KB) · "
+            f"Drive synced ({st['drive']['size_kb']} KB @ {st['drive']['mtime_iso']})"
+        ),
+    }
+
+
 def export_podcast_to_gdrive(clean_id: str, custom_dest: str = "") -> tuple[bool, str]:
     """
     Copies rendered podcast MP3 and companion podcast_meta.json into Google Drive pickup folder for meta-muse.
@@ -5327,6 +5510,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "has_rendered": mp3_path.exists(),
                 "rendered_size": mp3_path.stat().st_size if mp3_path.exists() else 0,
                 "rendered_url": f"/api/podcast/audio?filename={clean_id}",
+                "sync_status": get_podcast_sync_status(clean_id, check_drive=False),
                 "has_video": get_episode_podcast_video_path(clean_id).exists(),
                 "video_size": get_episode_podcast_video_path(clean_id).stat().st_size if get_episode_podcast_video_path(clean_id).exists() else 0,
                 "video_url": f"/api/podcast/video?filename={clean_id}",
@@ -5343,6 +5527,17 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.serve_media_file(mp3_path)
             else:
                 self.send_error(404, f"Rendered podcast MP3 not found for episode {clean_id}")
+            return
+
+        if path == "/api/podcast/drive_status":
+            params = parse_qs(url.query)
+            fn = params.get("filename", [""])[0] or params.get("clean_id", [""])[0]
+            clean_id = fn.replace(".md", "").lstrip("_")
+            if not clean_id:
+                self.send_json({"success": False, "error": "clean_id is required"}, status=400)
+                return
+            st = get_podcast_sync_status(clean_id, check_drive=True)
+            self.send_json({"success": True, "sync_status": st})
             return
 
         if path == "/api/podcast/video_render_status":
@@ -6892,14 +7087,35 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 save_podcast_edit(clean_id, edit)
             success, out_path, msg = render_podcast_pipeline(clean_id, edit)
             mp3_path = get_episode_podcast_mp3_path(clean_id)
+            drive_res = None
+            if success and mp3_path.exists():
+                drive_res = sync_podcast_to_drive(clean_id)
+            sync_st = (drive_res or {}).get("sync_status") or get_podcast_sync_status(clean_id, check_drive=False)
+            drive_synced = bool((drive_res or {}).get("drive_synced"))
+            combined_msg = (drive_res or {}).get("message") if drive_res else msg
             self.send_json({
                 "success": success,
-                "message": msg,
+                "local_ready": bool(success and mp3_path.exists()),
+                "drive_synced": drive_synced,
+                "drive_error": (drive_res or {}).get("error", ""),
+                "sync_status": sync_st,
+                "message": combined_msg,
+                "render_message": msg,
                 "output_path": out_path,
                 "has_rendered": mp3_path.exists(),
                 "rendered_size": mp3_path.stat().st_size if mp3_path.exists() else 0,
                 "rendered_url": f"/api/podcast/audio?filename={clean_id}"
             })
+            return
+
+        if path == "/api/podcast/sync_drive":
+            clean_id = str(data.get("clean_id", "") or data.get("filename", "")).replace(".md", "").lstrip("_")
+            custom_dest = str(data.get("dest_dir", "") or "")
+            if not clean_id:
+                self.send_json({"success": False, "error": "clean_id is required"}, status=400)
+                return
+            res = sync_podcast_to_drive(clean_id, custom_dest=custom_dest)
+            self.send_json(res, status=200 if res.get("success") else 500)
             return
 
         if path == "/api/podcast/render_video":
