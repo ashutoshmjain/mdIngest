@@ -22,7 +22,9 @@ class TestIssue219DraftTransitionScalpel(unittest.TestCase):
         inline = [s for s in scripts if s.strip()]
         self.assertGreater(len(inline), 0)
         for idx, code in enumerate(inline):
-            cp = subprocess.run(["node", "--check"], input=code, text=True, capture_output=True)
+            # Issue 256 family: UTF-8 stdin (Windows cp1252 cannot encode ✓/→).
+            cp = subprocess.run(["node", "--check"], input=code, text=True,
+                                encoding="utf-8", capture_output=True)
             self.assertEqual(cp.returncode, 0, f"Inline script #{idx + 1} syntax error:\n{cp.stderr}")
 
     def test_transition_windows_are_exact_6s_flow_check_windows(self):

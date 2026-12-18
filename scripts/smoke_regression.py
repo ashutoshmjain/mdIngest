@@ -48,6 +48,19 @@ from typing import Any, Dict, List, Optional, Tuple
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _force_utf8_stdio() -> None:
+    """Issue 256: force UTF-8 stdout/stderr so the harness never crashes
+    printing emoji (e.g. ⏸) or em-dashes in the results table on Windows
+    consoles defaulting to cp1252. No env-var workaround needed."""
+    for _stream_name in ("stdout", "stderr"):
+        try:
+            _stream = getattr(sys, _stream_name, None)
+            if _stream is not None and hasattr(_stream, "reconfigure"):
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 @dataclass
 class CheckResult:
     name: str
@@ -765,6 +778,7 @@ def _wsl_to_win_path(p: Path) -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    _force_utf8_stdio()
     parser = argparse.ArgumentParser(description="Issue 215 — Full real-work browser-level regression smoke harness")
     parser.add_argument("--episode", default="253", help="Target hub-only episode number (default: 253)")
     parser.add_argument("--clip", type=int, default=2, help="Target clip number for Audio/Draft/Captions checks (default: 2)")

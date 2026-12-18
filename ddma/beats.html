@@ -1244,7 +1244,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             if (typeof renderManimConfigurator === 'function') {
                 await renderManimConfigurator(cNum, loadedStoryboard, outcomeHtml);
             }
-            if (activeDesignGroup && !lfDesignPoll) {
+            if (activeDesignGroup && !lfDesignPolls[activeDesignGroup]) {
                 pollDesignStatus(activeDesignGroup);
             }
         }
@@ -1536,7 +1536,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
         // ===== Spec H2 sections 3+4 & XXVII: Per-clip Manim+Mosaic merge + Assemble Master + retrigger =====
         // Any episode (generalized from 249-only). The push endpoint and gate below are UNCHANGED.
         let lfComposite = null;
-        let lfDesignPoll = null;
+        let lfDesignPolls = {};  // Issue 255: one interval per design group so parallel designs (different clips) each complete, toast, and refresh.
         let lfAssemblePoll = null;
         let lfActiveJobsByClip = {};
 
@@ -1672,6 +1672,15 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             } catch (e) {
                 setClipProgressState(cNum, null);
                 showToast('Design start failed: ' + e.message);
+                // Issue 255: busy/refusal state must persist copyable, not vanish with the toast.
+                const failPanel = document.getElementById('h2-design-panel');
+                if (failPanel) {
+                    failPanel.style.display = 'block';
+                    const failDiv = document.createElement('div');
+                    failDiv.style.cssText = 'user-select:text;';
+                    failDiv.textContent = 'Design start failed (Part ' + cNum + '): ' + e.message;
+                    failPanel.appendChild(failDiv);
+                }
             }
         }
 
@@ -1689,6 +1698,20 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 }
                 if (panel) {
                     panel.style.display = 'block';
+                    // Issue 255: per-group section so parallel designs keep
+                    // persistent, copyable status side by side (never overwrite).
+                    let section = null;
+                    try {
+                        section = panel.querySelector('[data-design-group="' + String(group).replace(/"/g, '') + '"]');
+                    } catch (selErr) { section = null; }
+                    if (!section) {
+                        section = document.createElement('div');
+                        section.setAttribute('data-design-group', group);
+                        section.style.cssText = 'border-top:1px solid var(--border-color);padding:6px 0;user-select:text;';
+                        panel.appendChild(section);
+                        const sections = panel.querySelectorAll('[data-design-group]');
+                        while (sections.length > 10) { sections[0].remove(); }
+                    }
                     const epTag = ((String(group).match(/^h2-(\d+)-/) || [])[1]) || beatsEpisode();
                     let html = `<b>Design ${escapeHtml(group)} (ep ${escapeHtml(epTag)}):</b> ${done}/${data.jobs.length} clip(s) finished`;
                     const active = data.jobs.filter(j => j.status !== 'done' && j.status !== 'failed');
@@ -1714,10 +1737,12 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                             html += `<br>Clip ready — no exceptions.`;
                         }
                     }
-                    panel.innerHTML = html;
+                    section.innerHTML = html;
                 }
                 if (data.finished) {
-                    lfActiveJobsByClip = {};
+                    // Issue 255: clear only this group's clips — a parallel
+                    // group's in-flight progress must survive.
+                    for (const j of (data.jobs || [])) setClipProgressState(j.clip, null);
                     syncActiveClipButtonProgress();
                     if (failed.length) {
                         const errSummary = failed.map(j => `Part ${j.clip}: ${j.error || 'failed'}`).join('; ');
@@ -1745,19 +1770,26 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 }
                 return false;
             } catch (e) {
-                lfActiveJobsByClip = {};
+                // Issue 255: never wipe other groups' progress on one group's
+                // poll error; append a persistent, copyable error line instead.
                 syncActiveClipButtonProgress();
-                if (panel) { panel.style.display = 'block'; panel.innerText = 'Design status: ' + e.message; }
+                if (panel) {
+                    panel.style.display = 'block';
+                    const errDiv = document.createElement('div');
+                    errDiv.style.cssText = 'user-select:text;';
+                    errDiv.textContent = 'Design status (' + group + '): ' + e.message;
+                    panel.appendChild(errDiv);
+                }
+                if (lfDesignPolls[group]) { clearInterval(lfDesignPolls[group]); delete lfDesignPolls[group]; }
                 return true;
             }
         }
 
         async function pollDesignStatus(group) {
-            if (!group) return;
-            if (lfDesignPoll) { clearInterval(lfDesignPoll); lfDesignPoll = null; }
+            if (!group || lfDesignPolls[group]) return;
             if (await renderDesignStatus(group)) return;
-            lfDesignPoll = setInterval(async () => {
-                if (await renderDesignStatus(group)) { clearInterval(lfDesignPoll); lfDesignPoll = null; }
+            lfDesignPolls[group] = setInterval(async () => {
+                if (await renderDesignStatus(group)) { clearInterval(lfDesignPolls[group]); delete lfDesignPolls[group]; }
             }, 1000);
         }
 

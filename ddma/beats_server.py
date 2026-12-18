@@ -192,6 +192,7 @@ H2_ASSEMBLE_LOCK = threading.Lock()
 H2_ASSEMBLE_SEQ = [0]
 H2_CLIP_MERGE_LOCK = threading.Lock()
 H2_CLIP_MERGE_ACTIVE = set()
+H2_SHADOW_LOCK = threading.Lock()
 H2_HIDE_LOCK = threading.Lock()
 H2_STRIP_LOCK = threading.Lock()
 H2_CLIP_MERGE_OUTCOMES = {}  # (str(ep), int(clip_num)) -> dict
@@ -268,6 +269,10 @@ def _h2_shadow_merge_outcome(ep, c_num, outcome):
 
     Completed-wins: a stored 'merged' record is never overwritten by a
     lesser state; ties keep the newer updated_at. Best-effort, never raises.
+
+    Issue 255: the read-modify-write runs under H2_SHADOW_LOCK so two
+    parallel per-clip merges (different clips, one hub shadow file) cannot
+    clobber each other's entries.
     """
     # Hub-first Phase 3: read-only processes skip hub shadows (local wins).
     try:
@@ -276,37 +281,38 @@ def _h2_shadow_merge_outcome(ep, c_num, outcome):
     except Exception:
         pass
     try:
-        p = _h2_merge_shadow_path(ep)
-        if not p:
-            return
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                data = {}
-        except Exception:
-            data = {}
-        key = str(int(c_num))
-        prev = data.get(key) or {}
-        ro, rp = _h2_merge_outcome_rank(outcome), _h2_merge_outcome_rank(prev)
-        if rp > ro:
-            return
-        try:
-            if rp == ro and float(prev.get("updated_at") or 0) > float(
-                    outcome.get("updated_at") or 0):
+        with H2_SHADOW_LOCK:
+            p = _h2_merge_shadow_path(ep)
+            if not p:
                 return
-        except Exception:
-            pass
-        data[key] = dict(outcome)
-        hub_dir = os.path.dirname(p)
-        try:
-            os.makedirs(hub_dir, exist_ok=True)
-        except Exception:
-            pass
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, p)
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    data = {}
+            except Exception:
+                data = {}
+            key = str(int(c_num))
+            prev = data.get(key) or {}
+            ro, rp = _h2_merge_outcome_rank(outcome), _h2_merge_outcome_rank(prev)
+            if rp > ro:
+                return
+            try:
+                if rp == ro and float(prev.get("updated_at") or 0) > float(
+                        outcome.get("updated_at") or 0):
+                    return
+            except Exception:
+                pass
+            data[key] = dict(outcome)
+            hub_dir = os.path.dirname(p)
+            try:
+                os.makedirs(hub_dir, exist_ok=True)
+            except Exception:
+                pass
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, p)
     except Exception:
         pass
 
@@ -317,6 +323,31 @@ def _h2_refused(ep):
     Kept as a hook so call sites stay structured; always accepts.
     Missing plans/assets are refused downstream per episode.
     """
+    return None
+
+
+def _h2_clip_has_active_design(ep, clip_num):
+    """Issue 255: per-clip design isolation.
+
+    Returns the group id of an unfinished design group already working on
+    (ep, clip_num) with a queued/running job, else None. Same-clip designs
+    serialize (explicit busy state); different clips run in parallel.
+    """
+    try:
+        c_num = int(clip_num)
+    except (TypeError, ValueError):
+        return None
+    with H2_DESIGN_LOCK:
+        for _gid, _grp in H2_DESIGN_GROUPS.items():
+            try:
+                if str(_grp.get("ep")) != str(ep) or _grp.get("finished"):
+                    continue
+                for _j in _grp.get("jobs", []):
+                    if int(_j.get("clip", -1)) == c_num and str(
+                            _j.get("status")) in ("queued", "running"):
+                        return _gid
+            except Exception:
+                continue
     return None
 
 
@@ -2109,6 +2140,17 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             except ValueError:
                 self.send_json({"success": False, "error": "bad clip_num"},
                                status=400)
+                return
+            # Issue 255: same-clip designs serialize with an explicit busy
+            # state; different clips proceed in parallel.
+            _busy_group = _h2_clip_has_active_design(ep, target_clip_num)
+            if _busy_group:
+                self.send_json(
+                    {"success": False,
+                     "error": (f"Part {target_clip_num} design already running "
+                               f"in group {_busy_group} — wait for it to finish, "
+                               f"or use Merge now after it lands")},
+                    status=409)
                 return
             try:
                 import spec_h2_composite_assembler as spec_h2
