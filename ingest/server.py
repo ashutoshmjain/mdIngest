@@ -7162,7 +7162,8 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 "error": res.get("error", "Publish refused.")})
                 return
             try:
-                add_paths = [f"listen/{clean_id}.md", f"src/{clean_id}.md"]
+                # Issue 261: listen pages discontinued — only the research page.
+                add_paths = [f"src/{clean_id}.md"]
                 subprocess.run(["git", "add"] + add_paths, cwd=str(PROD_ROOT),
                                  check=True, capture_output=True, text=True, timeout=30)
                 st = subprocess.run(["git", "status", "--porcelain"] + add_paths,
@@ -7172,7 +7173,6 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_json({"success": True, "clean_id": clean_id,
                                     "commit": None,
                                     "buttons": res.get("buttons", []),
-                                    "artifact": res.get("artifact"),
                                     "page_updated": res.get("page_updated", False),
                                     "message": f"Episode {clean_id} links already published (no changes)."})
                     return
@@ -7187,7 +7187,6 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 sha = (rev.stdout or "").strip() or None
                 self.send_json({"success": True, "clean_id": clean_id,
                                 "commit": sha, "buttons": res.get("buttons", []),
-                                "artifact": res.get("artifact"),
                                 "page_updated": res.get("page_updated", False),
                                 "message": f"Episode {clean_id} links published"
                                            + (f" ({sha})." if sha else ".")})

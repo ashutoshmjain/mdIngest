@@ -243,15 +243,13 @@ def read_verified_episode_urls(clean_ep: str, hub_root: Path = None) -> dict:
     return verified
 
 
-def publish_episode_links(ep_num: str, src_dir: Path = None, hub_root: Path = None,
-                          listen_dir: Path = None) -> dict:
-    """Issue 258: publish an episode's verified links (manual trigger).
+def publish_episode_links(ep_num: str, src_dir: Path = None, hub_root: Path = None) -> dict:
+    """Issue 258/261: publish an episode's verified links (manual trigger).
 
     1. Reads verified episode URLs (platforms only, never fallbacks).
     2. Embeds the exact episode URLs into the research page (src/<ep>.md),
        replacing the generic show links block. Missing platform: no button.
-    3. Builds the GitHub listen artifact (<repo>/listen/<ep>.md, NOT
-       SUMMARY, NOT deployed) via build_listen_pages.
+    Issue 261: listen pages are discontinued — no artifact is built.
     No git work here — the caller commits/pushes. Never writes on refusal.
     """
     clean_ep = str(ep_num).replace(".md", "").lstrip("_")
@@ -289,18 +287,10 @@ def publish_episode_links(ep_num: str, src_dir: Path = None, hub_root: Path = No
     if updated_text != raw_text:
         md_path.write_text(updated_text, encoding="utf-8")
         page_updated = True
-    import build_listen_pages as _blp
-    art = _blp.build_listen_page(clean_ep, src_dir=sdir,
-                                 hub_root=hub_root, listen_dir=listen_dir)
-    if not art.get("ok"):
-        return {"success": False, "ep": clean_ep,
-                "error": f"research page updated; listen artifact refused: {art.get('reason')}",
-                "page_updated": page_updated, "artifact": None,
-                "buttons": [k for k in verified]}
     return {"success": True, "ep": clean_ep,
             "buttons": [k for k in verified],
             "page_updated": page_updated,
-            "artifact": art.get("path"), "artifact_changed": art.get("changed"),
+            "artifact": None,
             "message": f"Episode {clean_ep} links published "
                        f"({', '.join(k for k in verified)})."}
 

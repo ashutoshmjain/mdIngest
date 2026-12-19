@@ -1,4 +1,4 @@
-"""Issue 258 — Publish episode links (221+257 correction, 254 onward)."""
+﻿"""Issue 258 â€” Publish episode links (221+257 correction, 254 onward)."""
 
 import json
 import sys
@@ -54,8 +54,7 @@ class TestIssue258PublishEpisodeLinks(unittest.TestCase):
     def test_publish_embeds_exact_episode_urls_replacing_show_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub, src, listen = _fixture(tmp)
-            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub,
-                                            listen_dir=listen)
+            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub)
             self.assertTrue(res["success"], res)
             self.assertEqual(res["buttons"],
                              ["spotify", "apple_podcasts", "fountain", "youtube_music"])
@@ -66,29 +65,25 @@ class TestIssue258PublishEpisodeLinks(unittest.TestCase):
                 self.assertNotIn(url, page)
             self.assertIn("YouTube Music", page)
             self.assertTrue(res["page_updated"])
-            art = Path(res["artifact"])
-            self.assertTrue(art.exists())
-            for url in URLS_4.values():
-                self.assertIn(url, art.read_text(encoding="utf-8"))
+            # Issue 261: listen pages discontinued — no artifact anywhere.
+            self.assertIsNone(res.get("artifact"))
+            self.assertFalse((Path(tmp) / "listen").exists())
 
     def test_missing_platform_no_button_never_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             partial = {k: v for k, v in URLS_4.items() if k != "fountain"}
             hub, src, listen = _fixture(tmp, platforms=partial)
-            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub,
-                                            listen_dir=listen)
+            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub)
             self.assertTrue(res["success"], res)
             page = (src / "254.md").read_text(encoding="utf-8")
             self.assertNotIn("Fountain", page)
             self.assertNotIn(SHOW_URLS["fountain"], page)
-            art = Path(res["artifact"]).read_text(encoding="utf-8")
-            self.assertNotIn("Fountain", art)
+            self.assertIsNone(res.get("artifact"))
 
     def test_pre_254_refused_nothing_written(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub, src, listen = _fixture(tmp, ep="253")
-            res = ulb.publish_episode_links("253", src_dir=src, hub_root=hub,
-                                            listen_dir=listen)
+            res = ulb.publish_episode_links("253", src_dir=src, hub_root=hub)
             self.assertFalse(res["success"])
             self.assertIn("no backfill", res["error"])
             self.assertFalse(listen.exists())
@@ -97,8 +92,7 @@ class TestIssue258PublishEpisodeLinks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hub, src, listen = _fixture(tmp, platforms={})
             before = (src / "254.md").read_text(encoding="utf-8")
-            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub,
-                                            listen_dir=listen)
+            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub)
             self.assertFalse(res["success"])
             self.assertEqual((src / "254.md").read_text(encoding="utf-8"), before)
             self.assertFalse(listen.exists())
@@ -106,22 +100,18 @@ class TestIssue258PublishEpisodeLinks(unittest.TestCase):
     def test_repeat_publish_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub, src, listen = _fixture(tmp)
-            first = ulb.publish_episode_links("254", src_dir=src, hub_root=hub,
-                                              listen_dir=listen)
-            second = ulb.publish_episode_links("254", src_dir=src, hub_root=hub,
-                                               listen_dir=listen)
+            first = ulb.publish_episode_links("254", src_dir=src, hub_root=hub)
+            second = ulb.publish_episode_links("254", src_dir=src, hub_root=hub)
             self.assertTrue(first["success"] and second["success"])
             self.assertTrue(first["page_updated"])
             self.assertFalse(second["page_updated"])
-            self.assertFalse(second["artifact_changed"])
             page = (src / "254.md").read_text(encoding="utf-8")
             self.assertEqual(page.count("<!-- LISTEN_BUTTONS_START -->"), 1)
 
     def test_block_inserted_before_socials_end_when_no_markers(self):
         with tempfile.TemporaryDirectory() as tmp:
             hub, src, listen = _fixture(tmp, show_block=False)
-            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub,
-                                            listen_dir=listen)
+            res = ulb.publish_episode_links("254", src_dir=src, hub_root=hub)
             self.assertTrue(res["success"], res)
             page = (src / "254.md").read_text(encoding="utf-8")
             self.assertLess(page.index("LISTEN_BUTTONS_START"), page.index("SOCIALS_END"))
@@ -169,7 +159,9 @@ class TestIssue258PublishEpisodeLinks(unittest.TestCase):
         self.assertIn('"/api/episode/publish_episode_links"', src)
         self.assertIn("publish_episode_links(clean_id)", src)
         self.assertIn('"git", "add"', src)
-        self.assertIn("listen/{clean_id}.md", src)
+        # Issue 261: listen pages discontinued — only the research page commits.
+        self.assertNotIn("listen/{clean_id}.md", src)
+        self.assertIn("src/{clean_id}.md", src)
         self.assertIn("already published (no changes)", src)
 
     def test_cockpit_button_wiring(self):
