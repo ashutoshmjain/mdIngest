@@ -1994,6 +1994,19 @@
                     <div id="dissemination-listen-list" style="display: flex; flex-direction: column; gap: 0.7rem;">
                         <div id="dissemination-listen-empty" style="font-size: 0.74rem; color: #9ca3af; font-style: italic;">Podcast links not yet published</div>
                     </div>
+                    <!-- Issue 258/259: Publish episode links lives here (Research dissemination panel, beside the audio links). Verbatim ids/handler. -->
+                    <div class="audio-card" style="margin-top: 0.9rem;">
+                        <div class="studio-title" style="margin-bottom: 0.4rem; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
+                            <span>🔗 Publish Episode Links</span>
+                        </div>
+                        <p style="font-size: 0.72rem; color: var(--text-dark-secondary); margin: 0; line-height: 1.4;">
+                            Publishes the verified episode URLs (254 onward): embeds the exact Spotify, Apple Podcasts, Fountain and YouTube Music links in the research page and builds the GitHub listen artifact, then commits and pushes.
+                        </p>
+                        <button class="btn-cmd" id="btn-publish-episode-links" style="width: 100%; justify-content: center; padding: 0.6rem; font-weight: 700; margin-top: 0.4rem;" onclick="triggerPublishEpisodeLinks()" disabled>
+                            Publish episode links
+                        </button>
+                        <div id="publish-links-note" style="font-size: 0.72rem; color: var(--text-dark-secondary); margin-top: 0.4rem; line-height: 1.4; user-select: text;">Select an episode with verified podcast URLs.</div>
+                    </div>
                 </div>
             </div>
 
@@ -2183,19 +2196,6 @@
                     <button class="btn-cmd" id="btn-update-listen-buttons" style="width: 100%; justify-content: center; padding: 0.6rem; font-weight: 700; margin-top: 0.4rem;" onclick="triggerUpdateListenButtons()">
                         🎧 Update Listen Buttons
                     </button>
-                </div>
-
-                <div class="audio-card">
-                    <div class="studio-title" style="margin-bottom: 0.4rem; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
-                        <span>🔗 Publish Episode Links</span>
-                    </div>
-                    <p style="font-size: 0.72rem; color: var(--text-dark-secondary); margin: 0; line-height: 1.4;">
-                        Publishes the verified episode URLs (254 onward): embeds the exact Spotify, Apple Podcasts, Fountain and YouTube Music links in the research page and builds the GitHub listen artifact, then commits and pushes.
-                    </p>
-                    <button class="btn-cmd" id="btn-publish-episode-links" style="width: 100%; justify-content: center; padding: 0.6rem; font-weight: 700; margin-top: 0.4rem;" onclick="triggerPublishEpisodeLinks()" disabled>
-                        Publish episode links
-                    </button>
-                    <div id="publish-links-note" style="font-size: 0.72rem; color: var(--text-dark-secondary); margin-top: 0.4rem; line-height: 1.4; user-select: text;">Select an episode with verified podcast URLs.</div>
                 </div>
 
                 <div class="audio-card">

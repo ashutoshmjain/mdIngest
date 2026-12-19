@@ -155,6 +155,15 @@ class TestIssue258PublishEpisodeLinks(unittest.TestCase):
             page = (src / "253.md").read_text(encoding="utf-8")
             self.assertNotIn("YouTube Music", page)
 
+    def test_verified_helper_matches_real_hub_254(self):
+        hub = ulb.resolve_hub_root()
+        urls_file = hub / "episodes" / "254" / "podcast_urls.json"
+        if not urls_file.exists():
+            self.skipTest(f"no hub 254 urls at {urls_file}")
+        verified = ulb.read_verified_episode_urls("254", hub_root=hub)
+        self.assertEqual(sorted(verified.keys()),
+                         ["apple_podcasts", "fountain", "spotify", "youtube_music"])
+
     def test_server_endpoint_wiring(self):
         src = (REPO_ROOT / "ingest" / "server.py").read_text(encoding="utf-8")
         self.assertIn('"/api/episode/publish_episode_links"', src)
@@ -173,6 +182,16 @@ class TestIssue258PublishEpisodeLinks(unittest.TestCase):
         self.assertIn("triggerPublishEpisodeLinks", html)
         self.assertIn("/api/episode/publish_episode_links", html)
         self.assertIn("verified_platforms", html)
+        # Issue 259: the single copy lives in the Research dissemination
+        # panel (beside the audio links), not in the Reels deck.
+        panel_at = html.index('id="dissemination-panel-card"')
+        btn_at = html.index('id="btn-publish-episode-links"')
+        deck_end = html.index('id="right-deck-narrative"')
+        listen_btns_at = html.index('id="btn-update-listen-buttons"')
+        self.assertGreater(btn_at, panel_at)
+        self.assertLess(btn_at, deck_end)
+        self.assertLess(btn_at, listen_btns_at,
+                        "no Reels-deck copy after the Listen Buttons card")
 
     def test_cockpit_inline_scripts_parse_with_node(self):
         import re

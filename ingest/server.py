@@ -5641,16 +5641,12 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     platforms_out["youtube_music"] = yt_u
                 # Issue 258: episode-level verified URLs (platforms only,
                 # never fallbacks) drive the Publish episode links button.
-                verified_out = {}
-                for _vk in ("spotify", "apple_podcasts", "fountain",
-                             "youtube_music"):
-                    _vu = str((platforms_in.get(_vk)) or "").strip()
-                    if _vk == "apple_podcasts" and not _vu:
-                        _vu = str((platforms_in.get("apple")) or "").strip()
-                    if _vk == "youtube_music" and not _vu:
-                        _vu = str((platforms_in.get("youtube")) or "").strip()
-                    if _vu:
-                        verified_out[_vk] = _vu
+                # Single source of truth: update_listen_buttons helper.
+                try:
+                    from update_listen_buttons import read_verified_episode_urls as _rveu
+                    verified_out = _rveu(clean_id, hub_root=hub_root)
+                except Exception:
+                    verified_out = {}
                 listen_status = {}
                 try:
                     from update_listen_buttons import check_listen_buttons_status
