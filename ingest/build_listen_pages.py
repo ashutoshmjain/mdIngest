@@ -6,7 +6,11 @@ Reads dd_hub/episodes/<N>/podcast_urls.json and renders a static, no-JS page:
 per-episode title, cover when a repo cover exists (src/img/<N>.png|jpg,
 else omitted — never invented), one button per platform that has a VERIFIED
 episode URL (Spotify / Apple Podcasts / Fountain / YouTube Music, in that
-order), and a Research link back to the episode page.
+order), and an absolute Research link to the deployed episode page.
+
+Issue 258 correction: the artifact lives at <repo>/listen/<N>.md (NOT
+src/, NOT SUMMARY, NOT mdbook-deployed). The distribution agent picks it up
+from GitHub; the GitHub Action deploys research only.
 
 A platform with no URL gets no button (never dead). Fallback show URLs are
 never used on this page. A page with zero verified URLs is refused.
@@ -43,15 +47,20 @@ def _clean_ep(ep_num) -> str:
 
 
 def _read_hub_urls(clean_ep: str, hub_root) -> tuple:
-    """Read-only: (title, verified_urls) from podcast_urls.json platforms only."""
+    """Read-only: (title, verified_urls, research_url) from podcast_urls.json.
+
+    URLs come from platforms only (never fallbacks). The research link is
+    absolute (the artifact is consumed from GitHub, not the deployed site):
+    canonical_url when present, else the deployed episode URL.
+    """
     urls_file = Path(hub_root) / "episodes" / clean_ep / "podcast_urls.json"
     if not urls_file.exists():
-        return None, {}
+        return None, {}, None
     try:
         data = json.loads(urls_file.read_text(encoding="utf-8"))
     except Exception as e:
         print(f"[WARN] Failed to read {urls_file}: {e}.", file=sys.stderr)
-        return None, {}
+        return None, {}, None
     title = (data.get("title") or "").strip() or None
     platforms = data.get("platforms", {}) or {}
     verified = {}
@@ -59,7 +68,10 @@ def _read_hub_urls(clean_ep: str, hub_root) -> tuple:
         url = (platforms.get(key) or "").strip()
         if url:
             verified[key] = url
-    return title, verified
+    research = (data.get("canonical_url") or "").strip() or None
+    if not research:
+        research = f"https://deepdive.shutri.com/{clean_ep}.html"
+    return title, verified, research
 
 
 def _read_episode_h1(clean_ep: str, src_dir) -> str:
@@ -83,7 +95,8 @@ def _find_cover(clean_ep: str, src_dir):
     return None
 
 
-def render_listen_md(clean_ep: str, title: str, verified: dict, cover_rel) -> str:
+def render_listen_md(clean_ep: str, title: str, verified: dict, cover_rel,
+                     research_url: str) -> str:
     """Static no-JS page: plain anchors (in-app webview safe, no target)."""
     labels = dict(PLATFORMS)
     btn = ('<a href="{url}" '
@@ -103,35 +116,20 @@ def render_listen_md(clean_ep: str, title: str, verified: dict, cover_rel) -> st
     for key, _label in PLATFORMS:
         if key in verified:
             parts.append(btn.format(url=verified[key], label=labels[key]))
-    parts.append(f"<p><a href=\"../{clean_ep}.html\">Research page</a></p>")
+    parts.append(f"<p><a href=\"{research_url}\">Research page</a></p>")
     parts.append("</div>")
     return "\n".join(parts) + "\n"
 
 
-def ensure_summary_entry(clean_ep: str, src_dir=None) -> bool:
-    """Idempotent: nav entry right after the episode's own SUMMARY line."""
-    sdir = Path(src_dir) if src_dir is not None else SRC_DIR
-    summary = sdir / "SUMMARY.md"
-    if not summary.exists():
-        return False
-    text = summary.read_text(encoding="utf-8")
-    if f"](listen/{clean_ep}.md)" in text:
-        return True
-    lines = text.splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        if f"]({clean_ep}.md)" in line and "listen/" not in line:
-            indent = line[:len(line) - len(line.lstrip())]
-            lines.insert(i + 1, f"{indent}- [Listen: {clean_ep}](listen/{clean_ep}.md)\n")
-            summary.write_text("".join(lines), encoding="utf-8")
-            return True
-    return False
+def build_listen_page(ep_num, src_dir=None, hub_root=None, listen_dir=None) -> dict:
+    """Build <repo>/listen/<ep>.md (Issue 258: NOT src/, NOT SUMMARY).
 
-
-def build_listen_page(ep_num, src_dir=None, hub_root=None) -> dict:
-    """Build src/listen/<ep>.md. Returns status dict; never writes on refusal."""
+    Returns status dict; never writes on refusal.
+    """
     from update_listen_buttons import resolve_hub_root as _rr
     clean_ep = _clean_ep(ep_num)
     sdir = Path(src_dir) if src_dir is not None else SRC_DIR
+    ldir = Path(listen_dir) if listen_dir is not None else PROJECT_ROOT / "listen"
     try:
         ep_int = int(clean_ep)
     except ValueError:
@@ -140,7 +138,7 @@ def build_listen_page(ep_num, src_dir=None, hub_root=None) -> dict:
         return {"ok": False, "ep": clean_ep,
                 "reason": f"episode {clean_ep} below {MIN_EPISODE} (no backfill)"}
     hroot = Path(hub_root) if hub_root is not None else _rr()
-    title, verified = _read_hub_urls(clean_ep, hroot)
+    title, verified, research_url = _read_hub_urls(clean_ep, hroot)
     if not verified:
         return {"ok": False, "ep": clean_ep,
                 "reason": "no verified platform URLs in podcast_urls.json"}
@@ -149,14 +147,15 @@ def build_listen_page(ep_num, src_dir=None, hub_root=None) -> dict:
     if not title:
         return {"ok": False, "ep": clean_ep, "reason": "no title (hub + page)"}
     cover_rel = _find_cover(clean_ep, sdir)
-    body = render_listen_md(clean_ep, title, verified, cover_rel)
-    out = sdir / "listen" / f"{clean_ep}.md"
+    body = render_listen_md(clean_ep, title, verified, cover_rel, research_url)
+    out = ldir / f"{clean_ep}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
+    prev = out.read_text(encoding="utf-8") if out.exists() else None
     out.write_text(body, encoding="utf-8")
-    summary_ok = ensure_summary_entry(clean_ep, sdir)
     return {"ok": True, "ep": clean_ep, "path": str(out),
-            "buttons": sorted(verified.keys()), "cover": bool(cover_rel),
-            "summary": summary_ok}
+            "buttons": [k for k, _ in PLATFORMS if k in verified],
+            "cover": bool(cover_rel), "research_url": research_url,
+            "changed": prev != body}
 
 
 if __name__ == "__main__":

@@ -65,33 +65,35 @@ class TestIssue221EpisodeListenButtons(unittest.TestCase):
             self.assertFalse(after["needs_update"])
 
     def test_missing_json_and_per_platform_fallbacks(self):
+        # Fixture numbers stay below 254: the fallback contract below is the
+        # legacy path (Issue 258 routes 254+ to verified-only blocks).
         with tempfile.TemporaryDirectory() as tmp:
             hub = Path(tmp) / "dd_hub"
             src = Path(tmp) / "src"
-            (hub / "episodes" / "901").mkdir(parents=True)
+            (hub / "episodes" / "191").mkdir(parents=True)
             src.mkdir(parents=True)
 
             # Case 1: missing podcast_urls.json -> all 3 show fallbacks
-            md_miss = src / "900.md"
-            md_miss.write_text("# Ep 900\n", encoding="utf-8")
-            self.assertTrue(ulb.update_episode_listen_buttons("900", src_dir=src, hub_root=hub))
+            md_miss = src / "190.md"
+            md_miss.write_text("# Ep 190\n", encoding="utf-8")
+            self.assertTrue(ulb.update_episode_listen_buttons("190", src_dir=src, hub_root=hub))
             txt_miss = md_miss.read_text(encoding="utf-8")
             self.assertIn(ulb.DEFAULT_FALLBACKS["spotify"], txt_miss)
             self.assertIn(ulb.DEFAULT_FALLBACKS["apple_podcasts"], txt_miss)
             self.assertIn(ulb.DEFAULT_FALLBACKS["fountain"], txt_miss)
 
             # Case 2: partial platforms (Spotify episode URL only, Apple & Fountain absent)
-            (hub / "episodes" / "901" / "podcast_urls.json").write_text(
+            (hub / "episodes" / "191" / "podcast_urls.json").write_text(
                 json.dumps({
-                    "episode": "901",
+                    "episode": "191",
                     "platforms": {"spotify": "https://open.spotify.com/episode/ONLY_SPOTIFY"},
                     "fallback_show_urls": {"apple_podcasts": "https://podcasts.apple.com/show/CUSTOM_FALLBACK"},
                 }),
                 encoding="utf-8",
             )
-            md_part = src / "901.md"
-            md_part.write_text("# Ep 901\n", encoding="utf-8")
-            self.assertTrue(ulb.update_episode_listen_buttons("901", src_dir=src, hub_root=hub))
+            md_part = src / "191.md"
+            md_part.write_text("# Ep 191\n", encoding="utf-8")
+            self.assertTrue(ulb.update_episode_listen_buttons("191", src_dir=src, hub_root=hub))
             txt_part = md_part.read_text(encoding="utf-8")
             self.assertIn("https://open.spotify.com/episode/ONLY_SPOTIFY", txt_part)
             self.assertIn("https://podcasts.apple.com/show/CUSTOM_FALLBACK", txt_part)
@@ -106,7 +108,9 @@ class TestIssue221EpisodeListenButtons(unittest.TestCase):
         self.assertIn('id="listen-buttons-sync-badge"', html)
         scripts = re.findall(r"<script\b[^>]*>([\s\S]*?)</script>", html, flags=re.IGNORECASE)
         for idx, code in enumerate(s for s in scripts if s.strip()):
-            cp = subprocess.run(["node", "--check"], input=code, text=True, capture_output=True)
+            # Issue 256 family: UTF-8 stdin (Windows cp1252 cannot encode page glyphs).
+            cp = subprocess.run(["node", "--check"], input=code, text=True,
+                                encoding="utf-8", capture_output=True)
             self.assertEqual(cp.returncode, 0, f"cockpit.html inline script #{idx + 1} syntax error:\n{cp.stderr}")
 
 

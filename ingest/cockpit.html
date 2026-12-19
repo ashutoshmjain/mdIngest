@@ -2187,6 +2187,19 @@
 
                 <div class="audio-card">
                     <div class="studio-title" style="margin-bottom: 0.4rem; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
+                        <span>🔗 Publish Episode Links</span>
+                    </div>
+                    <p style="font-size: 0.72rem; color: var(--text-dark-secondary); margin: 0; line-height: 1.4;">
+                        Publishes the verified episode URLs (254 onward): embeds the exact Spotify, Apple Podcasts, Fountain and YouTube Music links in the research page and builds the GitHub listen artifact, then commits and pushes.
+                    </p>
+                    <button class="btn-cmd" id="btn-publish-episode-links" style="width: 100%; justify-content: center; padding: 0.6rem; font-weight: 700; margin-top: 0.4rem;" onclick="triggerPublishEpisodeLinks()" disabled>
+                        Publish episode links
+                    </button>
+                    <div id="publish-links-note" style="font-size: 0.72rem; color: var(--text-dark-secondary); margin-top: 0.4rem; line-height: 1.4; user-select: text;">Select an episode with verified podcast URLs.</div>
+                </div>
+
+                <div class="audio-card">
+                    <div class="studio-title" style="margin-bottom: 0.4rem; display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
                         <span>🎬 Episode Page Clips</span>
                         <span id="clips-sync-badge" style="display: none; font-size: 0.68rem; font-family: var(--font-mono); padding: 0.1rem 0.42rem; border-radius: 999px;"></span>
                     </div>
@@ -3079,8 +3092,62 @@ if __name__ == '__main__':
                     }
                 }
                 if (typeof updateClipsSyncBadge === 'function') updateClipsSyncBadge(data && data.clips_sync);
+                if (typeof updatePublishLinksButton === 'function') updatePublishLinksButton(filename, data);
             } catch (err) {
                 renderDisseminationPanel({ filename, has_podcast_urls: false, platforms: {} }, titleText);
+            }
+        }
+
+        function updatePublishLinksButton(filename, data) {
+            const pubBtn = document.getElementById('btn-publish-episode-links');
+            const pubNote = document.getElementById('publish-links-note');
+            if (!pubBtn) return;
+            const cleanEp = String(filename || '').replace(/\.md$/i, '').replace(/^_+/, '');
+            const epNum = parseInt(cleanEp, 10);
+            const verified = (data && data.verified_platforms) || {};
+            const nVerified = Object.keys(verified).length;
+            const enable = !isNaN(epNum) && epNum >= 254 && nVerified > 0;
+            pubBtn.disabled = !enable;
+            pubBtn.style.opacity = enable ? '1' : '0.45';
+            pubBtn.style.cursor = enable ? 'pointer' : 'not-allowed';
+            if (pubNote) {
+                if (enable) {
+                    pubNote.textContent = `${nVerified} verified episode URL(s) ready — manual publish.`;
+                } else if (isNaN(epNum) || epNum < 254) {
+                    pubNote.textContent = `Episode ${cleanEp || '?'} is below 254 (no backfill) — publish disabled.`;
+                } else {
+                    pubNote.textContent = 'No verified episode URLs in podcast_urls.json — publish disabled.';
+                }
+            }
+        }
+
+        async function triggerPublishEpisodeLinks() {
+            const epNum = selectedEpisode ? selectedEpisode.filename.replace('.md', '') : '';
+            const pubNote = document.getElementById('publish-links-note');
+            if (!epNum) {
+                showToast('⚠️ Please select an episode first.');
+                return;
+            }
+            showToast(`🔗 Publishing episode links for episode ${epNum}...`);
+            try {
+                const res = await fetch('/api/episode/publish_episode_links', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ filename: `${epNum}.md` })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showToast(`✅ ${data.message}`);
+                    if (pubNote) {
+                        pubNote.textContent = `${data.message} Buttons: ${(data.buttons || []).join(', ') || 'none'}. Artifact: ${data.artifact || 'n/a'}. Page updated: ${data.page_updated ? 'yes' : 'no (already current)'}.`;
+                    }
+                } else {
+                    showToast(`⚠️ Error: ${data.error || 'Failed to publish episode links'}`);
+                    if (pubNote) pubNote.textContent = `Publish failed: ${data.error || 'unknown error'}`;
+                }
+            } catch (err) {
+                showToast(`❌ Network error: ${err.message}`);
+                if (pubNote) pubNote.textContent = `Publish failed (network): ${err.message}`;
             }
         }
 

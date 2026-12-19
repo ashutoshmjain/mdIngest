@@ -5639,6 +5639,18 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     platforms_out["fountain"] = fountain_u
                 if yt_u:
                     platforms_out["youtube_music"] = yt_u
+                # Issue 258: episode-level verified URLs (platforms only,
+                # never fallbacks) drive the Publish episode links button.
+                verified_out = {}
+                for _vk in ("spotify", "apple_podcasts", "fountain",
+                             "youtube_music"):
+                    _vu = str((platforms_in.get(_vk)) or "").strip()
+                    if _vk == "apple_podcasts" and not _vu:
+                        _vu = str((platforms_in.get("apple")) or "").strip()
+                    if _vk == "youtube_music" and not _vu:
+                        _vu = str((platforms_in.get("youtube")) or "").strip()
+                    if _vu:
+                        verified_out[_vk] = _vu
                 listen_status = {}
                 try:
                     from update_listen_buttons import check_listen_buttons_status
@@ -5661,6 +5673,7 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "has_podcast_urls": bool(platforms_out),
                     "web_url": web_url,
                     "platforms": platforms_out,
+                    "verified_platforms": verified_out,
                     "listen_buttons": listen_status,
                     "clips_sync": clips_sync,
                 })
@@ -7123,6 +7136,67 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"success": success, "clean_id": clean_id, "message": f"Updated listen buttons for {clean_id}"})
             except Exception as e:
                 self.send_json({"success": False, "error": str(e)}, status=500)
+            return
+
+        if path == "/api/episode/publish_episode_links":
+            # Issue 258: manual Publish episode links (episode 254 onward).
+            # Builds the GitHub listen artifact + embeds exact episode URLs
+            # into the research page, then commits/pushes deepDive.
+            fn = data.get("filename", "") or data.get("clean_id", "") or data.get("number", "")
+            clean_id = str(fn).replace(".md", "").lstrip("_")
+            if not clean_id:
+                self.send_json({"success": False, "error": "Missing episode identifier."}, status=400)
+                return
+            try:
+                ep_int = int(clean_id)
+            except ValueError:
+                self.send_json({"success": False, "error": "Not an episode number."}, status=400)
+                return
+            if ep_int < 254:
+                self.send_json({"success": False, "error": f"Episode {clean_id} below 254 (no backfill)."}, status=400)
+                return
+            try:
+                from update_listen_buttons import publish_episode_links
+                res = publish_episode_links(clean_id)
+            except Exception as e:
+                self.send_json({"success": False, "error": str(e)}, status=500)
+                return
+            if not res.get("success"):
+                self.send_json({"success": False, "clean_id": clean_id,
+                                "error": res.get("error", "Publish refused.")})
+                return
+            try:
+                add_paths = [f"listen/{clean_id}.md", f"src/{clean_id}.md"]
+                subprocess.run(["git", "add"] + add_paths, cwd=str(PROD_ROOT),
+                                 check=True, capture_output=True, text=True, timeout=30)
+                st = subprocess.run(["git", "status", "--porcelain"] + add_paths,
+                                    cwd=str(PROD_ROOT), capture_output=True,
+                                    text=True, timeout=15)
+                if not (st.stdout or "").strip():
+                    self.send_json({"success": True, "clean_id": clean_id,
+                                    "commit": None,
+                                    "buttons": res.get("buttons", []),
+                                    "artifact": res.get("artifact"),
+                                    "page_updated": res.get("page_updated", False),
+                                    "message": f"Episode {clean_id} links already published (no changes)."})
+                    return
+                subprocess.run(["git", "commit", "-m", f"publish: episode {clean_id} links via md2 cockpit"],
+                               cwd=str(PROD_ROOT), check=True, capture_output=True,
+                               text=True, timeout=30)
+                subprocess.run(["git", "push"], cwd=str(PROD_ROOT), check=True,
+                               capture_output=True, text=True, timeout=120)
+                rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                                     cwd=str(PROD_ROOT), capture_output=True,
+                                     text=True, timeout=15)
+                sha = (rev.stdout or "").strip() or None
+                self.send_json({"success": True, "clean_id": clean_id,
+                                "commit": sha, "buttons": res.get("buttons", []),
+                                "artifact": res.get("artifact"),
+                                "page_updated": res.get("page_updated", False),
+                                "message": f"Episode {clean_id} links published"
+                                           + (f" ({sha})." if sha else ".")})
+            except subprocess.CalledProcessError as e:
+                self.send_json({"success": False, "error": f"Git command failed: {e}"})
             return
 
         if path == "/api/episode/sync_clips":
