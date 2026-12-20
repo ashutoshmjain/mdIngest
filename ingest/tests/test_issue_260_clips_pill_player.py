@@ -30,6 +30,9 @@ GOLDEN_252 = [
     (8, "252-8 Unprompted Peer Preservation", "ddma/docs/episodes/252/clips/252-8.mp4"),
     (9, "252-9 Norm Contagion", "ddma/docs/episodes/252/clips/252-9.mp4"),
     (10, "252-10 AI Darwinian Evolution", "ddma/docs/episodes/252/clips/252-10.mp4"),
+    # Issue 264: 252-11 published via Cutroom and integrated into the player
+    # by the Issue-263 player-aware sync (was a bootstrapped old card, repaired).
+    (11, "252-11 Executable Survival Stakes", "ddma/docs/episodes/252/clips/252-11.mp4"),
 ]
 GOLDEN_253 = [
     (2, "253-2 Octonions and Alternativity", "ddma/docs/episodes/253/clips/253-2.mp4"),
@@ -101,8 +104,8 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertIn("oph-cliplist", text)
         btns = re.findall(r'<button class="oph-clipbtn[^"]*" data-clip="(\d+)"[^>]*>(.*?)</button>',
                           text)
-        self.assertEqual(len(btns), 11)
-        self.assertEqual([int(n) for n, _ in btns], list(range(11)))
+        self.assertEqual(len(btns), 12)
+        self.assertEqual([int(n) for n, _ in btns], list(range(12)))
         self.assertEqual([t for _, t in btns], TITLES)
 
     def test_layout_matches_mock(self):
@@ -171,7 +174,9 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertEqual(out["src"], SRCS[10])
         self.assertEqual(out["caption"], TITLES[10])
         self.assertEqual(out["loads"], 1)
-        self.assertEqual(out["active"], [False] * 10 + [True])
+        # 12 clips since 252-11 joined the player (Issue 264 repair):
+        # index 10 is clip 10, with clip 11 after it.
+        self.assertEqual(out["active"], [False] * 10 + [True, False])
 
     def test_click_first_and_middle(self):
         out = self._run_select(4)
@@ -182,7 +187,7 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertTrue(out["active"][0])
 
     def test_out_of_range_is_noop(self):
-        out = self._run_select(11)
+        out = self._run_select(12)
         self.assertEqual(out["src"], SRCS[0])
         self.assertEqual(out["loads"], 0)
 

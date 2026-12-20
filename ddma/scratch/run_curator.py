@@ -6114,11 +6114,15 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 target_clip["published_url"] = clip_url
                 save_plan(project_id, plan_data, writer="curator")
 
-                # (d3) Carousel sync: add this clip's card to the episode
-                # page carousel (add-only, idempotent). The .md change
-                # rides the scoped publish commit below. Non-fatal: a
-                # refusal is reported in the publish response, never
-                # breaks the publish.
+                # (d3) Carousel sync (Issue 263/264, player-aware): rebuild
+                # the episode page's left-list player in place from the
+                # website set plus this clip (add-only, idempotent, never
+                # bootstraps an old carousel). The .md change rides the
+                # scoped publish commit below. Non-fatal: a refusal is
+                # reported in the publish response, never breaks the
+                # publish. NOTE: this import is served from sys.modules --
+                # restart the curator after pulling sync changes, or a
+                # stale process keeps serving the old sync path.
                 carousel_sync_status = 'not run'
                 try:
                     import carousel_sync as _carousel_sync

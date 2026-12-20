@@ -865,13 +865,17 @@ def find_episode_cover(slug_or_num: str) -> bool:
         return True
     return False
 
-def sync_episode_clips_and_markdown(slug_or_num: str) -> dict:
+def sync_episode_clips_and_markdown(slug_or_num: str, rebuild_strip: bool = True) -> dict:
     """
-    Synchronizes clips and plan.json from the merged ddma extension into src/,
-    and automatically regenerates/embeds the <!-- VIDEO_STRIP_START -->
-    video carousel in src/<clean_id>.md.
+    Synchronizes clips and plan.json from the merged ddma extension into src/.
     Ensures mdBook (local), mdIngest Research Tab, and GitHub Pages (deepdive.shutri.com)
     are 100% synchronized with the exact same source of truth.
+
+    Issue 264: the episode-page strip is the SINGLE source of truth in
+    ddma/carousel_sync.py (player-aware since Issue 263). This function no
+    longer builds the strip itself unless rebuild_strip=True (legacy
+    old-carousel rebuild, kept only for explicit callers); all endpoints
+    pass rebuild_strip=False and route the strip through carousel_sync.
     """
     clean_id = str(slug_or_num).replace('.md', '').lstrip('_')
     deepdive_ep_dir = SRC_DIR / "ddma" / "docs" / "episodes" / clean_id
@@ -998,7 +1002,18 @@ def sync_episode_clips_and_markdown(slug_or_num: str) -> dict:
     if not all_clips:
         return {"success": True, "synced_clips": synced_clips, "total_clips": 0}
 
-    # 4. Build standard VIDEO_STRIP block for mdBook
+    # 4. Legacy strip rebuild (Issue 264: retired from all endpoints; the
+    # strip is owned by ddma/carousel_sync.py). Kept behind the flag for
+    # explicit callers only.
+    if not rebuild_strip:
+        return {
+            "success": True,
+            "clean_id": clean_id,
+            "synced_clips": synced_clips,
+            "total_clips": len(all_clips),
+            "updated_files": [],
+            "strip_rebuilt": False,
+        }
     cards_html = []
     for clip_path in all_clips:
         c_name = clip_path.name
@@ -7114,10 +7129,47 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if path == "/api/episode/sync_clips":
-            fn = data.get("filename", "")
-            clean_id = fn.replace(".md", "").lstrip("_")
-            result = sync_episode_clips_and_markdown(clean_id)
-            self.send_json(result)
+            # Issue 264: SINGLE route for clip sync. File/plan sync first
+            # (no strip rebuild), then the player-aware carousel_sync
+            # backfill + status. The legacy strip builder in
+            # sync_episode_clips_and_markdown is retired from this path.
+            fn = data.get("filename", "") or data.get("clean_id", "") or data.get("number", "")
+            clean_id = str(fn).replace(".md", "").lstrip("_")
+            if not clean_id:
+                self.send_json({"success": False, "error": "Missing episode identifier."}, status=400)
+                return
+            try:
+                files_res = sync_episode_clips_and_markdown(clean_id, rebuild_strip=False)
+                _ddma_dir = str(PROJECT_ROOT / "ddma")
+                if _ddma_dir not in sys.path:
+                    sys.path.insert(0, _ddma_dir)
+                import carousel_sync as _cs
+                hub_root = get_dd_hub_root()
+                res = _cs.sync_episode_carousel(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
+                status = _cs.check_carousel_sync_status(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
+                added = res.get("added") or []
+                div = status.get("divergence_lines") or []
+                div_note = ""
+                for _ln in div:
+                    if "missing from website" in _ln or "not plan-ready" in _ln:
+                        div_note += " | " + _ln
+                msg = (
+                    f"Synced {len(added)} clip(s) into src/{clean_id}.md ({status.get('page_count', 0)} total)."
+                    if added
+                    else f"src/{clean_id}.md already has all {status.get('page_count', 0)} website clip(s)."
+                ) + div_note
+                self.send_json({
+                    "success": bool(res.get("success")),
+                    "clean_id": clean_id,
+                    "added": added,
+                    "changed": bool(res.get("changed")),
+                    "synced_clips": files_res.get("synced_clips", []),
+                    "clips_sync": status,
+                    "message": msg,
+                    "error": res.get("error"),
+                })
+            except Exception as e:
+                self.send_json({"success": False, "error": str(e)}, status=500)
             return
 
         if path == "/api/episode/update_listen_buttons":
@@ -7194,46 +7246,6 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"success": False, "error": f"Git command failed: {e}"})
             return
 
-        if path == "/api/episode/sync_clips":
-            fn = data.get("filename", "") or data.get("clean_id", "") or data.get("number", "")
-            clean_id = str(fn).replace(".md", "").lstrip("_")
-            if not clean_id:
-                self.send_json({"success": False, "error": "Missing episode identifier."}, status=400)
-                return
-            try:
-                _ddma_dir = str(PROJECT_ROOT / "ddma")
-                if _ddma_dir not in sys.path:
-                    sys.path.insert(0, _ddma_dir)
-                import carousel_sync as _cs
-                hub_root = get_dd_hub_root()
-                res = _cs.sync_episode_carousel(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
-                status = _cs.check_carousel_sync_status(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
-                added = res.get("added") or []
-                div = status.get("divergence_lines") or []
-                # Persistent + copyable: the full clips_sync dict rides the
-                # response; the message names the divergence headline (Issue 263).
-                div_note = ""
-                for _ln in div:
-                    if "missing from website" in _ln or "not plan-ready" in _ln:
-                        div_note += " | " + _ln
-                msg = (
-                    f"Synced {len(added)} clip(s) into src/{clean_id}.md ({status.get('page_count', 0)} total)."
-                    if added
-                    else f"src/{clean_id}.md already has all {status.get('page_count', 0)} website clip(s)."
-                ) + div_note
-                self.send_json({
-                    "success": bool(res.get("success")),
-                    "clean_id": clean_id,
-                    "added": added,
-                    "changed": bool(res.get("changed")),
-                    "clips_sync": status,
-                    "message": msg,
-                    "error": res.get("error"),
-                })
-            except Exception as e:
-                self.send_json({"success": False, "error": str(e)}, status=500)
-            return
-
         if path == "/api/git/remote":
             # Read-only: show which origin PUBLISH will push to (PROD_ROOT's origin).
             try:
@@ -7276,9 +7288,22 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 print(f"Manifest regeneration warning before push: {me}")
             if ep_num and ep_num != "update":
                 try:
-                    sync_episode_clips_and_markdown(ep_num)
+                    # Issue 264: file/plan sync only — the strip rebuild is
+                    # retired; carousel_sync owns the strip (player-aware).
+                    sync_episode_clips_and_markdown(ep_num, rebuild_strip=False)
                 except Exception as se:
                     print(f"Auto-sync before push warning for {ep_num}: {se}")
+                try:
+                    _ddma_dir = str(PROJECT_ROOT / "ddma")
+                    if _ddma_dir not in sys.path:
+                        sys.path.insert(0, _ddma_dir)
+                    import carousel_sync as _cs_push
+                    _res_push = _cs_push.sync_episode_carousel(
+                        str(PROJECT_ROOT), str(ep_num).replace(".md", "").lstrip("_"))
+                    if not _res_push.get("success"):
+                        print(f"Carousel backfill before push warning: {_res_push.get('error')}")
+                except Exception as ce:
+                    print(f"Carousel backfill before push warning for {ep_num}: {ce}")
                 try:
                     from update_listen_buttons import update_episode_listen_buttons
                     update_episode_listen_buttons(ep_num)
@@ -7286,9 +7311,26 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                     print(f"Auto-sync listen buttons before push warning for {ep_num}: {lbe}")
             try:
                 subprocess.run(["git", "add", "src/", "book.toml"], cwd=str(PROD_ROOT), check=True)
+                # Issue 264 Req 7: report-only guard — a bulk add must not
+                # carry unpublished clip MP4s. Warning only, never blocks.
+                clip_warnings = []
+                try:
+                    _ddma_dir = str(PROJECT_ROOT / "ddma")
+                    if _ddma_dir not in sys.path:
+                        sys.path.insert(0, _ddma_dir)
+                    import carousel_sync as _cs_w
+                    clip_warnings = _cs_w.staged_unpublished_clip_warnings(
+                        str(PROJECT_ROOT), hub_root=str(get_dd_hub_root()))
+                except Exception as we:
+                    print(f"Staged-clip guard warning: {we}")
+                for _w in clip_warnings:
+                    print(f"PUSH GUARD: {_w}")
                 subprocess.run(["git", "commit", "-m", f"publish: episode {ep_num} via md² cockpit"], cwd=str(PROD_ROOT), check=True)
                 subprocess.run(["git", "push"], cwd=str(PROD_ROOT), check=True)
-                self.send_json({"success": True, "message": "Pushed to remote repository successfully!"})
+                msg = "Pushed to remote repository successfully!"
+                if clip_warnings:
+                    msg += " WARNINGS: " + " | ".join(clip_warnings)
+                self.send_json({"success": True, "message": msg, "clip_warnings": clip_warnings})
             except subprocess.CalledProcessError as e:
                 self.send_json({"success": False, "error": f"Git command failed: {e}"})
             return

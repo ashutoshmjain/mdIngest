@@ -506,6 +506,46 @@ def _sync_player_page(text, repo_root, ep_num, extra_nums=(), hub_root=None, nl=
                             'trailer': 'preserved', 'plan': plan_path}
 
 
+def staged_unpublished_clip_warnings(repo_root, hub_root=None):
+    """Report-only guard (Issue 264, Req 7): staged clip MP4s whose plan clip
+    lacks ``published:true``.
+
+    A bulk ``git add src/`` must not carry unpublished clip MP4s to GitHub
+    (that is how 253-2/3/4 leaked). Returns [warning strings]; never raises.
+    Clips with no plan entry are skipped (cannot verify — no false alarms).
+    hub_root pins the hub-first plan lookup (None = ambient resolution);
+    pass an explicit hub so callers and tests are deterministic.
+    """
+    import subprocess
+    try:
+        r = subprocess.run(
+            ['git', 'diff', '--cached', '--name-only', '--',
+             'src/ddma/docs/episodes/*/clips/*.mp4'],
+            cwd=str(repo_root), capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            return []
+        pat = re.compile(r'^src/ddma/docs/episodes/(\d+)/clips/\1-(\d+)\.mp4$')
+        out = []
+        for line in r.stdout.splitlines():
+            m = pat.match(line.strip())
+            if not m:
+                continue
+            ep_num, clip_num = m.group(1), m.group(2)
+            try:
+                clip, _err = _plan_clip(repo_root, ep_num, clip_num, hub_root=hub_root)
+            except Exception:
+                continue
+            if clip is None:
+                continue
+            if not clip.get('published'):
+                out.append(
+                    'staged but not plan-published: src/ddma/docs/episodes/%s/clips/%s-%s.mp4 '
+                    '(plan %s-%s has no published:true)' % (ep_num, ep_num, clip_num, ep_num, clip_num))
+        return out
+    except Exception:
+        return []
+
+
 def divergence_lines_for(repo_root, ep_num, hub_root=None):
     """Copyable divergence report lines: plan-ready vs website vs page.
 
