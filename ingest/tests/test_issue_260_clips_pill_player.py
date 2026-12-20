@@ -15,10 +15,32 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "ingest"))
 import clips_player as cp  # noqa: E402
 
-TITLES = [t for _, t, _ in cp.EP252_CLIPS]
-SRCS = [s for _, _, s in cp.EP252_CLIPS]
-TITLES_253 = [t for _, t, _ in cp.EP253_CLIPS]
-SRCS_253 = [s for _, _, s in cp.EP253_CLIPS]
+# Issue 263: the hardcoded registries were retired from clips_player.py and
+# demoted to golden test fixtures here. The generator must reproduce these
+# exact lists from data (GitHub-tracked MP4s + plan titles + corrections).
+GOLDEN_252 = [
+    (0, "252-0 Artificial Survival Instinct", "ddma/docs/episodes/252/clips/252-0.mp4"),
+    (1, "252-1 Myth of the single Prompt.", "ddma/docs/episodes/252/clips/252-1.mp4"),
+    (2, "252-2 Biological vs AI map", "ddma/docs/episodes/252/clips/252-2.mp4"),
+    (3, "252-3 Geometry of latent world", "ddma/docs/episodes/252/clips/252-3.mp4"),
+    (4, "252-4 sycophancy gradient", "ddma/docs/episodes/252/clips/252-4.mp4"),
+    (5, "252-5 Mathematics Of Power-Seeking", "ddma/docs/episodes/252/clips/252-5.mp4"),
+    (6, "252-6 Allow Shut Down", "ddma/docs/episodes/252/clips/252-6.mp4"),
+    (7, "252-7 Runtime Monitor Evasion", "ddma/docs/episodes/252/clips/252-7.mp4"),
+    (8, "252-8 Unprompted Peer Preservation", "ddma/docs/episodes/252/clips/252-8.mp4"),
+    (9, "252-9 Norm Contagion", "ddma/docs/episodes/252/clips/252-9.mp4"),
+    (10, "252-10 AI Darwinian Evolution", "ddma/docs/episodes/252/clips/252-10.mp4"),
+]
+GOLDEN_253 = [
+    (2, "253-2 Octonions and Alternativity", "ddma/docs/episodes/253/clips/253-2.mp4"),
+    (3, "253-3 4D Bracket", "ddma/docs/episodes/253/clips/253-3.mp4"),
+    (4, "253-4 Catalog Of Realities", "ddma/docs/episodes/253/clips/253-4.mp4"),
+]
+TITLES = [t for _, t, _ in GOLDEN_252]
+SRCS = [s for _, _, s in GOLDEN_252]
+TITLES_253 = [t for _, t, _ in GOLDEN_253]
+SRCS_253 = [s for _, _, s in GOLDEN_253]
+GOLDEN_BY_EP = {252: GOLDEN_252, 253: GOLDEN_253}
 
 
 def _read_ep(testcase, num):
@@ -37,7 +59,7 @@ def _read_252(testcase):
 
 def _run_select_ep(testcase, n, ep_num):
     import json
-    clips = cp.EPISODE_DATA[ep_num][1]
+    clips = GOLDEN_BY_EP[ep_num]
     srcs = [s for _, _, s in clips]
     caps = [t for _, t, _ in clips]
     text = _read_ep(testcase, ep_num)
@@ -109,7 +131,7 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
     def test_block_equals_generator_output(self):
         text = _read_252(self)
         expected = ("<!-- VIDEO_STRIP_START -->\n"
-                    + cp.render_player_block(252, cp.EP252_CLIPS,
+                    + cp.render_player_block(252, GOLDEN_252,
                                               trailer=cp.EP252_TRAILER)
                     + "<!-- VIDEO_STRIP_END -->")
         self.assertIn(expected, text)
@@ -195,7 +217,7 @@ class TestIssue262ClipsPlayer253(unittest.TestCase):
     def test_block_equals_generator_output(self):
         text = _read_ep(self, 253)
         expected = ("<!-- VIDEO_STRIP_START -->\n"
-                    + cp.render_player_block(253, cp.EP253_CLIPS,
+                    + cp.render_player_block(253, GOLDEN_253,
                                               trailer=cp.EP253_TRAILER)
                     + "<!-- VIDEO_STRIP_END -->")
         self.assertIn(expected, text)

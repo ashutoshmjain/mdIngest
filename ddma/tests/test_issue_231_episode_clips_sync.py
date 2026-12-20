@@ -134,7 +134,7 @@ class Issue231EpisodeClipsSyncTests(unittest.TestCase):
         st2 = C.check_carousel_sync_status(root, '250', hub_root=hub)
         self.assertFalse(st2['needs_sync'])
         self.assertTrue(st2['in_sync'])
-        self.assertEqual(st2['published_count'], 4)
+        self.assertEqual(st2['website_count'], 4)
         self.assertEqual(st2['page_count'], 4)
 
     def test_cockpit_has_clips_sync_badge_and_valid_js(self):

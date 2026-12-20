@@ -10,23 +10,39 @@ Called from the publish handler in ``scratch/run_curator.py`` after the
 plan is flagged published and before the scoped publish commit, so the
 ``.md`` change rides the same commit as the clip.
 
-Rules (per deepdive-spec-carousel-auto-sync.md & Issue 231):
+Rules (per deepdive-spec-carousel-auto-sync.md, Issue 231 & Issue 263):
+- NAMED RULE (Issue 263, Option A — GitHub-presence): the website set is
+  exactly the clips whose MP4 is committed to GitHub under
+  ``src/ddma/docs/episodes/<ep>/clips/`` (git-tracked, non-empty).
+  ``sync_carousel_card`` (single-clip, called from the publish path) and
+  ``sync_episode_carousel`` (backfill) apply the SAME rule. Intentional
+  difference, explicit: single-clip additionally requires plan
+  ``published:true`` because it runs inside the publish flow (the clip's
+  MP4 rides the same publish commit, so GitHub presence is atomic);
+  backfill never checks the publish flag.
 - hub-first plan lookup: checks canonical dd_hub plan, then published
   ``src/ddma/docs/episodes/<ep>/plan.json``, then local
   ``ddma/projects/episode_<ep>/plan.json``.
 - line-ending preserving: respects both CRLF (Windows) and LF (WSL/Linux)
   episode markdown files without corrupting line endings.
-- preconditions: the compiled mp4 exists at
-  ``src/ddma/docs/episodes/<ep>/clips/<ep>-<n>.mp4`` AND (for single-clip
-  publish sync) the plan marks the clip ``published:true``. Otherwise no
-  card is added and the reason is reported (a card with a dead video is
-  never allowed).
-- idempotent: an existing card (same ``<video src>``) is reported
-  "already present", never duplicated.
+- preconditions: the compiled mp4 is in the website set (single-clip: on
+  disk now, riding the publish commit) AND (for single-clip publish sync)
+  the plan marks the clip ``published:true``. Otherwise no card is added
+  and the reason is reported (a card with a dead video is never allowed).
+- idempotent: an existing card (same ``<video src>`` / same player block)
+  is reported "already present", never duplicated.
 - add-only: never removes a card, never reorders existing cards,
   never touches other episodes, the Reels tab, or the Research tab.
+- player-aware (Issue 263): on a left-list player page
+  (``oph-cliplist-wrap`` + ``window.OPH_CLIPS_<ep>``) the sync rebuilds the
+  player block in place via the ``clips_player`` generator (titles from the
+  plan + Issue-262 corrections, socials trailer preserved, byte-identical
+  rerun). It NEVER bootstraps an old carousel above/below a player.
+  Old-carousel (pre-252, unmigrated) pages keep the card-insert behavior.
 - read-only status check: ``check_carousel_sync_status`` never writes or
-  heals files on disk.
+  heals files on disk. It reports the website set under ``website_clips``
+  (repo MP4 presence is NOT called "published" anymore) plus a divergence
+  report (plan-ready vs website vs page) with copyable lines.
 """
 import html as _html
 import io
@@ -187,6 +203,53 @@ def _plan_clip(repo_root, ep_num, clip_num, hub_root=None):
     return None, 'clip %s not in %s' % (clip_num, plan_path)
 
 
+def _clips_player(repo_root):
+    """Lazy import of ingest/clips_player.py (Issue 263 derived website set)."""
+    import sys
+    ing = os.path.join(str(repo_root), 'ingest')
+    if ing not in sys.path:
+        sys.path.insert(0, ing)
+    import clips_player as _cp
+    return _cp
+
+
+def _plan_title_map(repo_root, ep_num, hub_root=None):
+    """{clip_num: title} from the hub-first episode plan (Issue 263 title source)."""
+    clips, plan_path = _load_plan_clips(repo_root, ep_num, hub_root=hub_root)
+    titles = {}
+    if clips:
+        for c in clips:
+            n = _clip_number(c)
+            if n is None or not c.get('title'):
+                continue
+            try:
+                titles[int(n)] = str(c.get('title'))
+            except (TypeError, ValueError):
+                continue
+    return titles, plan_path
+
+
+def plan_ready_nums(repo_root, ep_num, hub_root=None):
+    """Clips the plan marks ready: locked AND mosaic_run_id present.
+
+    Returns (sorted_nums, plan_path_or_None). Never raises for a missing plan.
+    """
+    clips, plan_path = _load_plan_clips(repo_root, ep_num, hub_root=hub_root)
+    if not clips:
+        return [], None
+    out = []
+    for c in clips:
+        n = _clip_number(c)
+        if n is None:
+            continue
+        if c.get('locked') and c.get('mosaic_run_id'):
+            try:
+                out.append(int(n))
+            except (TypeError, ValueError):
+                continue
+    return sorted(set(out)), plan_path
+
+
 def _insert_video_strip(text, strip_block, nl):
     """Insert a brand-new VIDEO_STRIP block right after the H1 + optional SIDEBAR_TITLE."""
     pattern = (
@@ -297,18 +360,60 @@ def sync_carousel_card(repo_root, ep_num, clip_num, hub_root=None):
         return 'not added (%s)' % reason, reason
     text = _read(page)
     nl = _detect_nl(text)
+    if _page_has_player(text, ep_num):
+        # Player page: rebuild the block in place from the website set plus
+        # this clip (its MP4 rides the same publish commit — GitHub presence
+        # is atomic). Never bootstraps an old carousel.
+        new_text, changed, meta = _sync_player_page(text, repo_root, ep_num,
+                                                    extra_nums=(int(clip_num),),
+                                                    hub_root=hub_root, nl=nl)
+        if not meta.get('ok'):
+            reason = meta.get('error', 'player rebuild failed')
+            return 'not added (%s)' % reason, reason
+        if changed:
+            _write(page, new_text, nl)
+            return 'card added', '%s-%s %s (player block rebuilt)' % (ep_num, clip_num, title)
+        return 'already present', '%s-%s card present' % (ep_num, clip_num)
     new_text, status, detail = _insert_card_into_text(text, ep_num, clip_num, title, nl)
     if status == 'card added' and new_text != text:
         _write(page, new_text, nl)
     return status, detail
 
 
-def _list_published_mp4_nums(repo_root, ep_num):
-    """Read-only scan of canonical non-empty <ep>-<n>.mp4 files in src/ddma/docs/episodes/<ep>/clips/."""
+def website_clip_nums(repo_root, ep_num):
+    """Issue-263 Option A website set: GitHub-tracked non-empty <ep>-<n>.mp4.
+
+    Returns (sorted_nums, source) with source 'git-tracked' (authoritative:
+    untracked local MP4s are NOT website clips) or 'disk' (fallback when git
+    is unavailable, e.g. fixture trees — reported, never silent).
+    A tracked file that is present on disk with size 0 is excluded.
+    """
+    import subprocess
     ep_num = str(ep_num)
-    clips_dir = os.path.join(repo_root, 'src', 'ddma', 'docs', 'episodes', ep_num, 'clips')
+    clips_rel = os.path.join('src', 'ddma', 'docs', 'episodes', ep_num, 'clips')
+    try:
+        r = subprocess.run(['git', 'ls-files', clips_rel], cwd=str(repo_root),
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            pat = re.compile(r'^src/ddma/docs/episodes/%s/clips/%s-(\d+)\.mp4$'
+                             % (re.escape(ep_num), re.escape(ep_num)))
+            nums = []
+            for line in r.stdout.splitlines():
+                m = pat.match(line.strip())
+                if not m:
+                    continue
+                full = os.path.join(str(repo_root), 'src', 'ddma', 'docs',
+                                    'episodes', ep_num, 'clips',
+                                    '%s-%s.mp4' % (ep_num, m.group(1)))
+                if os.path.isfile(full) and os.path.getsize(full) == 0:
+                    continue
+                nums.append(int(m.group(1)))
+            return sorted(set(nums)), 'git-tracked'
+    except Exception:
+        pass
+    clips_dir = os.path.join(str(repo_root), 'src', 'ddma', 'docs', 'episodes', ep_num, 'clips')
     if not os.path.isdir(clips_dir):
-        return []
+        return [], 'disk'
     pat = re.compile(r'^%s-(\d+)\.mp4$' % re.escape(ep_num))
     nums = []
     for name in os.listdir(clips_dir):
@@ -318,47 +423,177 @@ def _list_published_mp4_nums(repo_root, ep_num):
         full = os.path.join(clips_dir, name)
         if os.path.isfile(full) and os.path.getsize(full) > 0:
             nums.append(int(m.group(1)))
-    return sorted(set(nums))
+    return sorted(set(nums)), 'disk'
 
 
 def _list_page_clip_nums(text, ep_num):
+    """Clip numbers shown on the episode page: old carousel AND player format.
+
+    Parses ``<video src>`` cards, ``data-clip="<n>"`` buttons, and the
+    ``window.OPH_CLIPS_<ep>`` array srcs — the union, so a player page like
+    253 reads [2, 3, 4], not [first clip only].
+    """
     ep_num = str(ep_num)
     found = re.findall(
         r'<video src="ddma/docs/episodes/%s/clips/%s-(\d+)\.mp4"'
         % (re.escape(ep_num), re.escape(ep_num)),
         text,
     )
+    found += re.findall(r'data-clip="(\d+)"', text)
+    m = re.search(r'window\.OPH_CLIPS_%s\s*=\s*\[(.*?)\];'
+                  % re.escape(ep_num), text, re.DOTALL)
+    if m:
+        found += re.findall(
+            r'ddma/docs/episodes/%s/clips/%s-(\d+)\.mp4'
+            % (re.escape(ep_num), re.escape(ep_num)),
+            m.group(1),
+        )
     return sorted(set(int(n) for n in found))
 
 
-def check_carousel_sync_status(repo_root, ep_num, hub_root=None):
-    """Read-only check comparing published clip mp4s vs episode page carousel cards.
+def _page_has_player(text, ep_num):
+    """True when the page carries the Issue-260 left-list player for this episode."""
+    return ('oph-cliplist-wrap' in text
+            and ('window.OPH_CLIPS_%s' % str(ep_num)) in text)
 
-    Never writes, creates, or heals any file.
+
+def _sync_player_page(text, repo_root, ep_num, extra_nums=(), hub_root=None, nl=None):
+    """Rebuild the player block in place from the derived website set.
+
+    The set is website_clip_nums() ∪ extra_nums (extra covers the single-clip
+    publish path, whose MP4 rides the same commit). Titles come from the
+    hub-first plan + Issue-262 corrections; the existing trailer (socials) is
+    preserved verbatim. Never bootstraps an old carousel.
+
+    Returns (new_text, changed, meta) where meta carries added/before/after/
+    trailer info. Raises nothing for page-shape problems — reports them in meta.
+    """
+    ep_num = str(ep_num)
+    cp = _clips_player(repo_root)
+    wnums, wsource = website_clip_nums(repo_root, ep_num)
+    try:
+        want = sorted(set(wnums) | set(int(x) for x in extra_nums))
+    except (TypeError, ValueError):
+        return text, False, {'ok': False, 'error': 'bad extra clip numbers: %r' % (extra_nums,)}
+    titles, plan_path = _plan_title_map(repo_root, ep_num, hub_root=hub_root)
+    derived = cp.build_derived_clips(ep_num, want, titles)
+
+    m = re.search(r'<!-- VIDEO_STRIP_START -->(.*?)<!-- VIDEO_STRIP_END -->',
+                  text, re.DOTALL)
+    if not m:
+        return text, False, {'ok': False,
+                             'error': 'player page has no VIDEO_STRIP markers'}
+    inner = m.group(1)
+    if '</script>' in inner:
+        trailer = inner.split('</script>', 1)[1].strip(' \t\r\n')
+    else:
+        trailer = ''
+    if not trailer:
+        trailer = cp.EP_SOCIALS_TRAILER
+    if nl is None:
+        nl = _detect_nl(text)
+    block = cp.render_player_block(int(ep_num), derived, trailer=trailer)
+    block = block.replace('\n', nl)
+    new_inner = nl + block
+    if inner == new_inner:
+        return text, False, {'ok': True, 'added': [], 'before': _list_page_clip_nums(text, ep_num),
+                             'after': want, 'website_source': wsource,
+                             'trailer': 'preserved', 'plan': plan_path}
+    new_text = text[:m.start(1)] + new_inner + text[m.end(1):]
+    before = _list_page_clip_nums(text, ep_num)
+    return new_text, True, {'ok': True, 'added': [n for n in want if n not in before],
+                            'before': before, 'after': want, 'website_source': wsource,
+                            'trailer': 'preserved', 'plan': plan_path}
+
+
+def divergence_lines_for(repo_root, ep_num, hub_root=None):
+    """Copyable divergence report lines: plan-ready vs website vs page.
+
+    Read-only. A ready clip absent from the website and an unready clip
+    present on the website are both named, never silently omitted/included.
+    """
+    return _divergence(repo_root, ep_num, hub_root=hub_root)[0]
+
+
+def _divergence(repo_root, ep_num, hub_root=None):
+    """(lines, info): divergence lines plus the machine-readable info dict."""
+    ep_num = str(ep_num).replace('.md', '').lstrip('_')
+    cp = _clips_player(repo_root)
+    rule = cp.WEBSITE_RULE
+    wnums, wsource = website_clip_nums(repo_root, ep_num)
+    ready, plan_path = plan_ready_nums(repo_root, ep_num, hub_root=hub_root)
+    page = os.path.join(repo_root, 'src', '%s.md' % ep_num)
+    page_nums = _list_page_clip_nums(_read(page), ep_num) if os.path.isfile(page) else []
+    ready_missing = [n for n in ready if n not in wnums]
+    website_not_ready = [n for n in wnums if n not in ready]
+    missing = [n for n in wnums if n not in page_nums]
+    extra = [n for n in page_nums if n not in wnums]
+
+    def _fmt(nums):
+        return ', '.join(str(n) for n in nums) if nums else 'none'
+    lines = [
+        'rule: %s' % rule,
+        'website source: %s' % wsource,
+        'plan: %s' % (plan_path if plan_path else 'not found'),
+        'plan-ready (locked+mosaic %s) missing from website: %s'
+        % (_fmt(ready), _fmt(ready_missing)),
+        'on website but not plan-ready: %s' % _fmt(website_not_ready),
+        'on website but missing from page: %s' % _fmt(missing),
+        'on page but not on website: %s' % _fmt(extra),
+    ]
+    info = {
+        'rule': rule,
+        'website_source': wsource,
+        'plan_source': plan_path,
+        'plan_ready_clips': ready,
+        'ready_missing_from_website': ready_missing,
+        'website_not_ready': website_not_ready,
+    }
+    return lines, info
+
+
+def check_carousel_sync_status(repo_root, ep_num, hub_root=None):
+    """Read-only check comparing the website set vs the episode page player/cards.
+
+    Never writes, creates, or heals any file. The website set is the
+    GitHub-tracked MP4s (``website_clips``) — repo presence is NOT called
+    "published" anymore (Issue 263). ``divergence_lines`` names the
+    plan-ready/website/page symmetric differences in copyable form.
     """
     ep_num = str(ep_num).replace('.md', '').lstrip('_')
     page = os.path.join(repo_root, 'src', '%s.md' % ep_num)
     has_page = os.path.isfile(page)
-    published_nums = _list_published_mp4_nums(repo_root, ep_num)
+    website_nums, wsource = website_clip_nums(repo_root, ep_num)
     page_nums = _list_page_clip_nums(_read(page), ep_num) if has_page else []
-    missing = [n for n in published_nums if n not in page_nums]
-    extra = [n for n in page_nums if n not in published_nums]
+    missing = [n for n in website_nums if n not in page_nums]
+    extra = [n for n in page_nums if n not in website_nums]
+    lines, dinfo = _divergence(repo_root, ep_num, hub_root=hub_root)
     return {
         'episode': ep_num,
         'has_page': has_page,
-        'published_clips': published_nums,
+        'website_clips': website_nums,
+        'website_count': len(website_nums),
+        'website_source': wsource,
         'page_clips': page_nums,
         'missing_in_page': missing,
         'extra_in_page': extra,
-        'published_count': len(published_nums),
         'page_count': len(page_nums),
         'needs_sync': bool(has_page and missing),
         'in_sync': bool(has_page and not missing),
+        'divergence_lines': lines,
+        'plan_ready_clips': dinfo['plan_ready_clips'],
+        'plan_source': dinfo['plan_source'],
+        'ready_missing_from_website': dinfo['ready_missing_from_website'],
+        'website_not_ready': dinfo['website_not_ready'],
     }
 
 
 def sync_episode_carousel(repo_root, ep_num, hub_root=None):
-    """Add all missing published clip cards for an episode to src/<ep>.md (add-only, idempotent)."""
+    """Add all missing website-set clips for an episode to src/<ep>.md (add-only, idempotent).
+
+    Player pages get an in-place generator rebuild; old-carousel pages get
+    per-card backfill. No publish-flag gate (Issue 263 Option A).
+    """
     ep_num = str(ep_num).replace('.md', '').lstrip('_')
     page = os.path.join(repo_root, 'src', '%s.md' % ep_num)
     if not os.path.isfile(page):
@@ -369,22 +604,44 @@ def sync_episode_carousel(repo_root, ep_num, hub_root=None):
             'added': [],
             'changed': False,
         }
-    published_nums = _list_published_mp4_nums(repo_root, ep_num)
-    clips, _ = _load_plan_clips(repo_root, ep_num, hub_root=hub_root)
-    titles = {}
-    if clips:
-        for c in clips:
-            n = _clip_number(c)
-            if n is not None and c.get('title'):
-                titles[int(n)] = str(c.get('title'))
-
     text = _read(page)
     nl = _detect_nl(text)
+    if _page_has_player(text, ep_num):
+        # Player page: rebuild the block in place from the website set
+        # (backfill never checks the publish flag — Option A, no publish gate).
+        new_text, changed, meta = _sync_player_page(text, repo_root, ep_num,
+                                                    hub_root=hub_root, nl=nl)
+        if not meta.get('ok'):
+            return {
+                'success': False,
+                'episode': ep_num,
+                'error': meta.get('error', 'player rebuild failed'),
+                'added': [],
+                'changed': False,
+            }
+        if changed:
+            _write(page, new_text, nl)
+        after = _list_page_clip_nums(new_text, ep_num)
+        return {
+            'success': True,
+            'episode': ep_num,
+            'before': meta.get('before', []),
+            'after': after,
+            'added': meta.get('added', []),
+            'skipped': [],
+            'changed': changed,
+            'total_clips': len(after),
+            'website_source': meta.get('website_source'),
+            'trailer': meta.get('trailer'),
+        }
+    website_nums, _wsource = website_clip_nums(repo_root, ep_num)
+    titles, _plan_path = _plan_title_map(repo_root, ep_num, hub_root=hub_root)
+
     before = _list_page_clip_nums(text, ep_num)
     added = []
     skipped = []
     cur_text = text
-    for n in published_nums:
+    for n in website_nums:
         if n in before:
             continue
         title = titles.get(n) or ('Clip %d' % n)

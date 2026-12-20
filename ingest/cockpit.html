@@ -6043,6 +6043,9 @@ if __name__ == '__main__':
             const csBadge = document.getElementById('clips-sync-badge');
             const csBtn = document.getElementById('btn-sync-episode-clips');
             if (!csBadge) return;
+            // Issue 263: divergence report as a tooltip (the full copyable
+            // report rides the /api/episode/sync_clips JSON response).
+            if (cs && cs.divergence_lines) csBadge.title = cs.divergence_lines.join('\n');
             if (cs && cs.needs_sync) {
                 const miss = (cs.missing_in_page || []).length;
                 csBadge.textContent = `⚠ ${miss} clip${miss === 1 ? '' : 's'} unsynced`;
@@ -6051,8 +6054,8 @@ if __name__ == '__main__':
                 csBadge.style.color = '#b45309';
                 csBadge.style.border = '1px solid #f59e0b';
                 if (csBtn) csBtn.textContent = `🎬 Sync ${miss} Clip${miss === 1 ? '' : 's'} to Page`;
-            } else if (cs && cs.in_sync && cs.published_count > 0) {
-                csBadge.textContent = `✓ ${cs.published_count} synced`;
+            } else if (cs && cs.in_sync && cs.website_count > 0) {
+                csBadge.textContent = `✓ ${cs.website_count} synced`;
                 csBadge.style.display = 'inline-block';
                 csBadge.style.background = 'rgba(16, 185, 129, 0.14)';
                 csBadge.style.color = '#047857';
@@ -6070,7 +6073,7 @@ if __name__ == '__main__':
                 showToast('⚠️ Please select an episode first.');
                 return;
             }
-            showToast(`🎬 Syncing published clips into src/${epNum}.md...`);
+            showToast(`🎬 Syncing website clips into src/${epNum}.md...`);
             try {
                 const res = await fetch('/api/episode/sync_clips', {
                     method: 'POST',

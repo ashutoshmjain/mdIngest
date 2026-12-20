@@ -7209,11 +7209,18 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
                 res = _cs.sync_episode_carousel(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
                 status = _cs.check_carousel_sync_status(str(PROJECT_ROOT), clean_id, hub_root=str(hub_root))
                 added = res.get("added") or []
+                div = status.get("divergence_lines") or []
+                # Persistent + copyable: the full clips_sync dict rides the
+                # response; the message names the divergence headline (Issue 263).
+                div_note = ""
+                for _ln in div:
+                    if "missing from website" in _ln or "not plan-ready" in _ln:
+                        div_note += " | " + _ln
                 msg = (
                     f"Synced {len(added)} clip(s) into src/{clean_id}.md ({status.get('page_count', 0)} total)."
                     if added
-                    else f"src/{clean_id}.md already has all {status.get('page_count', 0)} published clip(s)."
-                )
+                    else f"src/{clean_id}.md already has all {status.get('page_count', 0)} website clip(s)."
+                ) + div_note
                 self.send_json({
                     "success": bool(res.get("success")),
                     "clean_id": clean_id,

@@ -19,22 +19,47 @@ from pathlib import Path
 LIST_WIDTH_PX = 260
 STAGE_WIDTH_PX = 520
 
-# Pilot data: episode 252 clips in page order. Labels follow the published
-# cards verbatim except two mock-driven corrections (the mock is the design
-# authority): clip 0 drops the " (ASI)" suffix, clip 10 "Elolution"->"Evolution".
-EP252_CLIPS = [
-    (0, "252-0 Artificial Survival Instinct", "ddma/docs/episodes/252/clips/252-0.mp4"),
-    (1, "252-1 Myth of the single Prompt.", "ddma/docs/episodes/252/clips/252-1.mp4"),
-    (2, "252-2 Biological vs AI map", "ddma/docs/episodes/252/clips/252-2.mp4"),
-    (3, "252-3 Geometry of latent world", "ddma/docs/episodes/252/clips/252-3.mp4"),
-    (4, "252-4 sycophancy gradient", "ddma/docs/episodes/252/clips/252-4.mp4"),
-    (5, "252-5 Mathematics Of Power-Seeking", "ddma/docs/episodes/252/clips/252-5.mp4"),
-    (6, "252-6 Allow Shut Down", "ddma/docs/episodes/252/clips/252-6.mp4"),
-    (7, "252-7 Runtime Monitor Evasion", "ddma/docs/episodes/252/clips/252-7.mp4"),
-    (8, "252-8 Unprompted Peer Preservation", "ddma/docs/episodes/252/clips/252-8.mp4"),
-    (9, "252-9 Norm Contagion", "ddma/docs/episodes/252/clips/252-9.mp4"),
-    (10, "252-10 AI Darwinian Evolution", "ddma/docs/episodes/252/clips/252-10.mp4"),
-]
+# Issue 263 (Option A: GitHub-presence) — the website set is derived from data,
+# never from a hardcoded per-episode registry. The clip SET is the
+# GitHub-tracked MP4s (see carousel_sync.website_clip_nums); the TITLES are the
+# episode-plan titles verbatim, with exactly the two exceptions below.
+#
+# The exceptions are user-approved Issue-262 mock corrections (the mock is the
+# design authority): 252-0 drops the plan's " (ASI)" suffix, 252-10 fixes the
+# plan's "Elolution" typo. No other title deviates from the plan.
+TITLE_CORRECTIONS = {
+    (252, 0): "Artificial Survival Instinct",
+    (252, 10): "AI Darwinian Evolution",
+}
+
+# Named rule (Issue 263, Option A): the website player lists exactly the clips
+# whose MP4 is committed to GitHub under src/ddma/docs/episodes/<ep>/clips/.
+WEBSITE_RULE = (
+    "website set = clips with MP4 committed to GitHub "
+    "under src/ddma/docs/episodes/<ep>/clips/ (git-tracked, non-empty)"
+)
+
+
+def clip_label(ep_num, clip_num, plan_title):
+    """Player card label: "<ep>-<n> <title>" with Issue-262 corrections applied."""
+    title = TITLE_CORRECTIONS.get((int(ep_num), int(clip_num)),
+                                  str(plan_title or ""))
+    return "%s-%s %s" % (ep_num, clip_num, title)
+
+
+def build_derived_clips(ep_num, nums, plan_titles):
+    """Build the player clip list from data: [(num, label, src)] in number order.
+
+    nums: GitHub-tracked clip numbers (website set). plan_titles: {num: title}
+    from the episode plan. A clip with no plan title gets "Clip <n>".
+    """
+    ep_num = str(ep_num)
+    out = []
+    for n in sorted(set(int(x) for x in nums)):
+        title = plan_titles.get(n, "Clip %d" % n)
+        out.append((n, clip_label(ep_num, n, title),
+                    "ddma/docs/episodes/%s/clips/%s-%d.mp4" % (ep_num, ep_num, n)))
+    return out
 
 
 # Social links, preserved verbatim after the strip (were inside the old
@@ -43,12 +68,6 @@ EP252_CLIPS = [
 EP_SOCIALS_TRAILER = '<center><a href="https://www.tiktok.com/@shutoshabot" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px; margin-right: 10px;">▶ TikTok ◀</a><a href="https://www.instagram.com/shutoshabot/" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px; margin-right: 10px;">◈ Instagram ◈</a><a href="https://www.youtube.com/playlist?list=PLIX4sFsmu37q8rU8HKTLhdLPZQadcvx-K" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px;">⫸ YouTube ⫷</a></center>'
 EP252_TRAILER = EP_SOCIALS_TRAILER
 EP253_TRAILER = EP_SOCIALS_TRAILER
-
-EP253_CLIPS = [
-    (2, "253-2 Octonions and Alternativity", "ddma/docs/episodes/253/clips/253-2.mp4"),
-    (3, "253-3 4D Bracket", "ddma/docs/episodes/253/clips/253-3.mp4"),
-    (4, "253-4 Catalog Of Realities", "ddma/docs/episodes/253/clips/253-4.mp4"),
-]
 
 
 def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
@@ -144,10 +163,83 @@ def migrate_episode_page(src_path, ep_num: int, clips, trailer: str = "") -> dic
     return {"ok": True, "changed": True, "path": str(p)}
 
 
-EPISODE_DATA = {
-    252: ("252.md", EP252_CLIPS, EP252_TRAILER),
-    253: ("253.md", EP253_CLIPS, EP253_TRAILER),
+EPISODE_TRAILERS = {
+    252: EP252_TRAILER,
+    253: EP253_TRAILER,
 }
+
+
+def _repo_plan_titles(repo_root, ep_num):
+    """Plan titles from the repo copy (published plan first, then project plan)."""
+    import json
+    ep_num = str(ep_num)
+    cands = [
+        Path(repo_root) / "src" / "ddma" / "docs" / "episodes" / ep_num / "plan.json",
+        Path(repo_root) / "ddma" / "projects" / ("episode_%s" % ep_num) / "plan.json",
+    ]
+    for p in cands:
+        if not p.is_file():
+            continue
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        clips = raw if isinstance(raw, list) else (raw.get("parts") or raw.get("clips") or [])
+        out = {}
+        for c in clips:
+            if not isinstance(c, dict):
+                continue
+            n = c.get("num", c.get("part_number"))
+            if n is None or not c.get("title"):
+                continue
+            try:
+                out[int(n)] = str(c.get("title"))
+            except (TypeError, ValueError):
+                continue
+        return out
+    return {}
+
+
+def _git_tracked_clip_nums(repo_root, ep_num):
+    """GitHub-tracked clip numbers for the episode (git ls-files; disk fallback)."""
+    import subprocess
+    ep_num = str(ep_num)
+    clips_rel = "src/ddma/docs/episodes/%s/clips" % ep_num
+    try:
+        r = subprocess.run(["git", "ls-files", clips_rel], cwd=str(repo_root),
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            import re
+            pat = re.compile(r"^src/ddma/docs/episodes/%s/clips/%s-(\d+)\.mp4$"
+                             % (re.escape(ep_num), re.escape(ep_num)))
+            nums = []
+            for line in r.stdout.splitlines():
+                m = pat.match(line.strip())
+                if m:
+                    nums.append(int(m.group(1)))
+            if nums:
+                return sorted(set(nums)), "git-tracked"
+    except Exception:
+        pass
+    clips_dir = Path(repo_root) / "src" / "ddma" / "docs" / "episodes" / ep_num / "clips"
+    nums = []
+    if clips_dir.is_dir():
+        import re
+        pat = re.compile(r"^%s-(\d+)\.mp4$" % re.escape(ep_num))
+        for name in sorted(p.name for p in clips_dir.iterdir()):
+            m = pat.match(name)
+            if m:
+                nums.append(int(m.group(1)))
+    return sorted(set(nums)), "disk"
+
+
+def derive_episode_clips(repo_root, ep_num):
+    """Issue-263 derived website set: (clips, meta) from GitHub MP4s + plan titles."""
+    nums, source = _git_tracked_clip_nums(repo_root, ep_num)
+    titles = _repo_plan_titles(repo_root, ep_num)
+    clips = build_derived_clips(ep_num, nums, titles)
+    return clips, {"rule": WEBSITE_RULE, "website_source": source,
+                   "nums": [n for n, _, _ in clips]}
 
 
 if __name__ == "__main__":
@@ -157,7 +249,8 @@ if __name__ == "__main__":
         print("Usage: python clips_player.py <252|253>  (migrated episodes only)")
         sys.exit(1)
     ep = int(sys.argv[1])
-    fname, clips, trailer = EPISODE_DATA[ep]
-    res = migrate_episode_page(root / "src" / fname, ep, clips, trailer=trailer)
-    print(res)
+    clips, meta = derive_episode_clips(root, ep)
+    trailer = EPISODE_TRAILERS[ep]
+    res = migrate_episode_page(root / "src" / ("%d.md" % ep), ep, clips, trailer=trailer)
+    print({**res, "website_source": meta["website_source"], "clips": len(clips)})
     sys.exit(0 if res.get("ok") else 1)
