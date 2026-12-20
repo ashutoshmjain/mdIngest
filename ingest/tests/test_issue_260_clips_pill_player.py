@@ -1,7 +1,8 @@
-"""Issue 260 — Episode 252 left-list clips player (pilot, 252 only).
+"""Issues 260/262 — left-list clips player (252 pilot, 253 rollout).
 
 Layout per defect-specs/mocks/issue-260-left-list-player.html: narrow left
 clip list beside a square player stage, caption below, socials preserved.
+Generator: ingest/clips_player.py (252 data EP252_CLIPS, 253 data EP253_CLIPS).
 """
 
 import re
@@ -16,16 +17,57 @@ import clips_player as cp  # noqa: E402
 
 TITLES = [t for _, t, _ in cp.EP252_CLIPS]
 SRCS = [s for _, _, s in cp.EP252_CLIPS]
+TITLES_253 = [t for _, t, _ in cp.EP253_CLIPS]
+SRCS_253 = [s for _, _, s in cp.EP253_CLIPS]
 
 
-def _read_252(testcase):
-    p = REPO_ROOT / "src" / "252.md"
+def _read_ep(testcase, num):
+    p = REPO_ROOT / "src" / f"{num}.md"
     if not p.exists():
-        testcase.skipTest("no src/252.md in this clone")
+        testcase.skipTest(f"no src/{num}.md in this clone")
     text = p.read_text(encoding="utf-8")
     if "oph-cliplist" not in text:
         testcase.skipTest("left-list pilot not in this clone (deepDive-only content)")
     return text
+
+
+def _read_252(testcase):
+    return _read_ep(testcase, 252)
+
+
+def _run_select_ep(testcase, n, ep_num):
+    import json
+    clips = cp.EPISODE_DATA[ep_num][1]
+    srcs = [s for _, _, s in clips]
+    caps = [t for _, t, _ in clips]
+    text = _read_ep(testcase, ep_num)
+    m = re.search(r"<script>(.*?)</script>", text, flags=re.DOTALL)
+    testcase.assertIsNotNone(m)
+    harness = (
+        "const store = { src: %s, caption: %s, active: null };\n"
+        "const btns = [];\n"
+        "for (let i = 0; i < %d; i++) {\n"
+        "  btns.push({ _on: i === 0, classList: null });\n"
+        "  btns[i].classList = { _h: btns[i],\n"
+        "    add(c) { this._h._on = true; }, remove(c) { this._h._on = false; } };\n"
+        "}\n"
+        "const player = { loads: 0, load() { this.loads++; } };\n"
+        "const source = { setAttribute(k, v) { if (k === 'src') store.src = v; } };\n"
+        "const caption = { set textContent(v) { store.caption = v; } };\n"
+        "const document = { getElementById(id) {\n"
+        "    if (id === 'oph-clip-player') return player;\n"
+        "    if (id === 'oph-clip-source') return source;\n"
+        "    if (id === 'oph-clip-caption') return caption;\n"
+        "    return null; },\n"
+        "  querySelectorAll(sel) { return btns; } };\n"
+        "const window = {};\n" % (json.dumps(srcs[0]), json.dumps(caps[0]), len(clips)))
+    js = harness + m.group(1) + "\nwindow.oph_clip_select(%d);\n" % n
+    js += ("console.log(JSON.stringify({ src: store.src, caption: store.caption,"
+           " loads: player.loads, active: btns.map((b) => b._on) }));\n")
+    proc = subprocess.run(["node"], input=js, text=True, encoding="utf-8",
+                          capture_output=True, timeout=60)
+    testcase.assertEqual(proc.returncode, 0, proc.stderr)
+    return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
 class TestIssue260LeftListPlayer(unittest.TestCase):
@@ -80,12 +122,13 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertIn("▶ TikTok ◀", strip)
         self.assertLess(strip.index("</script>"), strip.index("▶ TikTok ◀"))
 
-    def test_only_252_uses_list_player(self):
+    def test_only_252_and_253_use_list_player(self):
+        # Issue 262 extends the pilot to 253; nothing else may carry the block.
         for md in sorted((REPO_ROOT / "src").glob("[0-9]*.md")):
-            if md.name == "252.md":
+            if md.name in ("252.md", "253.md"):
                 continue
             self.assertNotIn("oph-cliplist", md.read_text(encoding="utf-8"),
-                             f"pilot leaked into {md.name}")
+                             f"player leaked into {md.name}")
 
     def test_inline_script_parses_with_node(self):
         text = _read_252(self)
@@ -98,36 +141,8 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
                                encoding="utf-8", capture_output=True, timeout=60)
             self.assertEqual(r.returncode, 0, f"inline script {i}:\n{r.stderr}")
 
-    def _run_select(self, n):
-        import json
-        text = _read_252(self)
-        m = re.search(r"<script>(.*?)</script>", text, flags=re.DOTALL)
-        self.assertIsNotNone(m)
-        harness = (
-            "const store = { src: %s, caption: %s, active: null };\n"
-            "const btns = [];\n"
-            "for (let i = 0; i < 11; i++) {\n"
-            "  btns.push({ _on: i === 0, classList: null });\n"
-            "  btns[i].classList = { _h: btns[i],\n"
-            "    add(c) { this._h._on = true; }, remove(c) { this._h._on = false; } };\n"
-            "}\n"
-            "const player = { loads: 0, load() { this.loads++; } };\n"
-            "const source = { setAttribute(k, v) { if (k === 'src') store.src = v; } };\n"
-            "const caption = { set textContent(v) { store.caption = v; } };\n"
-            "const document = { getElementById(id) {\n"
-            "    if (id === 'oph-clip-player') return player;\n"
-            "    if (id === 'oph-clip-source') return source;\n"
-            "    if (id === 'oph-clip-caption') return caption;\n"
-            "    return null; },\n"
-            "  querySelectorAll(sel) { return btns; } };\n"
-            "const window = {};\n" % (json.dumps(SRCS[0]), json.dumps(TITLES[0])))
-        js = harness + m.group(1) + "\nwindow.oph_clip_select(%d);\n" % n
-        js += ("console.log(JSON.stringify({ src: store.src, caption: store.caption,"
-               " loads: player.loads, active: btns.map((b) => b._on) }));\n")
-        cp_ = subprocess.run(["node"], input=js, text=True, encoding="utf-8",
-                             capture_output=True, timeout=60)
-        self.assertEqual(cp_.returncode, 0, cp_.stderr)
-        return json.loads(cp_.stdout.strip().splitlines()[-1])
+    def _run_select(self, n, ep_num=252):
+        return _run_select_ep(self, n, ep_num)
 
     def test_click_swaps_source_caption_and_active(self):
         out = self._run_select(10)
@@ -148,6 +163,63 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         out = self._run_select(11)
         self.assertEqual(out["src"], SRCS[0])
         self.assertEqual(out["loads"], 0)
+
+
+class TestIssue262ClipsPlayer253(unittest.TestCase):
+    def test_carousel_gone_player_present(self):
+        text = _read_ep(self, 253)
+        for gone in ("video-carousel-container", "vid-toggle", "oph_play_toggle",
+                     "oph-pill-bar", "youtube.com/embed", "youtu.be", "autoplay"):
+            self.assertNotIn(gone, text)
+        btns = re.findall(r'<button class="oph-clipbtn[^"]*" data-clip="(\d+)" '
+                          r'onclick="window\.oph_clip_select\((\d+)\)"[^>]*>(.*?)</button>',
+                          text)
+        self.assertEqual(len(btns), 3)
+        self.assertEqual([int(n) for n, _, _ in btns], [2, 3, 4])
+        # onclick carries the array index, data-clip the episode clip number.
+        self.assertEqual([int(i) for _, i, _ in btns], [0, 1, 2])
+        self.assertEqual([t for _, _, t in btns], TITLES_253)
+        m = re.search(r'<video[^>]*id="oph-clip-player"[^>]*>', text)
+        self.assertIsNotNone(m)
+        self.assertIn("controls", m.group(0))
+        self.assertNotIn("autoplay", m.group(0))
+        self.assertIn("aspect-ratio: 1/1", m.group(0))
+        self.assertIn("253-2 Octonions and Alternativity</div>", text)
+        self.assertIn("TikTok", text)
+
+    def test_all_253_mp4s_exist(self):
+        _read_ep(self, 253)  # skip when content absent from this clone
+        for src in SRCS_253:
+            self.assertTrue((REPO_ROOT / "src" / src).exists(), f"dead video: {src}")
+
+    def test_block_equals_generator_output(self):
+        text = _read_ep(self, 253)
+        expected = ("<!-- VIDEO_STRIP_START -->\n"
+                    + cp.render_player_block(253, cp.EP253_CLIPS,
+                                              trailer=cp.EP253_TRAILER)
+                    + "<!-- VIDEO_STRIP_END -->")
+        self.assertIn(expected, text)
+
+    def test_inline_script_parses_with_node(self):
+        text = _read_ep(self, 253)
+        blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
+                            text, flags=re.DOTALL | re.IGNORECASE)
+        inline = [b for b in blocks if b.strip()]
+        self.assertTrue(inline)
+        for i, js in enumerate(inline):
+            r = subprocess.run(["node", "--check"], input=js, text=True,
+                               encoding="utf-8", capture_output=True, timeout=60)
+            self.assertEqual(r.returncode, 0, f"inline script {i}:\n{r.stderr}")
+
+    def test_click_maps_index_to_clip(self):
+        out = _run_select_ep(self, 2, 253)
+        self.assertEqual(out["src"], SRCS_253[2])
+        self.assertEqual(out["caption"], TITLES_253[2])
+        self.assertEqual(out["loads"], 1)
+        self.assertEqual(out["active"], [False, False, True])
+        out = _run_select_ep(self, 0, 253)
+        self.assertEqual(out["src"], SRCS_253[0])
+        self.assertTrue(out["active"][0])
 
 
 if __name__ == "__main__":

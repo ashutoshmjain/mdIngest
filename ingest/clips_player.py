@@ -37,9 +37,18 @@ EP252_CLIPS = [
 ]
 
 
-# 252 social links, preserved verbatim after the strip (were inside the old
+# Social links, preserved verbatim after the strip (were inside the old
 # VIDEO_STRIP markers; the generator carries them so migration never drops them).
-EP252_TRAILER = '<center><a href="https://www.tiktok.com/@shutoshabot" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px; margin-right: 10px;">▶ TikTok ◀</a><a href="https://www.instagram.com/shutoshabot/" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px; margin-right: 10px;">◈ Instagram ◈</a><a href="https://www.youtube.com/playlist?list=PLIX4sFsmu37q8rU8HKTLhdLPZQadcvx-K" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px;">⫸ YouTube ⫷</a></center>'
+# 252 and 253 share the same socials line.
+EP_SOCIALS_TRAILER = '<center><a href="https://www.tiktok.com/@shutoshabot" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px; margin-right: 10px;">▶ TikTok ◀</a><a href="https://www.instagram.com/shutoshabot/" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px; margin-right: 10px;">◈ Instagram ◈</a><a href="https://www.youtube.com/playlist?list=PLIX4sFsmu37q8rU8HKTLhdLPZQadcvx-K" target="_blank" style="background-color: #2E2E2E; color: white; padding: 10px 20px; text-align: center; text-decoration: none; display: inline-block; border-radius: 5px; margin-top: 10px;">⫸ YouTube ⫷</a></center>'
+EP252_TRAILER = EP_SOCIALS_TRAILER
+EP253_TRAILER = EP_SOCIALS_TRAILER
+
+EP253_CLIPS = [
+    (2, "253-2 Octonions and Alternativity", "ddma/docs/episodes/253/clips/253-2.mp4"),
+    (3, "253-3 4D Bracket", "ddma/docs/episodes/253/clips/253-3.mp4"),
+    (4, "253-4 Catalog Of Realities", "ddma/docs/episodes/253/clips/253-4.mp4"),
+]
 
 
 def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
@@ -69,10 +78,12 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
     ]
     for i, (num, title, _src) in enumerate(clips):
         active = " oph-clipbtn-active" if i == 0 else ""
+        # onclick takes the array index (select() indexes the clips array);
+        # data-clip carries the episode clip number.
         lines.append(
             '    <button class="oph-clipbtn%s" data-clip="%d" '
             'onclick="window.oph_clip_select(%d)">%s</button>'
-            % (active, num, num, title))
+            % (active, num, i, title))
     first_src, first_cap = clips[0][2], clips[0][1]
     lines += [
         "  </div>",
@@ -133,13 +144,20 @@ def migrate_episode_page(src_path, ep_num: int, clips, trailer: str = "") -> dic
     return {"ok": True, "changed": True, "path": str(p)}
 
 
+EPISODE_DATA = {
+    252: ("252.md", EP252_CLIPS, EP252_TRAILER),
+    253: ("253.md", EP253_CLIPS, EP253_TRAILER),
+}
+
+
 if __name__ == "__main__":
     import sys
     root = Path(__file__).resolve().parent.parent
-    if len(sys.argv) > 1 and sys.argv[1] != "252":
-        print("Pilot migrates episode 252 only.")
+    if len(sys.argv) < 2 or sys.argv[1] not in ("252", "253"):
+        print("Usage: python clips_player.py <252|253>  (migrated episodes only)")
         sys.exit(1)
-    res = migrate_episode_page(root / "src" / "252.md", 252, EP252_CLIPS,
-                               trailer=EP252_TRAILER)
+    ep = int(sys.argv[1])
+    fname, clips, trailer = EPISODE_DATA[ep]
+    res = migrate_episode_page(root / "src" / fname, ep, clips, trailer=trailer)
     print(res)
     sys.exit(0 if res.get("ok") else 1)
