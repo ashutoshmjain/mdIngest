@@ -1725,6 +1725,9 @@
                     <!-- Plain Confirmation / Error Banner -->
                     <div id="draftWarnBanner" style="display: none; padding: 0.5rem 0.75rem; border-radius: 6px; background: rgba(220, 38, 38, 0.16); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; font-size: 0.8rem; align-items: center; justify-content: space-between; gap: 0.5rem;"></div>
 
+                    <!-- Issue 265: precision guard readout (persistent while open, copyable plain text) -->
+                    <div id="draftPrecisionGuard" style="display: none; padding: 0.4rem 0.75rem; border-radius: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.5); color: #fde68a; font-size: 0.76rem; font-family: var(--font-mono); white-space: pre-wrap; user-select: text;"></div>
+
                     <!-- Plain Status Readout -->
                     <div id="draftReadoutLine" style="font-size: 0.8rem; font-family: var(--font-mono); color: #e2e8f0;">Ready — drag to highlight any unwanted sound or words, then press Ctrl+X or Delete</div>
 
@@ -5928,6 +5931,32 @@
             }
         }
 
+        // Issue 265: render precision guard summary (cut vs stored + warnings
+        // per segment) as persistent copyable text. Runs on every dialog open
+        // from the re-fetchable /draft-waveform payload — never log-only.
+        function _draftRenderPrecisionGuard(guard) {
+            const el = document.getElementById('draftPrecisionGuard');
+            if (!el) return;
+            const rows = Array.isArray(guard) ? guard : [];
+            const moved = rows.filter(g => Math.abs(Number(g.delta_start) || 0) >= 0.005
+                || Math.abs(Number(g.delta_end) || 0) >= 0.005
+                || (Array.isArray(g.warnings) && g.warnings.length));
+            if (!moved.length) {
+                el.style.display = 'none';
+                el.textContent = '';
+                return;
+            }
+            const lines = moved.map(g => {
+                const d0 = Number(g.delta_start) || 0;
+                const d1 = Number(g.delta_end) || 0;
+                const w = (Array.isArray(g.warnings) && g.warnings.length ? ' | ' + g.warnings.join(' | ') : '');
+                return `seg ${g.seg_index} (${g.label || ''}): cut ${Number(g.cut_start).toFixed(2)}s vs stored ${Number(g.stored_start).toFixed(2)}s (Δ${d0 >= 0 ? '+' : ''}${d0.toFixed(2)}s)` +
+                    (Math.abs(d1) >= 0.005 ? ` end Δ${d1 >= 0 ? '+' : ''}${d1.toFixed(2)}s` : '') + w;
+            });
+            el.textContent = 'Precision guard: ' + lines.join('\n');
+            el.style.display = 'block';
+        }
+
         function _draftActiveTransition() {
             if (!draftStudioState.transitions.length) return null;
             const pos = Math.max(0, Math.min(draftStudioState.transitions.length - 1, draftStudioState.activeTransPos));
@@ -6735,6 +6764,7 @@
                 draftStudioState.waveformLoaded = false;
                 draftStudioState.waveformError = '';
                 _draftShowWarn('');
+                _draftRenderPrecisionGuard(payload.precision_guard);
                 if (draftStudioState.persistedRemovedS > 0) {
                     _draftSetStatusPill('ready', `Ready · -${draftStudioState.persistedRemovedS.toFixed(2)}s`);
                 } else {
@@ -6828,7 +6858,21 @@
                 });
                 const d = await res.json();
                 if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
-                closeDraftStudioModal();
+                // Issue 265: selected-vs-persisted + warnings stay visible —
+                // state bar persists after the dialog closes (copyable text),
+                // warnings also show in-dialog before closing.
+                const _sel = (typeof d.selected_s === 'number') ? d.selected_s : null;
+                const _per = (typeof d.persisted_s === 'number') ? d.persisted_s : null;
+                const _sum = (_sel !== null && _per !== null)
+                    ? `Draft accepted Part ${cNum}: persisted ${_per.toFixed(2)}s of ${_sel.toFixed(2)}s selected`
+                    : `Draft accepted Part ${cNum}`;
+                updateStateBar(_sum);
+                if (Array.isArray(d.warnings) && d.warnings.length) {
+                    _draftShowWarn(d.warnings.join(' | '));
+                    updateStateBar(_sum + ' — ' + d.warnings.join(' | '));
+                } else {
+                    closeDraftStudioModal();
+                }
                 if (d.job) {
                     _draftUpdateCardButtonPct(cNum, d.job);
                     if (d.job.status === 'running') _draftPollUntilReady(pid, cIdx, cNum, true);
@@ -6844,6 +6888,7 @@
         function closeDraftStudioModal() {
             _draftStopScrubPlayback();
             if (draftMuxVideo) { try { draftMuxVideo.pause(); } catch (e) {} }
+            _draftRenderPrecisionGuard([]);
             if (draftStudioOverlay) {
                 draftStudioOverlay.classList.remove('active');
                 draftStudioOverlay.style.display = 'none';

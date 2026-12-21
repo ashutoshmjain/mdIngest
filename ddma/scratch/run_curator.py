@@ -5855,29 +5855,49 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 # Issue 220: Persist non-destructive excisions to canonical hub plan.json
                 persisted_exc = list(target_clip.get("excisions") or [])
+                accept_warnings = []
+                accept_selected_s = 0.0
+                accept_persisted_s = 0.0
                 if excisions_in:
+                    # Issue 265: same effective bounds the mux uses
+                    # (precision, disk-cached — fast when unchanged) and the
+                    # real intro offset, so the persisted excision removes
+                    # what the user heard. Nothing maps silently.
                     wf_map = _dw.build_mux_timeline_and_waveforms(
-                        audio_file, target_clip, pad_s=0.5, num_bins=16, run_precision=False
+                        audio_file, target_clip, pad_s=0.5, num_bins=16, run_precision=True
                     )
                     out_segs = wf_map.get("segments") or []
-                    intro_d = float(wf_map.get("intro_duration") or 2.0)
+                    intro_d = float(wf_map.get("intro_duration") or 1.7)
                     for ex in excisions_in:
                         if ex.get("seg_index") is not None and ex.get("start_s") is not None and ex.get("end_s") is not None:
+                            _dur = round(float(ex["end_s"]) - float(ex["start_s"]), 3)
+                            accept_selected_s += _dur
+                            accept_persisted_s += _dur
                             persisted_exc.append({
                                 "seg_index": int(ex["seg_index"]),
                                 "start_s": round(float(ex["start_s"]), 3),
                                 "end_s": round(float(ex["end_s"]), 3),
-                                "duration_s": round(float(ex["end_s"]) - float(ex["start_s"]), 3),
+                                "duration_s": _dur,
                                 "transition_id": str(ex.get("transition_id") or ""),
                                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                             })
                         elif ex.get("clip_start") is not None and ex.get("clip_end") is not None:
-                            mapped = _dw.map_clip_excision_to_segments(
+                            res = _dw.apply_clip_excision(
                                 float(ex["clip_start"]), float(ex["clip_end"]), out_segs, intro_duration_s=intro_d
                             )
-                            for m in mapped:
+                            accept_selected_s += res["selected_s"]
+                            accept_persisted_s += res["mapped_s"]
+                            if res["refused"]:
+                                accept_warnings.append(res["warning"])
+                                continue
+                            if res["warning"]:
+                                accept_warnings.append(res["warning"])
+                            for m in res["mapped"]:
                                 m["transition_id"] = str(ex.get("transition_id") or "")
                                 m["created_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                                m["selected_s"] = res["selected_s"]
+                                if res["warning"]:
+                                    m["note"] = res["warning"]
                                 persisted_exc.append(m)
                     target_clip["excisions"] = persisted_exc
 
@@ -5943,6 +5963,11 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "rebuilding": rebuild,
                     "excisions_count": len(persisted_exc),
                     "total_removed_s": total_removed,
+                    # Issue 265: selected vs persisted + warnings are
+                    # persistent (re-fetchable) and copyable — never toast-only.
+                    "selected_s": round(accept_selected_s if excisions_in else total_removed, 3),
+                    "persisted_s": round(accept_persisted_s if excisions_in else total_removed, 3),
+                    "warnings": (accept_warnings if excisions_in else []),
                     "job": job,
                     "provenance": target_clip["_precision_provenance"],
                 }).encode('utf-8'))
@@ -7062,6 +7087,11 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 payload = _dw.build_mux_timeline_and_waveforms(
                     audio_file, clip, pad_s=2.5, num_bins=480, run_precision=run_prec
                 )
+                # Issue 265: precision guard summary (per-segment cut vs
+                # stored + warnings) rides the payload — persistent
+                # (re-fetchable on dialog open) and copyable, never log-only.
+                if "precision_guard" not in payload:
+                    payload["precision_guard"] = []
                 payload["job"] = _draft_job_snapshot(project_id, clip_num)
                 # Issue 225: Flat sorted word list in Clip coordinates [0..rendered_duration]
                 # for live Selection panel word readout (full & partial word marking).

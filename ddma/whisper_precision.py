@@ -331,7 +331,10 @@ def polish_end_for_phoneme_tail(audio_path, whisper_end, guard_after_start=None,
     return polish_in_gap(audio_path, f_end, f_end, search_limit)
 
 
-CACHE_VERSION = "v3-tail-rms-polish"
+CACHE_VERSION = "v4-guard-wordless-pin"
+# v4 invalidates every v3 entry on purpose (Issue 265): v3 could pin a cut
+# INSIDE episode-wordless audio (guard-touch onset stretch). v3 cache files
+# simply miss the v4 key and are recomputed.
 
 def _disk_cache_key(audio_path, start, end, model_name, text):
     try:
@@ -369,6 +372,39 @@ def _disk_cache_put(key, value):
                 pass
     except Exception:
         pass
+
+
+def wordless_gap_has_speech(audio_path, gap_start, gap_end, threshold=0.03):
+    """Issue 265: True when [gap_start, gap_end] holds speech-level energy.
+
+    The episode Whisper pass left this stretch wordless; energy decides
+    whether it is true silence (safe to cut into) or untranscribed speech
+    (cutting here buries an "ina"). Threshold 0.03 RMS sits ~20dB above the
+    room-silence floor (~0.001-0.003) and well below word energy (~0.1+).
+    Never raises: unreadable audio reads as silence (no pin).
+    """
+    import numpy as np
+    gap_start = float(gap_start)
+    gap_end = float(gap_end)
+    if gap_end <= gap_start + 0.005:
+        return False
+    try:
+        raw = subprocess.check_output(
+            [
+                "ffmpeg", "-v", "error",
+                "-ss", f"{gap_start:.3f}", "-t", f"{gap_end - gap_start:.3f}",
+                "-i", str(audio_path),
+                "-ac", "1", "-ar", "16000", "-f", "f32le", "-",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        pcm = np.frombuffer(raw, dtype=np.float32)
+    except Exception:
+        return False
+    if len(pcm) == 0:
+        return False
+    return float(np.sqrt(np.mean(pcm * pcm))) >= float(threshold)
 
 
 def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
@@ -423,10 +459,22 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
             cut_start, moved, note = polish_in_gap(
                 audio_path, f_start, g_before_end, f_start)
         elif g_before_end is not None:
-            cut_start, moved, note = round(f_start, 3), False, \
-                "no pre-gap: kept Whisper onset"
-            warnings.append("selected onset touches guard word %r"
-                            % g_before.get("word"))
+            # Issue 265: fresh onset touches the guard word, so there is no
+            # pre-gap to polish in — and [guard_end .. stored_start] is
+            # episode-wordless. If that stretch holds speech energy, the
+            # fresh onset is stretched over untranscribed speech ("ina"):
+            # pin to the stored bound instead of burying the fragment.
+            if (f_start < float(s_start) - 0.005 and wordless_gap_has_speech(
+                    audio_path, g_before_end, s_start)):
+                cut_start, moved, note = round(float(s_start), 3), False, \
+                    ("pinned: fresh onset covers wordless speech "
+                     "(guard %r touches onset)" % g_before.get("word"))
+                warnings.append(note)
+            else:
+                cut_start, moved, note = round(f_start, 3), False, \
+                    "no pre-gap: kept Whisper onset"
+                warnings.append("selected onset touches guard word %r"
+                                % g_before.get("word"))
         else:
             lo = max(offset, f_start - 0.5)
             cut_start, moved, note = polish_in_gap(audio_path, f_start, lo, f_start)
@@ -436,6 +484,12 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
             cut_end, moved_e, note_e = polish_end_for_phoneme_tail(
                 audio_path, f_end, g_after_start)
         elif g_after_start is not None:
+            # Issue 265 symmetric-end analysis: this branch keeps f_end
+            # EXACTLY (no movement), so the cut cannot teleport into
+            # episode-wordless audio the way the start branch could; the
+            # energy-following extension (polish_end_for_phoneme_tail) is
+            # hard-bounded by guard_after_start - 20ms ("never crosses").
+            # No pin needed here.
             cut_end, moved_e, note_e = round(f_end, 3), False, \
                 "no post-gap: kept Whisper end"
             warnings.append("selected end touches guard word %r"

@@ -232,6 +232,29 @@ def _short_music_label(seg: Dict[str, Any], idx: int) -> str:
     return f"Music {idx + 1}"
 
 
+#: Packaging constant (Issue 265): the compiled clip lays body audio at
+#: intro video (1.5s) + gap (0.2s). Clip plan values (intro_offset) win when
+#: present; this fallback exists only so a missing field never silently
+#: becomes the old wrong 2.0 default.
+PACKAGING_BODY_OFFSET_S = 1.7
+
+
+def _resolve_intro_duration_s(intro_duration_s, clip):
+    """Issue 265: explicit arg > clip plan intro_offset > packaging 1.7.
+
+    The old 2.0 default silently shifted every timeline mapping 0.3s
+    against the compiled clip; 2.0 is no longer reachable by omission.
+    """
+    if intro_duration_s is not None:
+        return float(intro_duration_s)
+    if isinstance(clip, dict) and clip.get("intro_offset") is not None:
+        try:
+            return float(clip.get("intro_offset"))
+        except (TypeError, ValueError):
+            pass
+    return float(PACKAGING_BODY_OFFSET_S)
+
+
 def build_mux_timeline_and_waveforms(
     audio_path: str,
     clip: Dict[str, Any],
@@ -239,7 +262,7 @@ def build_mux_timeline_and_waveforms(
     pad_s: float = 2.5,
     num_bins: int = 480,
     run_precision: bool = True,
-    intro_duration_s: float = 2.0,
+    intro_duration_s: float = None,
 ) -> Dict[str, Any]:
     """Build the complete mux timeline + per-speech waveform + Issue 208 alignment.
 
@@ -249,6 +272,10 @@ def build_mux_timeline_and_waveforms(
     Speech has NO fades; music preserves segment-defined duration/fade-out/overlap.
     """
     import whisper_precision as wp  # local ddma module
+
+    # Issue 265: resolve once — explicit arg > clip plan intro_offset >
+    # packaging 1.7. The old 2.0 default can never apply silently again.
+    intro_duration_s = _resolve_intro_duration_s(intro_duration_s, clip)
 
     segments = clip.get("segments") or []
     clip_excisions = clip.get("excisions") or []
@@ -375,6 +402,23 @@ def build_mux_timeline_and_waveforms(
             })
             mux_cursor += eff_advance
 
+    precision_guard = []
+    for _s in out_segs:
+        _p = _s.get("precision") or {}
+        if _p.get("cut_start") is not None or (_p.get("warnings") or _p.get("warning")):
+            _warns = _p.get("warnings") or ([_p.get("warning")] if _p.get("warning") else [])
+            precision_guard.append({
+                "seg_index": _s.get("seg_index"),
+                "label": _s.get("label"),
+                "stored_start": _p.get("stored_start"),
+                "cut_start": _p.get("cut_start"),
+                "delta_start": _p.get("delta_start"),
+                "stored_end": _p.get("stored_end"),
+                "cut_end": _p.get("cut_end"),
+                "delta_end": _p.get("delta_end"),
+                "warnings": _warns,
+            })
+
     return {
         "clip_num": clip.get("num"),
         "title": clip.get("title") or f"Part {clip.get('num')}",
@@ -386,14 +430,25 @@ def build_mux_timeline_and_waveforms(
         ),
         "caption_lines": _build_compact_caption_lines(out_segs, intro_duration_s=intro_duration_s),
         "provenance": clip.get("_precision_provenance") or {},
+        "precision_guard": precision_guard,
     }
+
+
+def _require_intro_duration_s(intro_duration_s, caller):
+    """Issue 265: the old 2.0 default is gone — omission fails loudly."""
+    if intro_duration_s is None:
+        raise ValueError(
+            "%s requires intro_duration_s (no default): pass the timeline's "
+            "resolved value" % caller)
+    return float(intro_duration_s)
 
 
 def _build_compact_caption_lines(
     out_segs: List[Dict[str, Any]],
-    intro_duration_s: float = 2.0,
+    intro_duration_s: float = None,
 ) -> List[Dict[str, Any]]:
     """Split speech segment text into short ~8-word timed caption lines for the compact strip."""
+    intro_duration_s = _require_intro_duration_s(intro_duration_s, "_build_compact_caption_lines")
     lines: List[Dict[str, Any]] = []
     for seg in out_segs:
         if seg.get("type") != "audio":
@@ -423,13 +478,14 @@ def build_transition_windows(
     out_segs: List[Dict[str, Any]],
     half_window_s: float = 3.0,
     num_bins: int = 480,
-    intro_duration_s: float = 2.0,
+    intro_duration_s: float = None,
 ) -> List[Dict[str, Any]]:
     """Build ordered 6-second (3s before + 3s after) transition windows for the Draft Scalpel.
 
     Lists real clip transitions (e.g. Intro -> Audio 1, Audio 1 -> Bluesy,
     Bluesy -> Audio 2, Audio 2 -> Conclusions, etc.) rather than whole segments.
     """
+    intro_duration_s = _require_intro_duration_s(intro_duration_s, "build_transition_windows")
     transitions: List[Dict[str, Any]] = []
     if not out_segs:
         return transitions
@@ -802,13 +858,14 @@ def map_clip_excision_to_segments(
     clip_start: float,
     clip_end: float,
     out_segs: List[Dict[str, Any]],
-    intro_duration_s: float = 2.0,
+    intro_duration_s: float = None,
 ) -> List[Dict[str, Any]]:
     """Map an excision range [clip_start, clip_end] in assembled Clip time to speech segment source ranges.
 
     Handles both fresh clips and Round-2+ clips that already have persisted excisions
     (stepping over each segment's ``persisted_excisions`` so source timestamps stay exact).
     """
+    intro_duration_s = _require_intro_duration_s(intro_duration_s, "map_clip_excision_to_segments")
     mapped: List[Dict[str, Any]] = []
     a = float(clip_start)
     b = float(clip_end)
@@ -835,3 +892,51 @@ def map_clip_excision_to_segments(
                     "duration_s": round(src_b - src_a, 3),
                 })
     return mapped
+
+
+def apply_clip_excision(clip_start, clip_end, out_segs, intro_duration_s=None):
+    """Issue 265: map a clip-time selection with NO silent partial.
+
+    Returns {"mapped": [...], "selected_s":, "mapped_s":, "unmapped": [[a,b],...],
+    "refused": bool, "warning": str|None}. A selection that maps to nothing
+    is REFUSED (never persisted); a partial selection persists what maps and
+    names the dropped seconds in a copyable warning. Callers persist
+    selected_s/note on the excision entry and echo the outcome.
+    """
+    intro_duration_s = _require_intro_duration_s(intro_duration_s, "apply_clip_excision")
+    a = float(clip_start)
+    b = float(clip_end)
+    selected_s = round(max(0.0, b - a), 3)
+    mapped = map_clip_excision_to_segments(a, b, out_segs, intro_duration_s=intro_duration_s)
+    mapped_s = round(sum(float(m.get("duration_s") or 0.0) for m in mapped), 3)
+    covered = []
+    for seg in out_segs:
+        if seg.get("type") != "audio":
+            continue
+        seg_clip_s = float(intro_duration_s) + float(seg.get("mux_start") or 0.0)
+        seg_clip_e = float(intro_duration_s) + float(seg.get("mux_end") or seg_clip_s)
+        ov_a = max(a, seg_clip_s)
+        ov_b = min(b, seg_clip_e)
+        if ov_b > ov_a + 0.005:
+            covered.append([round(ov_a, 3), round(ov_b, 3)])
+    covered.sort()
+    unmapped = []
+    cursor = a
+    for ov_a, ov_b in covered:
+        if ov_a > cursor + 0.005:
+            unmapped.append([round(cursor, 3), round(ov_a, 3)])
+        cursor = max(cursor, ov_b)
+    if b > cursor + 0.005:
+        unmapped.append([round(cursor, 3), round(b, 3)])
+    refused = (not mapped) and selected_s > 0.005
+    warning = None
+    if refused:
+        warning = ("selection [%.2f, %.2f]s maps to no speech audio; "
+                   "nothing persisted" % (a, b))
+    elif unmapped:
+        warning = ("selection [%.2f, %.2f]s persists %.3fs of %.3fs; "
+                   "dropped clip ranges %s (intro/music/silence, no source)" % (
+                       a, b, mapped_s, selected_s,
+                       ", ".join("[%.2f, %.2f]" % (u[0], u[1]) for u in unmapped)))
+    return {"mapped": mapped, "selected_s": selected_s, "mapped_s": mapped_s,
+            "unmapped": unmapped, "refused": refused, "warning": warning}

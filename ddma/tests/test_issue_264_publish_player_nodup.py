@@ -84,7 +84,7 @@ class TestIssue264PublishPlayerNoDup(unittest.TestCase):
             self.assertIn("rebuild_strip=False", ln, "legacy path used: %s" % ln)
 
     def test_detector_matches_committed_player_shapes(self):
-        for ep, want in (("252", list(range(12))), ("253", [2, 3, 4])):
+        for ep, want in (("252", list(range(13))), ("253", [1, 2, 3, 4, 6])):
             p = REPO_ROOT / "src" / ("%s.md" % ep)
             if not p.exists():
                 self.skipTest("no src/%s.md in this clone" % ep)

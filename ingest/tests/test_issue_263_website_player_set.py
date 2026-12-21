@@ -77,16 +77,17 @@ class TestIssue263DerivedWebsiteSet(unittest.TestCase):
         self.assertEqual(meta["website_source"], "git-tracked")
         self.assertEqual(clips, GOLDEN_252)
 
-    def test_derive_253_reproduces_golden_and_excludes_untracked(self):
+    def test_derive_253_reproduces_golden(self):
         from test_issue_260_clips_pill_player import GOLDEN_253
         if not self._tracked_media_present(253):
             self.skipTest("no tracked website MP4s in this clone (mdIngest is code-only)")
         clips, meta = cp.derive_episode_clips(REPO_ROOT, 253)
         self.assertEqual(meta["website_source"], "git-tracked")
         self.assertEqual(clips, GOLDEN_253)
-        # 253-6.mp4 exists on disk (user residue) but is NOT tracked:
-        # GitHub-presence excludes it.
-        self.assertNotIn(6, [n for n, _, _ in clips])
+        # 252-13.mp4 exists on disk (user worktree) but is NOT tracked:
+        # GitHub-presence excludes it (live proof).
+        clips252, _m2 = cp.derive_episode_clips(REPO_ROOT, 252)
+        self.assertNotIn(13, [n for n, _, _ in clips252])
 
     def test_252_page_block_golden(self):
         text = _skip_no_src(self, 252)
