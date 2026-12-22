@@ -75,7 +75,6 @@ class TestV2Footer(unittest.TestCase):
             ("anchor", {"type": "anchor", "label": "L", "hook": "h"}),
             ("formula", {"type": "formula", "full": "a b",
                          "section": "S"}),
-            ("diagram", {"type": "diagram", "diagram": "groundzero"}),
             ("title", {"type": "title"}),
         ]
         for kind, vis in cases:
@@ -86,6 +85,21 @@ class TestV2Footer(unittest.TestCase):
             self.assertNotIn("_sent", code)
             self.assertNotIn("A visible sentence for", code)
             self.assertNotIn("FadeIn(_sent)", code)
+
+    def test_sentence_on_pane_diagram_draws_text(self):
+        # Issue 266 supersedes 163 for diagrams: the clip's diagram text
+        # (custom override, else the stage's transcript text) IS drawn as
+        # artifact content (_dtxt) — the generic _sent caption overlay
+        # stays absent.
+        s = stage("diagram", text="A visible sentence for diagram.",
+                  visual={"type": "diagram", "diagram": "groundzero"},
+                  _render_archetype="diagram")
+        code = F.render_stage_manim_code(s, "ProbeS", 10.0)
+        compile(code, "probe", "exec")
+        self.assertNotIn("_sent", code)
+        self.assertNotIn("FadeIn(_sent)", code)
+        self.assertIn("_dtxt", code)
+        self.assertIn("A visible sentence for diagram.", code)
 
     def test_sentence_fit_bounded(self):
         s = stage("title", text="Clip T " * 60)

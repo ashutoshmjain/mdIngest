@@ -19,7 +19,8 @@ from html.parser import HTMLParser
 EPISODE_PAGE_URL = "https://deepdive.shutri.com/{ep}.html"
 
 FRESH_KINDS = ("title", "formula", "diagram", "anchor", "links", "toc")
-DIAGRAM_KINDS = ("tunnel", "numberline", "groundzero")
+DIAGRAM_KINDS = ("tunnel", "numberline", "groundzero",
+                   "funnel", "loop", "layers", "gate")
 LINK_PLATFORMS = ("web", "spotify", "apple_podcasts", "fountain", "youtube_music")
 LINK_LABELS = {
     "web": "Web",
@@ -768,7 +769,7 @@ Return ONLY a JSON object, no other text:
   "equation_ref": <catalog index or null>,
   "equation_display": "<short display form, <=140 chars, plain unicode, no TeX commands>",
   "anchor_label": "<1-4 WORD LABEL or null>",
-  "diagram": "tunnel|numberline|groundzero|null",
+  "diagram": "tunnel|numberline|groundzero|funnel|loop|layers|gate|null",
   "reason": "<one line: why this artifact is this clip's own>"}}"""
 
 
@@ -1224,6 +1225,11 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
         elif req_kind == "diagram":
             d_val = str(diagram or "").strip().lower()
             if d_val not in DIAGRAM_KINDS:
+                if d_val:
+                    _unk_msg = ("diagram-unknown: " + repr(d_val)
+                                + "; drew groundzero")
+                    outcome_parts.append(_unk_msg)
+                    reports.append(_unk_msg)
                 d_val = "groundzero"
             outcome_parts.append("kind-forced: diagram")
             outcome_parts.append("diagram-picked: " + d_val)
@@ -1357,6 +1363,10 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
     if want == "diagram":
         d = str(choice.get("diagram") or diagram or "").strip().lower()
         if d not in DIAGRAM_KINDS:
+            if d:
+                _unk_msg = "diagram-unknown: " + repr(d) + "; drew groundzero"
+                outcome_parts.append(_unk_msg)
+                reports.append(_unk_msg)
             d = "groundzero"
         kind_out = "diagram"
         visual = {"type": "diagram", "diagram": d}
@@ -1407,6 +1417,14 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
         kind_out = "anchor"
         visual = {"type": "anchor", "label": lab[:32],
                   "hook": hook[:220]}
+    diagram_drop_warning = None
+    if d_text and kind_out != "diagram":
+        diagram_drop_warning = (
+            "diagram-text-dropped: typed text " + repr(d_text[:120])
+            + " not drawn (kind=" + kind_out + "); re-render with "
+            "kind=diagram to show it")
+        reports.append(diagram_drop_warning)
+        outcome_parts.append(diagram_drop_warning)
     stages, _ = _build_stages(title, kind_out, visual, transcript, body_duration,
                               diagram_text=d_text if kind_out == "diagram" else None,
                               toc_reveal_times=_toc_times if kind_out == "toc" else None)
@@ -1420,6 +1438,7 @@ def design_clip_artifact(transcript, title, body_duration, catalog,
                          "hook": visual.get("hook")}
               if kind_out == "anchor" else None,
               "diagram": visual.get("diagram") if kind_out == "diagram" else None,
+              "diagram_text_warning": diagram_drop_warning,
               "stage_text": False,
               "reports": reports,
               "reason": str((choice or {}).get("reason") or "")[:300]}
@@ -2643,42 +2662,103 @@ def _render_stage_body(stage, cls_name, duration):
         if which not in DIAGRAM_KINDS:
             which = "groundzero"
         prog = float(visual.get("progress") or 1.0)
+        # Issue 266: the clip's diagram text (custom override, else the
+        # stage's transcript text) is drawn as artifact content at the top
+        # of the pane on every diagram stage — never silently omitted.
+        dtxt_raw = _wrap_lines(str(stage.get("text") or "").strip(), 44)
+        dtxt_code = (f'    _dtxt = Text({_lit(dtxt_raw)}, '
+                     f'font="DejaVu Sans", font_size=20, color="#FFFFFF")\n'
+                     f'    if _dtxt.width > 6.6:\n'
+                     f'        _dtxt.scale_to_fit_width(6.6)\n'
+                     f'    if _dtxt.height > 1.2:\n'
+                     f'        _dtxt.scale(1.2 / _dtxt.height)\n'
+                     f'    _dtxt.move_to([0, 2.95, 0])\n') if dtxt_raw else ""
+        dtxt_play = ", FadeIn(_dtxt)" if dtxt_raw else ""
         if which == "tunnel":
             n = max(2, min(4, 1 + int(round(prog * 3))))
             squares = ", ".join(
                 f'Square(side_length={1.2 + i * 0.9:.1f}, color="#FFFFFF", '
                 f'stroke_width=5)' for i in range(4))
-            return (head +
+            return (head + dtxt_code +
                     f'    sqs = [{squares}]\n'
                     f'    tunnel = VGroup(*sqs).move_to([0, 0.0, 0])\n'
                     f'    dot = Dot(color="#FFFFFF").move_to([-3, 0.0, 0])\n'
-                    f'    self.play(FadeIn(tunnel), run_time={t_enter})\n'
+                    f'    self.play(FadeIn(tunnel){dtxt_play}, '
+                    f'run_time={t_enter})\n'
                     f'    self.play(*[FadeIn(sqs[i]) for i in range({n})], '
                     f'run_time={t_build})\n'
                     f'    self.play(dot.animate.move_to([3, 0.0, 0]), '
                     f'run_time={t_hold})\n')
         if which == "numberline":
             n = max(2, min(6, 2 + int(round(prog * 4))))
-            return (head +
+            return (head + dtxt_code +
                     f'    line = Line([-3.2, 0.0, 0], [3.2, 0.0, 0], '
                     f'color="#FFFFFF", stroke_width=5)\n'
                     f'    ticks = VGroup(*[Line([x, -0.25, 0], [x, 0.25, 0], '
                     f'color="#FFFFFF", stroke_width=4) for x in '
                     f'[-2.4, -1.2, 0.0, 1.2, 2.4][: {n}]])\n'
                     f'    dot = Dot(color="#FFFFFF").move_to([-3.2, 0.0, 0])\n'
-                    f'    self.play(FadeIn(line), run_time={t_enter})\n'
+                    f'    self.play(FadeIn(line){dtxt_play}, '
+                    f'run_time={t_enter})\n'
                     f'    self.play(FadeIn(ticks), run_time={t_build})\n'
                     f'    self.play(dot.animate.move_to([3.2, 0.0, 0]), '
+                    f'run_time={t_hold})\n')
+        if which == "funnel":
+            return (head + dtxt_code +
+                    f'    funnel = Polygon([-2.8, 1.8, 0], [2.8, 1.8, 0], '
+                    f'[0.6, -1.2, 0], [-0.6, -1.2, 0], color="#FFFFFF", '
+                    f'stroke_width=5).move_to([0, 0.3, 0])\n'
+                    f'    drop = Dot(color="#FFFFFF").move_to([0, 2.1, 0])\n'
+                    f'    self.play(FadeIn(funnel){dtxt_play}, '
+                    f'run_time={t_enter})\n'
+                    f'    self.play(FadeIn(drop), run_time={t_build})\n'
+                    f'    self.play(drop.animate.move_to([0, -1.6, 0]), '
+                    f'run_time={t_hold})\n')
+        if which == "loop":
+            return (head + dtxt_code +
+                    f'    loop = Circle(radius=1.6, color="#FFFFFF", '
+                    f'stroke_width=5).move_to([0, 0.3, 0])\n'
+                    f'    bead = Dot(color="#FFFFFF").move_to([0, 1.9, 0])\n'
+                    f'    self.play(FadeIn(loop){dtxt_play}, '
+                    f'run_time={t_enter})\n'
+                    f'    self.play(FadeIn(bead), run_time={t_build})\n'
+                    f'    self.play(MoveAlongPath(bead, loop), '
+                    f'run_time={t_hold})\n')
+        if which == "layers":
+            return (head + dtxt_code +
+                    f'    lay2 = Rectangle(width=4.6, height=0.7, '
+                    f'color="#FFFFFF", stroke_width=5).move_to([0, -0.7, 0])\n'
+                    f'    lay1 = Rectangle(width=3.4, height=0.7, '
+                    f'color="#FFFFFF", stroke_width=5).move_to([0, 0.15, 0])\n'
+                    f'    lay0 = Rectangle(width=2.2, height=0.7, '
+                    f'color="#FFFFFF", stroke_width=5).move_to([0, 1.0, 0])\n'
+                    f'    self.play(FadeIn(lay2){dtxt_play}, '
+                    f'run_time={t_enter})\n'
+                    f'    self.play(FadeIn(lay1), run_time={t_build})\n'
+                    f'    self.play(FadeIn(lay0), run_time={t_hold})\n')
+        if which == "gate":
+            return (head + dtxt_code +
+                    f'    post_l = Line([-0.5, 1.8, 0], [-0.5, -1.4, 0], '
+                    f'color="#FFFFFF", stroke_width=5)\n'
+                    f'    post_r = Line([0.5, 1.8, 0], [0.5, -1.4, 0], '
+                    f'color="#FFFFFF", stroke_width=5)\n'
+                    f'    bar = Line([-0.5, 1.1, 0], [0.5, 1.1, 0], '
+                    f'color="#FFFFFF", stroke_width=5)\n'
+                    f'    pas = Dot(color="#FFFFFF").move_to([-2.6, -0.6, 0])\n'
+                    f'    self.play(FadeIn(VGroup(post_l, post_r, bar))'
+                    f'{dtxt_play}, run_time={t_enter})\n'
+                    f'    self.play(FadeIn(pas), run_time={t_build})\n'
+                    f'    self.play(pas.animate.move_to([2.6, -0.6, 0]), '
                     f'run_time={t_hold})\n')
         n = max(1, min(3, 1 + int(round(prog * 2))))
         rings = ", ".join(
             f'Circle(radius={0.7 + i * 0.8:.1f}, color="#FFFFFF", '
             f'stroke_width=5)' for i in range(3))
-        return (head +
+        return (head + dtxt_code +
                 f'    rings = [{rings}]\n'
                 f'    gz = VGroup(*rings).move_to([0, 0.0, 0])\n'
                 f'    core = Dot(color="#FFFFFF").scale(1.4).move_to([0, 0.0, 0])\n'
-                f'    self.play(FadeIn(gz), run_time={t_enter})\n'
+                f'    self.play(FadeIn(gz){dtxt_play}, run_time={t_enter})\n'
                 f'    self.play(*[FadeIn(rings[i]) for i in range({n})], '
                 f'FadeIn(core), run_time={t_build})\n'
                 f'    self.play(core.animate.scale(1.6), run_time={t_hold / 2:.2f})\n'

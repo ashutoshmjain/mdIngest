@@ -605,7 +605,7 @@ a { color: var(--accent-indigo); }
                 ctxLines.push(`User design instruction for this clip (honor it; the catalog-membership rule still applies): ${String(cfg.directive).trim().slice(0, 300)}`);
             }
             const contextBlock = `\n\n${ctxLines.join('\n')}`;
-            return `You design ONE sustained Manim artifact for a single podcast clip.\nTranscript (this clip only):\n${transcript}\n\nClip title: ${title}\nClip duration: ${dur}s. Sentences (${sents.length}): ${JSON.stringify(sents)}\n\nCandidate equations from the episode page (use ONLY these; never invent):\n${catLines}\n\nEquations already used by other clips (avoid; reuse must be reported, so prefer an unused one):\n${priorStr}\n\nNEW DESIGN RULES (absolute):\n1. ONE design call for this clip; output ONE artifact: the clip title first, plus AT MOST ONE of: (a) an equation from the catalog above, (b) one diagram, (c) one anchor (a label + arrow keyed to the hook sentence below). Never a list of per-beat scenes. Never a figurative cartoon, never an archetype.\n2. Equation ONLY if it is that clip's own (it must match the transcript topic). If none fits, choose diagram or anchor. If the clip has no suitable artifact at all, choose anchor with the title words as the label (title-only is retired; never emit it).\n3. Hook sentence (first sentence, for the anchor fallback): ${hookStr}\n4. Formula reuse across clips is allowed only when the equation genuinely belongs to both clips; it is reported, never silent.${contextBlock}\n\nReturn ONLY a JSON object, no other text:\n{"kind": "equation|diagram|anchor",\n  "equation_ref": <catalog index or null>,\n  "equation_display": "<short display form, <=140 chars, plain unicode, no TeX commands>",\n  "anchor_label": "<1-4 WORD LABEL or null>",\n  "diagram": "tunnel|numberline|groundzero|null",\n  "reason": "<one line: why this artifact is this clip's own>"}`;
+            return `You design ONE sustained Manim artifact for a single podcast clip.\nTranscript (this clip only):\n${transcript}\n\nClip title: ${title}\nClip duration: ${dur}s. Sentences (${sents.length}): ${JSON.stringify(sents)}\n\nCandidate equations from the episode page (use ONLY these; never invent):\n${catLines}\n\nEquations already used by other clips (avoid; reuse must be reported, so prefer an unused one):\n${priorStr}\n\nNEW DESIGN RULES (absolute):\n1. ONE design call for this clip; output ONE artifact: the clip title first, plus AT MOST ONE of: (a) an equation from the catalog above, (b) one diagram, (c) one anchor (a label + arrow keyed to the hook sentence below). Never a list of per-beat scenes. Never a figurative cartoon, never an archetype.\n2. Equation ONLY if it is that clip's own (it must match the transcript topic). If none fits, choose diagram or anchor. If the clip has no suitable artifact at all, choose anchor with the title words as the label (title-only is retired; never emit it).\n3. Hook sentence (first sentence, for the anchor fallback): ${hookStr}\n4. Formula reuse across clips is allowed only when the equation genuinely belongs to both clips; it is reported, never silent.${contextBlock}\n\nReturn ONLY a JSON object, no other text:\n{"kind": "equation|diagram|anchor",\n  "equation_ref": <catalog index or null>,\n  "equation_display": "<short display form, <=140 chars, plain unicode, no TeX commands>",\n  "anchor_label": "<1-4 WORD LABEL or null>",\n  "diagram": "tunnel|numberline|groundzero|funnel|loop|layers|gate|null",\n  "reason": "<one line: why this artifact is this clip's own>"}`;
         }
 
         function readTocItemsFromDom() {
@@ -793,7 +793,11 @@ a { color: var(--accent-indigo); }
                 const opts = [
                     { v: 'tunnel', l: 'Tunnel' },
                     { v: 'numberline', l: 'Numberline' },
-                    { v: 'groundzero', l: 'Ground zero' }
+                    { v: 'groundzero', l: 'Ground zero' },
+                    { v: 'funnel', l: 'Funnel' },
+                    { v: 'loop', l: 'Loop' },
+                    { v: 'layers', l: 'Layers' },
+                    { v: 'gate', l: 'Gate' }
                 ];
                 slotEl.innerHTML =
                     '<div style="font-size:0.7rem;font-weight:800;color:var(--text-dark-secondary);text-transform:uppercase;margin-bottom:4px;">DIAGRAM slot</div>' +
@@ -911,7 +915,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 has_storyboard: hasStoredDesign,
                 kind: initKind,
                 equation_ref: initEqRef,
-                diagram: ['tunnel', 'numberline', 'groundzero'].includes(initDiag) ? initDiag : 'numberline',
+                diagram: ['tunnel', 'numberline', 'groundzero', 'funnel', 'loop', 'layers', 'gate'].includes(initDiag) ? initDiag : 'numberline',
                 diagram_text: initDiagTxt,
                 anchor_label: initLabel,
                 anchor_hook: initHook,
@@ -1058,6 +1062,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             let focusHtml = '';
             let stageNote = '';
             let outcomeHtml = '';
+            let warnHtml = '';
             let artMtime = null;
             let segMtime = null;
             let masterMtime = null;
@@ -1121,6 +1126,9 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                         }).join('') + '</div>';
                 }
                 if (design.directive_report) outcomeHtml = 'Last outcome: ' + escapeHtml(design.directive_report);
+                const lastWarn = design.diagram_text_warning ? String(design.diagram_text_warning) : '';
+                try { window.lfLastDiagramWarning = lastWarn; } catch (eWin) {}
+                warnHtml = lastWarn ? '<div style="font-size:0.78rem;color:#b91c1c;font-weight:700;margin-top:6px;user-select:text;-webkit-user-select:text;">&#9888; ' + escapeHtml(lastWarn) + ' <button type="button" onclick="copyDiagramTextWarning()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the warning text">Copy</button></div>' : '';
                 if (typeof data.manim_artifact_mtime === 'number') {
                     artMtime = data.manim_artifact_mtime;
                     hasManim = true;
@@ -1232,6 +1240,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 (hasManim ? stagesListHtml : '') +
                 (hasManim ? previewVideoHtml : '') +
                 (outcomeHtml ? '<div style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:6px;">' + outcomeHtml + '</div>' : '') +
+                (warnHtml ? warnHtml : '') +
                 '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">' +
                 '<button type="button" id="btn-design-this-clip" onclick="designArtifacts(' + "'clip'" + ')" style="background:var(--primary);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">Design this clip</button>' +
                 mergeBtnHtml +
@@ -1251,6 +1260,29 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
 
 
 
+        function copyDiagramTextWarning() {
+            let txt = '';
+            try { txt = window.lfLastDiagramWarning || ''; } catch (eWin) {}
+            if (!txt) return;
+            const done = function () { try { showToast('Warning copied'); } catch (e) {} };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(txt).then(done, function () { fallbackCopyDiagramWarning(txt); done(); });
+            } else {
+                fallbackCopyDiagramWarning(txt); done();
+            }
+        }
+        function fallbackCopyDiagramWarning(txt) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = txt;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+            } catch (e) {}
+        }
         async function triggerStripToggle(cNum, on) {
             const c = normClipNum(cNum);
             try {

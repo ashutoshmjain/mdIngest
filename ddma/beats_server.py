@@ -1487,7 +1487,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                                 break
                     if cur_eq_ref is None and catalog:
                         cur_eq_ref = 0
-                    cur_diag = stored_design.get("diagram") or "numberline"
+                    cur_diag = str(stored_design.get("diagram") or "numberline").lower()
+                    if cur_diag not in _fresh.DIAGRAM_KINDS:
+                        cur_diag = "numberline"
                     cur_diag_text = str(stored_design.get("diagram_text") or "").strip() or det_diag_text
                     anc = stored_design.get("anchor") or {}
                     cur_label = anc.get("label") or det_label
@@ -1522,6 +1524,9 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 eff_kind = str(q_kind).strip().lower() if q_kind else cur_kind
                 eff_eq = q_eq if (q_eq is not None and str(q_eq) != "") else cur_eq_ref
                 eff_diag = str(q_diag).strip().lower() if q_diag else cur_diag
+                if eff_diag not in _fresh.DIAGRAM_KINDS:
+                    eff_diag = (cur_diag if cur_diag in _fresh.DIAGRAM_KINDS
+                                else "groundzero")
                 eff_diag_text = str(q_diag_text).strip() if q_diag_text is not None else (
                     str((stored_design or {}).get("diagram_text") or "").strip())
                 eff_lab = str(q_lab).strip() if q_lab is not None else cur_label

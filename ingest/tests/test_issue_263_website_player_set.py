@@ -84,10 +84,11 @@ class TestIssue263DerivedWebsiteSet(unittest.TestCase):
         clips, meta = cp.derive_episode_clips(REPO_ROOT, 253)
         self.assertEqual(meta["website_source"], "git-tracked")
         self.assertEqual(clips, GOLDEN_253)
-        # 252-13.mp4 exists on disk (user worktree) but is NOT tracked:
-        # GitHub-presence excludes it (live proof).
-        clips252, _m2 = cp.derive_episode_clips(REPO_ROOT, 252)
-        self.assertNotIn(13, [n for n, _, _ in clips252])
+        # 253-5.mp4 exists on disk (user worktree) but is NOT tracked:
+        # GitHub-presence excludes it (live proof; 252-13 rotated into the
+        # golden when the user published it).
+        clips253x, _m2 = cp.derive_episode_clips(REPO_ROOT, 253)
+        self.assertNotIn(5, [n for n, _, _ in clips253x])
 
     def test_252_page_block_golden(self):
         text = _skip_no_src(self, 252)

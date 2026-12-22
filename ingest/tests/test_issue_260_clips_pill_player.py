@@ -35,6 +35,9 @@ GOLDEN_252 = [
     (11, "252-11 Executable Survival Stakes", "ddma/docs/episodes/252/clips/252-11.mp4"),
     # 252-12 published via Cutroom (same player-aware path, verified live).
     (12, "252-12 Lose Control", "ddma/docs/episodes/252/clips/252-12.mp4"),
+    # 252-13 / 252-14 published via Cutroom (same player-aware path).
+    (13, "252-13 Reality check !", "ddma/docs/episodes/252/clips/252-13.mp4"),
+    (14, "252-14 Instruction Ambiguity", "ddma/docs/episodes/252/clips/252-14.mp4"),
 ]
 
 # Issue 265: 253-1 published via Cutroom; 253-6 rode a repo commit and the
@@ -111,8 +114,8 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertIn("oph-cliplist", text)
         btns = re.findall(r'<button class="oph-clipbtn[^"]*" data-clip="(\d+)"[^>]*>(.*?)</button>',
                           text)
-        self.assertEqual(len(btns), 13)
-        self.assertEqual([int(n) for n, _ in btns], list(range(13)))
+        self.assertEqual(len(btns), 15)
+        self.assertEqual([int(n) for n, _ in btns], list(range(15)))
         self.assertEqual([t for _, t in btns], TITLES)
 
     def test_layout_matches_mock(self):
@@ -181,9 +184,9 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertEqual(out["src"], SRCS[10])
         self.assertEqual(out["caption"], TITLES[10])
         self.assertEqual(out["loads"], 1)
-        # 13 clips since 252-12 joined the player (Cutroom publish):
-        # index 10 is clip 10, with clips 11-12 after it.
-        self.assertEqual(out["active"], [False] * 10 + [True, False, False])
+        # 15 clips since 252-13/252-14 joined the player (Cutroom publish):
+        # index 10 is clip 10, with clips 11-14 after it.
+        self.assertEqual(out["active"], [False] * 10 + [True] + [False] * 4)
 
     def test_click_first_and_middle(self):
         out = self._run_select(4)
@@ -194,7 +197,7 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertTrue(out["active"][0])
 
     def test_out_of_range_is_noop(self):
-        out = self._run_select(13)
+        out = self._run_select(15)
         self.assertEqual(out["src"], SRCS[0])
         self.assertEqual(out["loads"], 0)
 

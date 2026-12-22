@@ -1723,8 +1723,9 @@ console.log(JSON.stringify({
 
         # (c) 740x740 Manim infographic suppresses spoken stage sentences (_sent) across all kinds,
         # while vertical shorts (ddma.write_ass_file) keep their ASS captions untouched.
+        # Issue 266 carves diagrams out: the diagram's designated text IS drawn as artifact
+        # content (_dtxt) — only the generic _sent caption overlay stays absent.
         for kind_name, vis in (
-            ("diagram", {"type": "diagram", "diagram": "groundzero"}),
             ("formula", {"type": "formula", "full": "a ( x - y ) = 0"}),
             ("anchor", {"type": "anchor", "label": "ULTIMATE ANCHOR", "hook": "Hook text."}),
             ("title", {"type": "title"}),
@@ -1742,6 +1743,19 @@ console.log(JSON.stringify({
             code = F.render_stage_manim_code(st, "PedagogicalScene1", 10.0)
             self.assertNotIn("_sent", code)
             self.assertNotIn("Spoken stage sentence that must never appear", code)
+        st = {
+            "start": 0.0, "end": 10.0, "kind": "diagram",
+            "title": "What Exactly Is Infinity",
+            "text": "Spoken stage sentence that must never appear in the longform Manim pane.",
+            "visual": {"type": "diagram", "diagram": "groundzero"},
+            "_render_archetype": "DIAGRAM",
+            "_render_title": "What Exactly Is Infinity",
+            "_render_ep": "250",
+        }
+        code = F.render_stage_manim_code(st, "PedagogicalScene1", 10.0)
+        self.assertNotIn("_sent", code)
+        self.assertIn("_dtxt", code)
+        self.assertIn("Spoken stage sentence that must never appear", code)
 
         # (a) Segment build neither writes a caps_{n}.ass file nor applies a subtitles filter,
         # and overlays the two 740x740 boxes at (220,130) and (960,130).
