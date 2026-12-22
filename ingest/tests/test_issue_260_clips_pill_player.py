@@ -150,12 +150,18 @@ class TestIssue260LeftListPlayer(unittest.TestCase):
         self.assertIn(expected, text)
 
     def test_trailer_socials_preserved_after_strip(self):
+        # Issue 267: the socials bar lives inside the stage under the
+        # caption (OPH_SOCIALS markers), so it precedes the script.
         text = _read_252(self)
         self.assertIn(cp.EP252_TRAILER, text)
         strip = text.split("<!-- VIDEO_STRIP_START -->", 1)[1].split(
             "<!-- VIDEO_STRIP_END -->", 1)[0]
         self.assertIn("▶ TikTok ◀", strip)
-        self.assertLess(strip.index("</script>"), strip.index("▶ TikTok ◀"))
+        self.assertIn("<!-- OPH_SOCIALS_START -->", strip)
+        self.assertIn("<!-- OPH_SOCIALS_END -->", strip)
+        self.assertLess(strip.index("▶ TikTok ◀"), strip.index("</script>"))
+        stage = strip.split('<div class="oph-clipstage">', 1)[1]
+        self.assertIn("▶ TikTok ◀", stage.split("</script>", 1)[0])
 
     def test_only_252_and_253_use_list_player(self):
         # Issue 262 extends the pilot to 253; nothing else may carry the block.

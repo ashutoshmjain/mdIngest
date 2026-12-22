@@ -484,7 +484,13 @@ def _sync_player_page(text, repo_root, ep_num, extra_nums=(), hub_root=None, nl=
         return text, False, {'ok': False,
                              'error': 'player page has no VIDEO_STRIP markers'}
     inner = m.group(1)
-    if '</script>' in inner:
+    # Issue 267: the socials trailer lives inside the stage between
+    # OPH_SOCIALS markers; pre-267 pages carry it after the script.
+    m_soc = re.search(r'<!-- OPH_SOCIALS_START -->(.*?)<!-- OPH_SOCIALS_END -->',
+                      inner, re.DOTALL)
+    if m_soc:
+        trailer = m_soc.group(1).strip(' \t\r\n')
+    elif '</script>' in inner:
         trailer = inner.split('</script>', 1)[1].strip(' \t\r\n')
     else:
         trailer = ''

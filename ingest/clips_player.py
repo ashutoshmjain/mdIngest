@@ -2,11 +2,14 @@
 """
 Issue 260 — Left-list clips player generator (pilot: episode 252).
 
-Layout per defect-specs/mocks/issue-260-left-list-player.html: a flex row
-with a narrow left clip list (260px, full-width stacked buttons, active
-button dark #222/white) beside a square player stage (520px), caption below
-the player, social links preserved after the strip. No autoplay, no embeds,
-mobile stacks via media query.
+Layout per defect-specs/mocks/issue-260-left-list-player.html, compacted by
+Issue 267 (mock issue-267-compact-clips-player-mobile.html): a flex row with
+a narrow left clip list (260px, full-width stacked buttons, active button
+dark #222/white) beside a square player stage (520px); the list scrolls
+internally at the stage height (JS fit), caption below the player, social
+links inside the stage under the caption. No autoplay, no embeds. Mobile
+(<=640px): column-reverse puts the player first, socials under it, the
+picker below capped at 220px scroll.
 
 Generator-first (carousel_sync pattern): render_player_block() is pure and
 deterministic — the committed page block must equal its output byte for
@@ -79,16 +82,16 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
     clips = list(clips)
     lines = [
         "<style>",
-        "  .oph-cliplist-wrap { display: flex; gap: 16px; font-family: sans-serif; }",
-        "  .oph-cliplist { width: %dpx; flex: 0 0 auto; }" % LIST_WIDTH_PX,
+        "  .oph-cliplist-wrap { display: flex; gap: 16px; align-items: stretch; font-family: sans-serif; }",
+        "  .oph-cliplist { width: %dpx; flex: 0 0 auto; min-height: 0; overflow-y: auto; }" % LIST_WIDTH_PX,
         "  .oph-clipbtn { display: block; width: 100%; text-align: left; font-size: 13px;",
         "    padding: 8px 12px; margin: 0 0 6px 0; border-radius: 6px;",
         "    border: 1px solid #555; background: transparent; color: #ccc; cursor: pointer; }",
         "  .oph-clipbtn-active { background: #222; color: #fff; border-color: #fff; font-weight: bold; }",
         "  .oph-clipstage { width: %dpx; max-width: 100%%; }" % STAGE_WIDTH_PX,
         "  @media (max-width: 640px) {",
-        "    .oph-cliplist-wrap { flex-direction: column; }",
-        "    .oph-cliplist { width: 100%; }",
+        "    .oph-cliplist-wrap { flex-direction: column-reverse; }",
+        "    .oph-cliplist { width: 100%; max-height: 220px; }",
         "    .oph-clipstage { width: 100%; }",
         "  }",
         "</style>",
@@ -114,6 +117,14 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
         '      <div id="oph-clip-caption" style="background: #1a1a1a; color: #ccc; display: flex; align-items: center; justify-content: center; font-family: monospace; font-size: 12px; border-top: 1px solid #333; padding: 10px;">%s</div>'
         % first_cap,
         "    </div>",
+    ]
+    if trailer:
+        lines += [
+            "    <!-- OPH_SOCIALS_START -->",
+            "    " + trailer,
+            "    <!-- OPH_SOCIALS_END -->",
+        ]
+    lines += [
         "  </div>",
         "</div>",
         "<script>",
@@ -138,11 +149,34 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
         "      if (i === n) btns[i].classList.add(\"oph-clipbtn-active\");",
         "      else btns[i].classList.remove(\"oph-clipbtn-active\");",
         "    }",
+        "    if (btns[n] && btns[n].scrollIntoView) {",
+        "      try { btns[n].scrollIntoView({ block: 'nearest' }); } catch (e) {}",
+        "    }",
         "  };",
+        "  window.oph_clip_fit = window.oph_clip_fit || function() {",
+        "    var narrow = window.innerWidth <= 640;",
+        "    var wraps = document.querySelectorAll('.oph-cliplist-wrap');",
+        "    for (var w = 0; w < wraps.length; w++) {",
+        "      var wrap = wraps[w];",
+        "      var list = (wrap && wrap.querySelector) ? wrap.querySelector('.oph-cliplist') : null;",
+        "      var stage = (wrap && wrap.querySelector) ? wrap.querySelector('.oph-clipstage') : null;",
+        "      if (!list || !stage || !stage.offsetHeight) continue;",
+        "      if (narrow) { list.style.maxHeight = ''; continue; }",
+        "      list.style.maxHeight = stage.offsetHeight + 'px';",
+        "    }",
+        "  };",
+        "  window.oph_clip_fit();",
+        "  try {",
+        "    var ab = document.querySelector ? document.querySelector('.oph-cliplist .oph-clipbtn-active') : null;",
+        "    if (ab && ab.scrollIntoView) ab.scrollIntoView({ block: 'nearest' });",
+        "  } catch (e) {}",
+        "  if (document.readyState === 'complete') { window.oph_clip_fit(); }",
+        "  else if (window.addEventListener) {",
+        "    window.addEventListener('load', window.oph_clip_fit);",
+        "    window.addEventListener('resize', window.oph_clip_fit);",
+        "  }",
         "</script>",
     ]
-    if trailer:
-        lines += ["", trailer]
     return "\n".join(lines) + "\n"
 
 
