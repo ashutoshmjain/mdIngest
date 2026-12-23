@@ -6228,6 +6228,124 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
                 return
 
+        elif parsed_url.path == '/publish-vertical':
+            # Issue 270: Publish vertical 1080x1920 composite. Cutroom Publish
+            # semantics scoped to the vertical file: locked-gated, hub-first
+            # resolve, copy into the repo website tree, scoped git
+            # add/commit/push ON CLICK ONLY (never auto, never re-render).
+            # No draft gate (no vertical baseline exists); no manifest or
+            # carousel changes (the horizontal listing stays untouched). The
+            # plan records vertical_published + vertical_published_url.
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            try:
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise Exception("Missing project id or clip number.")
+                plan_data = load_plan(project_id, writer="curator")
+                target_clip = None
+                for c in plan_data:
+                    if int(c.get("num", -1)) == int(clip_num):
+                        target_clip = c
+                        break
+                if target_clip is None:
+                    raise Exception(f"Clip {clip_num} not found in plan for {project_id}.")
+                if not target_clip.get("locked"):
+                    self.send_response(403)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"success": False, "error": f"Clip {clip_num} is unlocked. Lock clip before publishing vertical."}).encode("utf-8"))
+                    return
+                ep_num = str(project_id.replace('episode_', '')).replace('.md', '').lstrip('_')
+                vert_name = f"{ep_num}-{clip_num}-vertical.mp4"
+                os.makedirs("clips", exist_ok=True)
+                local_vert = os.path.join("clips", vert_name)
+                hub_vert = working_asset_hub_path(ep_num, vert_name)
+                resolved_file = None
+                if hub_vert and os.path.exists(hub_vert) and os.path.getsize(hub_vert) > 10000:
+                    resolved_file = hub_vert
+                elif os.path.exists(local_vert) and os.path.getsize(local_vert) > 10000:
+                    resolved_file = local_vert
+                if not resolved_file:
+                    raise Exception(f"Vertical {vert_name} is not available (hub primary and local cache both missed). Render it with Render Both first -- publish never renders.")
+                try:
+                    _rp = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                                         capture_output=True, text=True, cwd=str(DDMA_DIR))
+                    repo_root = _rp.stdout.strip() if _rp.returncode == 0 else ""
+                except Exception:
+                    repo_root = ""
+                if not repo_root or not os.path.isdir(os.path.join(repo_root, "src", "ddma", "docs", "episodes")):
+                    raise Exception(
+                        f"Curator must run from inside the deepDive git repo to publish vertical "
+                        f"(resolved repo root from {DDMA_DIR}: {repo_root or 'not a git repo'}).")
+                dest_dir = os.path.join(repo_root, "src", "ddma", "docs", "episodes", ep_num, "clips")
+                os.makedirs(dest_dir, exist_ok=True)
+                dest_vert = os.path.join(dest_dir, vert_name)
+                shutil.copy2(resolved_file, dest_vert)
+                try:
+                    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                                            "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
+                                            dest_vert],
+                                           capture_output=True, text=True, timeout=30)
+                    vertical_dur = round(float(probe.stdout.strip()), 2)
+                except Exception as pe:
+                    raise Exception(f"Could not probe duration of published {vert_name}: {pe}")
+                clip_url = (f"https://github.com/ashutoshmjain/deepDive/blob/master/src/ddma/docs/episodes/"
+                            f"{ep_num}/clips/{vert_name}")
+                target_clip["vertical_published"] = True
+                target_clip["vertical_published_url"] = clip_url
+                target_clip["vertical_published_duration"] = vertical_dur
+                save_plan(project_id, plan_data, writer="curator")
+                rel_vert = "src/ddma/docs/episodes/%s/clips/%s" % (ep_num, vert_name)
+                rel_plancopy = "src/ddma/docs/episodes/%s/plan.json" % ep_num
+                rel_scope = [rel_vert, rel_plancopy]
+                already = False
+                try:
+                    subprocess.run(["git", "add"] + rel_scope, cwd=repo_root, check=True,
+                                   capture_output=True, text=True)
+                    staged = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=repo_root,
+                                            capture_output=True, text=True)
+                    if not staged.stdout.strip():
+                        clean = subprocess.run(["git", "diff", "--quiet", "HEAD", "--"] + rel_scope,
+                                               cwd=repo_root, capture_output=True)
+                        if clean.returncode == 0:
+                            subprocess.run(["git", "fetch", "origin", "master", "--quiet"],
+                                           cwd=repo_root, check=True,
+                                           capture_output=True, text=True)
+                            ahead = subprocess.run(["git", "rev-list", "--count", "origin/master..HEAD"],
+                                                   cwd=repo_root, check=True,
+                                                   capture_output=True, text=True)
+                            if ahead.stdout.strip() == "0":
+                                already = True
+                            else:
+                                subprocess.run(["git", "push"], cwd=repo_root, check=True,
+                                               capture_output=True, text=True)
+                        else:
+                            raise Exception("git add staged nothing though working files differ from HEAD -- refusing to call it published.")
+                    if not already:
+                        subprocess.run(["git", "commit", "-m", f"publish: vertical {ep_num}-{clip_num} via ddma curator"],
+                                       cwd=repo_root, check=True, capture_output=True, text=True)
+                        subprocess.run(["git", "push"], cwd=repo_root, check=True, capture_output=True, text=True)
+                    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root,
+                                          capture_output=True, text=True, check=True)
+                    commit_sha = head.stdout.strip()
+                except subprocess.CalledProcessError as ge:
+                    raise Exception(f"Git publish failed: {(ge.stderr or ge.stdout or ge)[:500]}")
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "url": clip_url, "clip": vert_name, "commit": commit_sha, "already_published": already, "persisted": True}).encode('utf-8'))
+                return
+            except Exception as e:
+                print(f"[publish-vertical] {project_id} clip {clip_num}: {e}")
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+                return
+
         elif parsed_url.path == '/open-storyboard-in-editor':
             project_id = params.get('id', [None])[0]
             clip_num = params.get('num', [None])[0]

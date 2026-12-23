@@ -140,15 +140,6 @@ a { color: var(--accent-indigo); }
                                 </div>
                                 <!-- Chapter Span Strip + Beat Boundary Ticks (Spec C §3.1) -->
                                 <div id="lf-span-strip" style="display:flex; gap:2px; align-items:stretch; height:22px; background:var(--bg-color); border:1px solid var(--border-color); border-radius:6px; padding:2px; overflow:hidden;"></div>
-                                <!-- Vertical 9:16 player (Issue 269 — Shorts cut, served by /api/beats/vertical_video) -->
-                                <div id="lf-vertical-panel" style="display:flex; gap:10px; align-items:flex-start; margin-top:8px; background:var(--panel-bg-darker); border:1px solid var(--border-color); border-radius:8px; padding:10px 12px;">
-                                    <video id="lf-studio-vertical-player" style="width:150px; aspect-ratio:9/16; display:block; background:#000; border-radius:6px;" controls preload="metadata"></video>
-                                    <div style="flex:1; min-width:0;">
-                                        <div style="font-size:0.68rem; font-weight:800; letter-spacing:0.5px; text-transform:uppercase; color:var(--text-dark-secondary); margin-bottom:4px;">Vertical 9:16 (Shorts)</div>
-                                        <div id="lf-vertical-state" style="font-size:0.78rem; font-weight:700; color:var(--text-main); user-select:text; -webkit-user-select:text;">No vertical render yet.</div>
-                                        <div id="lf-vertical-note" style="font-size:0.74rem; color:var(--text-dark-secondary); margin-top:4px; user-select:text; -webkit-user-select:text;"></div>
-                                    </div>
-                                </div>
                             </div>
 
                             <!-- Below-Player Surface: always the clip Manim status/landing panel -->
@@ -984,6 +975,17 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 (rerenderEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
                 (rerenderEnabled ? '' : ' disabled') + '>Render Both</button>' +
                 '<div id="lf-renderboth-progress-status" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
+                '<hr style="border:none;border-top:1px solid var(--border-color);margin:4px 0;">' +
+                '<div style="font-size:0.68rem;font-weight:800;letter-spacing:0.5px;text-transform:uppercase;color:var(--text-dark-secondary);">Vertical 9:16</div>' +
+                '<div style="position:relative;width:100%;max-width:270px;margin:0 auto;background:#000;border-radius:8px;overflow:hidden;">' +
+                '<video id="lf-studio-vertical-player" style="width:100%;aspect-ratio:9/16;display:block;background:#000;" controls preload="metadata"></video>' +
+                '<button type="button" onclick="toggleVerticalFullscreen()" title="Full screen" style="position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.55);color:#fff;border:1px dotted #fff;border-radius:4px;padding:3px 7px;font-size:0.8rem;cursor:pointer;">&#x26F6;</button>' +
+                '</div>' +
+                '<div id="lf-vertical-state" style="font-size:0.78rem;font-weight:700;color:var(--text-main);user-select:text;-webkit-user-select:text;margin-top:6px;">No vertical render yet.</div>' +
+                '<div id="lf-vertical-note" style="font-size:0.74rem;color:var(--text-dark-secondary);margin-top:4px;user-select:text;-webkit-user-select:text;"></div>' +
+                '<button type="button" id="btn-publish-vertical" onclick="triggerPublishVertical()" title="Publish this clip&#39;s vertical cut to GitHub (on click only)" style="width:100%;background:#16803c;color:#fff;border:none;border-radius:6px;padding:11px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;margin-top:8px;opacity:0.45;cursor:not-allowed;" disabled>Publish vertical</button>' +
+                '<div id="lf-publish-vertical-progress" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
+                '<div id="lf-publish-vertical-message" style="display:none;font-size:0.78rem;margin-top:6px;user-select:text;-webkit-user-select:text;"></div>' +
                 '</div>';
             renderConfiguratorSlot();
             if (typeof syncActiveClipButtonProgress === 'function') {
@@ -1325,6 +1327,15 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             const verr = ms.vertical_error ? String(ms.vertical_error) : '';
             const prog = (typeof ms.vertical_progress === 'number') ? ms.vertical_progress : null;
             const wantSrc = '/api/beats/vertical_video?ep=' + encodeURIComponent(ep) + '&clip_num=' + encodeURIComponent(cNum);
+            try { if (typeof window.lfLastMergeStatus === 'undefined') window.lfLastMergeStatus = {}; if (mergeStatus) window.lfLastMergeStatus[cNum] = mergeStatus; } catch (eS) {}
+            const pub = document.getElementById('btn-publish-vertical');
+            const pubFlight = (window.lfPubVert && window.lfPubVert[cNum]) ? true : false;
+            const setPub = function (enabled, reason) {
+                if (!pub) return;
+                if (pubFlight) return;
+                if (enabled) { pub.disabled = false; pub.style.opacity = ''; pub.style.cursor = 'pointer'; pub.title = 'Publish this clip\u2019s vertical cut to GitHub (on click only)'; }
+                else { pub.disabled = true; pub.style.opacity = '0.45'; pub.style.cursor = 'not-allowed'; pub.title = reason || 'Publish vertical (unavailable)'; }
+            };
             if (vst === 'vertical_done') {
                 const base = function (p) { try { return String(p || '').split('/').pop().split('\\').pop(); } catch (eB) { return String(p || ''); } };
                 const vName = base(ms.vertical_path);
@@ -1333,24 +1344,94 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 st.style.color = '';
                 note.textContent = vmsg;
                 if (vid.getAttribute('src') !== wantSrc) { vid.setAttribute('src', wantSrc); try { vid.load(); } catch (eL) {} }
+                setPub(true, '');
             } else if (vst === 'vertical_failed') {
                 st.textContent = 'Failed: ' + (verr || 'unknown error') + ' — retry renders only the failed format if the design is unchanged.';
                 st.style.color = '#b91c1c';
                 note.textContent = '';
                 if (vid.getAttribute('src')) vid.removeAttribute('src');
+                setPub(false, 'Publish vertical unavailable: vertical render failed (' + (verr || 'unknown error') + ')');
             } else if (vst === 'vertical_rendering') {
                 st.textContent = 'Rendering vertical…' + ((prog != null) ? ' ' + prog + '%' : '');
                 st.style.color = '';
                 note.textContent = vmsg;
+                setPub(false, 'Publish vertical unavailable: vertical still rendering');
             } else if (vst === 'vertical_waiting') {
                 st.textContent = 'Waiting for Mosaic run.';
                 st.style.color = '';
                 note.textContent = vmsg;
+                setPub(false, 'Publish vertical unavailable: waiting for Mosaic run');
             } else {
                 st.textContent = 'No vertical render yet — press Render Both.';
                 st.style.color = '';
                 note.textContent = '';
                 if (vid.getAttribute('src')) vid.removeAttribute('src');
+                setPub(false, 'Publish vertical unavailable: no vertical render yet — press Render Both');
+            }
+        }
+        function toggleVerticalFullscreen() {
+            const v = document.getElementById('lf-studio-vertical-player');
+            if (!v) return;
+            try {
+                if (document.fullscreenElement) { document.exitFullscreen(); }
+                else if (v.requestFullscreen) { v.requestFullscreen(); }
+                else if (v.webkitEnterFullscreen) { v.webkitEnterFullscreen(); }
+            } catch (eFs) { try { showToast('Fullscreen failed'); } catch (eT) {} }
+        }
+        function copyPublishVerticalMessage() {
+            let txt = '';
+            try { txt = window.lfLastPublishVerticalMessage || ''; } catch (eWin) {}
+            if (!txt) return;
+            const done = function () { try { showToast('Publish vertical message copied'); } catch (e) {} };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(txt).then(done, function () { fallbackCopyDiagramWarning(txt); done(); });
+            } else {
+                fallbackCopyDiagramWarning(txt); done();
+            }
+        }
+        function showPublishVerticalMessage(ok, text) {
+            try { window.lfLastPublishVerticalMessage = String(text); } catch (eW) {}
+            const box = document.getElementById('lf-publish-vertical-message');
+            if (!box) { try { showToast(String(text).slice(0, 160)); } catch (eT) {} return; }
+            box.style.display = 'block';
+            box.style.color = ok ? '#16803c' : '#b91c1c';
+            box.style.fontWeight = '700';
+            box.innerHTML = escapeHtml(String(text)) + ' <button type="button" onclick="copyPublishVerticalMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Publish vertical message">Copy</button>';
+        }
+        async function triggerPublishVertical() {
+            const cleanId = beatsEpisode();
+            const cNum = normClipNum(lfActiveClipNum);
+            if (typeof window.lfPubVert === 'undefined') window.lfPubVert = {};
+            if (window.lfPubVert[cNum]) return;
+            window.lfPubVert[cNum] = true;
+            const pub = document.getElementById('btn-publish-vertical');
+            const prog = document.getElementById('lf-publish-vertical-progress');
+            const prevLabel = pub ? pub.innerHTML : '';
+            try {
+                if (pub) { pub.disabled = true; pub.style.opacity = '0.45'; pub.style.cursor = 'wait'; pub.innerHTML = 'Publishing vertical…'; }
+                if (prog) { prog.style.display = 'block'; prog.textContent = 'Publishing vertical to GitHub…'; }
+                const res = await fetch('/api/beats/publish_vertical', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ep: cleanId, clip_num: cNum })
+                });
+                const ctype = res.headers.get('content-type') || '';
+                if (!res.ok || ctype.indexOf('application/json') < 0) {
+                    const head = (await res.text()).slice(0, 200);
+                    showPublishVerticalMessage(false, 'Publish vertical failed: HTTP ' + res.status + ' (' + (ctype || 'no content-type') + '). ' + head);
+                    throw new Error('HTTP ' + res.status + ' from POST /api/beats/publish_vertical');
+                }
+                const data = await res.json();
+                if (data.success === false) throw new Error(data.error || 'Publish vertical refused');
+                const msg = (data.already_published ? 'Already on GitHub: ' : 'Published vertical: ') + String(data.clip || '') + ' ' + String(data.url || '') + ' commit ' + String(data.commit || '');
+                showPublishVerticalMessage(true, msg);
+                try { showToast('Vertical published to GitHub'); } catch (eT) {}
+            } catch (e) {
+                if (!window.lfLastPublishVerticalMessage) showPublishVerticalMessage(false, 'Publish vertical failed: ' + e.message);
+            } finally {
+                window.lfPubVert[cNum] = false;
+                if (prog) prog.style.display = 'none';
+                if (pub) { pub.innerHTML = prevLabel || 'Publish vertical'; try { var lastMs = (window.lfLastMergeStatus && window.lfLastMergeStatus[cNum]) || null; refreshVerticalPlayer(cleanId, cNum, lastMs); } catch (eR) {} }
             }
         }
         function copyRenderBothMessage() {

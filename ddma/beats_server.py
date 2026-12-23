@@ -2529,6 +2529,39 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                             "ep": ep, "clip_num": clip_num, "formats": fmts})
             return
 
+        if path == "/api/beats/publish_vertical":
+            # Issue 270: forward Publish vertical to the curator (the git
+            # owner). Click-only; never called by render/merge/assemble.
+            ep = clean_ep((data.get("ep") if isinstance(data, dict) else "") or H2_EPISODE)
+            try:
+                clip_num = int((data.get("clip_num") if isinstance(data, dict) else ""))
+            except (TypeError, ValueError):
+                self.send_json({"success": False,
+                                "error": "bad ep/clip_num (refused, never substituted)"},
+                               status=400)
+                return
+            try:
+                freq = urllib.request.Request(
+                    f"{CURATOR_BASE}/publish-vertical?id=episode_{ep}&num={clip_num}",
+                    data=b"{}", headers={"Content-Type": "application/json"},
+                    method="POST")
+                with urllib.request.urlopen(freq, timeout=180) as fr:
+                    fbody = fr.read().decode("utf-8")
+                    fdata = json.loads(fbody)
+                self.send_json(fdata, status=200 if fdata.get("success") else 500)
+            except urllib.error.HTTPError as fhe:
+                try:
+                    edata = json.loads(fhe.read().decode("utf-8"))
+                except Exception:
+                    edata = {"success": False,
+                             "error": f"curator refused HTTP {fhe.code}"}
+                self.send_json(edata, status=fhe.code)
+            except Exception as fe:
+                self.send_json({"success": False,
+                                "error": f"curator unreachable: {fe} -- restart the Cutroom server from the current tree, then retry"},
+                               status=502)
+            return
+
         if path == "/api/beats/merge_clip":
             # Spec H2 XXVII A1/A5: Trigger per-clip Manim+Mosaic composite merge
             # for one clip when both Manim and Mosaic run exist.
