@@ -142,8 +142,12 @@ class TestIssue271SafeZone(unittest.TestCase):
 
 class TestIssue271OneButton(unittest.TestCase):
     def test_exactly_one_button_new_label(self):
-        self.assertEqual(PAGE_SRC.count('id="btn-render-both"'), 1)
-        self.assertIn(">Re-render both formats</button>", PAGE_SRC)
+        # Issue 272 supersedes the 271 label: ONE pipeline button above the
+        # configurator; the separate Re-render button is gone.
+        self.assertEqual(PAGE_SRC.count('id="btn-design-render-merge"'), 1)
+        self.assertIn("Design + Render + Merge both formats", PAGE_SRC)
+        self.assertNotIn('id="btn-render-both"', PAGE_SRC)
+        self.assertNotIn(">Re-render both formats</button>", PAGE_SRC)
         self.assertNotIn(">Render Both</button>", PAGE_SRC)
 
     def test_old_button_and_flow_gone(self):
@@ -151,13 +155,25 @@ class TestIssue271OneButton(unittest.TestCase):
         self.assertNotIn("rerenderActiveClipManim", PAGE_SRC)
         self.assertNotIn("lf-rerender-progress-status", PAGE_SRC)
         self.assertNotIn("renderBothRetryFormats", PAGE_SRC)
+        # Issue 272 folds Design-this-clip / Re-render-both / Re-merge into
+        # the one pipeline button (Patch stays separate).
+        self.assertNotIn('id="btn-design-this-clip"', PAGE_SRC)
+        self.assertNotIn('id="btn-merge-this-clip"', PAGE_SRC)
+        self.assertNotIn("function designArtifacts(", PAGE_SRC)
+        self.assertNotIn("function triggerClipMerge(", PAGE_SRC)
+        self.assertNotIn("function rerenderBothFormats(", PAGE_SRC)
+        self.assertNotIn("function pollRenderBothStatus(", PAGE_SRC)
+        self.assertNotIn("function renderRenderBothStatus(", PAGE_SRC)
 
     def test_combined_flow_functions(self):
-        self.assertIn("function rerenderBothFormats(", PAGE_SRC)
+        # Issue 272: the combined flow lives in designRenderMerge —
+        # deterministic design, then both formats in parallel.
+        self.assertIn("function designRenderMerge(", PAGE_SRC)
         self.assertIn("function triggerRenderBoth(", PAGE_SRC)
         self.assertIn("function awaitDesignGroup(", PAGE_SRC)
-        self.assertEqual(PAGE_SRC.count('onclick="rerenderBothFormats()"'), 1)
-        flow = PAGE_SRC.split("async function rerenderBothFormats", 1)[1][:3000]
+        self.assertIn("function awaitRenderBothGroup(", PAGE_SRC)
+        self.assertEqual(PAGE_SRC.count('onclick="designRenderMerge()"'), 1)
+        flow = PAGE_SRC.split("async function designRenderMerge", 1)[1][:3000]
         self.assertIn("design_artifacts", flow)
         self.assertIn("rerender", flow)
         self.assertIn("awaitDesignGroup", flow)

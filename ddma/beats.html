@@ -154,6 +154,11 @@ a { color: var(--accent-indigo); }
                                 <span style="font-size: 0.85rem; font-weight: 800; color: var(--text-main); letter-spacing: 0.08em;">MANIM &mdash; Design</span>
                                 <span id="lf-configurator-part-badge" style="font-family: var(--font-mono); font-size: 0.68rem; color: var(--primary); font-weight: 700;">Part 1</span>
                             </div>
+                            <div id="lf-one-button-card" style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+                                <button type="button" id="btn-design-render-merge" onclick="designRenderMerge()" title="Design + Render + Merge both formats for the active clip (deterministic, no fresh cast)" style="width:100%;background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:14px;font-size:0.8rem;font-weight:800;cursor:pointer;">&#9654; Design + Render + Merge both formats</button>
+                                <div id="lf-drm-progress" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>
+                                <div id="lf-drm-message" style="display:none;font-size:0.78rem;user-select:text;-webkit-user-select:text;"></div>
+                            </div>
                             <div id="lf-manim-configurator">
                                 <span style="color: var(--text-muted); font-size: 0.75rem;">Loading Manim configurator...</span>
                             </div>
@@ -944,7 +949,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             const rerenderEnabled = hasStoredDesign;
             const rerenderTitle = rerenderEnabled
                 ? 'Re-render Manim from stored design + configurator overrides (layers 2+3)'
-                : 'No stored design yet — run Design this clip first';
+                : 'No stored design yet — nothing to render';
             const hubManimNotice = (pData && pData.has_manim_artifact && !hasStoredDesign)
                 ? '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;font-size:0.76rem;color:var(--text-main);">Manim render exists on hub' + (pData.manim_artifact_name ? ' (' + escapeHtml(String(pData.manim_artifact_name)) + ')' : '') + ' — no local design/storyboard. The Kind/fields below are a fresh-design starting point, not the current render.</div>'
                 : '';
@@ -978,9 +983,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 '<textarea id="lf-cfg-effective-prompt" rows="16" oninput="onConfiguratorPromptInput()" style="width:100%;min-height:280px;resize:vertical;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:8px 10px;font-size:0.74rem;line-height:1.42;font-family:var(--font-mono);">' + escapeHtml(shownPrompt) + '</textarea>' +
                 (outcomeHtml ? '<div id="lf-cfg-last-outcome" style="font-size:0.74rem;color:var(--text-dark-secondary);margin-top:4px;">' + outcomeHtml + '</div>' : '') +
                 '</div>' +
-                '<button type="button" id="btn-render-both" onclick="rerenderBothFormats()" title="Re-render the Manim from this configurator, then merge BOTH formats (horizontal 1920x1080 + vertical 1080x1920) on parallel threads" style="width:100%;background:var(--accent);color:#fff;border:none;border-radius:6px;padding:9px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;margin-top:8px;' +
-                (rerenderEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
-                (rerenderEnabled ? '' : ' disabled') + '>Re-render both formats</button>' +
                 '<div id="lf-renderboth-progress-status" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
                 (renderBothMsgHtml ? '<div id="lf-renderboth-message" style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:6px;user-select:text;-webkit-user-select:text;">' + renderBothMsgHtml + '</div>' : '<div id="lf-renderboth-message" style="display:none;"></div>') +
                 '</div>';
@@ -1060,18 +1062,91 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 }
             }
         }
-        async function rerenderBothFormats() {
+        function setOneButtonProgress(cNum, pct, stage) {
+            const btn = document.getElementById('btn-design-render-merge');
+            const st = document.getElementById('lf-drm-progress');
+            if (!btn) return;
+            if (pct === null || pct === undefined) {
+                btn.innerHTML = '&#9654; Design + Render + Merge both formats';
+                if (typeof btn.classList !== 'undefined' && btn.classList.remove) {
+                    try { btn.classList.remove('btn-mosaic-progress'); } catch (eC) {}
+                }
+                if (btn.style && btn.style.removeProperty) {
+                    try { btn.style.removeProperty('--progress'); } catch (eR) {}
+                }
+                if (st) { st.style.display = 'none'; st.innerHTML = ''; }
+                try {
+                    const bars = document.getElementById('lf-renderboth-progress-status');
+                    if (bars) { bars.style.display = 'none'; bars.innerHTML = ''; }
+                } catch (eB) {}
+                try { applyOneButtonGate(); } catch (eG) {}
+                return;
+            }
+            const p = Math.max(2, Math.min(99, Number(pct || 2)));
+            const s = stage ? String(stage) : 'working';
+            btn.innerHTML = '&#9203; ' + p + '% (' + escapeHtml(s) + ')';
+            btn.disabled = true;
+            if (st) { st.style.display = 'block'; st.textContent = 'Part ' + cNum + ' — ' + s + ' — ' + p + '%'; }
+        }
+        function showDrmMessage(ok, text) {
+            try { window.lfLastDrmMessage = String(text); } catch (eW) {}
+            const box = document.getElementById('lf-drm-message');
+            if (!box) { try { showToast(String(text).slice(0, 160)); } catch (eT) {} return; }
+            box.style.display = 'block';
+            box.style.color = ok ? '#16803c' : '#b91c1c';
+            box.style.fontWeight = '700';
+            box.innerHTML = escapeHtml(String(text)) + ' <button type="button" onclick="copyDrmMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the pipeline result">Copy</button>';
+        }
+        function copyDrmMessage() {
+            let txt = '';
+            try { txt = window.lfLastDrmMessage || ''; } catch (eWin) {}
+            if (!txt) return;
+            const done = function () { try { showToast('Pipeline result copied'); } catch (e) {} };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(txt).then(done, function () { fallbackCopyDiagramWarning(txt); done(); });
+            } else {
+                fallbackCopyDiagramWarning(txt); done();
+            }
+        }
+        async function awaitRenderBothGroup(group, cNum) {
+            for (;;) {
+                await new Promise(function (resolve) { setTimeout(resolve, 3000); });
+                const res = await fetch('/api/beats/render_both_status?group=' + encodeURIComponent(group));
+                const ctype = res.headers.get('content-type') || '';
+                if (!res.ok || ctype.indexOf('application/json') < 0) {
+                    const head = (await res.text()).slice(0, 200);
+                    throw new Error('render status HTTP ' + res.status + ' (' + (ctype || 'no content-type') + '). Restart the Beats server from the current tree, then retry. ' + head);
+                }
+                const data = await res.json();
+                if (!data || data.success === false) throw new Error((data && data.error) || 'render status failed');
+                const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+                try { setRenderBothFormatProgress(cNum, jobs); } catch (eF) {}
+                const doneCount = jobs.filter(function (j) { return j.status === 'done' || j.status === 'failed'; }).length;
+                const pct = jobs.length ? Math.round(60 + 39 * doneCount / jobs.length) : 60;
+                const running = jobs.filter(function (j) { return j.status !== 'done' && j.status !== 'failed'; });
+                setOneButtonProgress(cNum, pct, running.length ? ('merging ' + running.map(function (j) { return j.format; }).join(' + ')) : 'merging');
+                if (data.finished) {
+                    try { setRenderBothFormatProgress(cNum, []); } catch (eC) {}
+                    const failed = jobs.filter(function (j) { return j.status === 'failed'; });
+                    if (failed.length) {
+                        const names = failed.map(function (j) { return j.format + ' (' + String(j.error || j.stage || 'failed') + ')'; }).join('; ');
+                        throw new Error('merge failed [' + names + '] — press the button again to retry');
+                    }
+                    return data;
+                }
+            }
+        }
+        async function designRenderMerge() {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
             if (!lfConfigState || !lfConfigState.has_storyboard) {
-                showToast('Run Design this clip first.');
+                showToast('No stored design for Part ' + cNum + ' — nothing to render.');
                 return;
             }
-            if (!confirm('Re-render both formats for Part ' + cNum + '?\nThe Manim re-renders from this configurator, then horizontal 1920x1080 AND vertical 1080x1920 merge on parallel threads.\nVertical 1080x1920 takes minutes when the TOC must render (cached when the design is unchanged).')) return;
-            if (window.lfRerenderBothBusy && window.lfRerenderBothBusy[cNum]) return;
-            if (typeof window.lfRerenderBothBusy === 'undefined') window.lfRerenderBothBusy = {};
-            window.lfRerenderBothBusy[cNum] = true;
-            setRenderBothProgress(cNum, 5, 're-rendering Manim');
+            if (!confirm('Design + Render + Merge both formats for Part ' + cNum + '?\nThe Manim renders deterministically from the stored design + this configurator (no fresh cast), then horizontal 1920x1080 AND vertical 1080x1920 merge on parallel threads.\nVertical 1080x1920 takes minutes when the TOC must render (cached when the design is unchanged). Test only after the merge.')) return;
+            if (lfOneButtonBusy[cNum]) return;
+            lfOneButtonBusy[cNum] = true;
+            setOneButtonProgress(cNum, 2, 'design');
             try {
                 const body = Object.assign({ ep: cleanId, clip_num: cNum, rerender: true, force_regen: false }, collectConfiguratorPayload());
                 const res1 = await fetch('/api/beats/design_artifacts', {
@@ -1080,19 +1155,35 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 });
                 const ctype1 = res1.headers.get('content-type') || '';
                 if (!res1.ok || ctype1.indexOf('application/json') < 0) {
-                    throw new Error('design re-render HTTP ' + res1.status);
+                    throw new Error('design HTTP ' + res1.status);
                 }
                 const data1 = await res1.json();
-                if (!data1.success) throw new Error(data1.error || 'design re-render refused');
-                showToast('Re-render started for Part ' + cNum + ': Manim first, then both formats.');
+                if (!data1.success) throw new Error(data1.error || 'design refused');
+                showToast('Pipeline started for Part ' + cNum + ': design, then render, then merge.');
                 pollDesignStatus(data1.group);
+                setOneButtonProgress(cNum, 8, 'rendering Manim');
                 await awaitDesignGroup(data1.group, cNum);
-                await triggerRenderBoth(cNum, ['horizontal', 'vertical']);
+                setOneButtonProgress(cNum, 60, 'merging');
+                const group = await triggerRenderBoth(cNum, ['horizontal', 'vertical']);
+                const rdata = await awaitRenderBothGroup(group, cNum);
+                const jobs = rdata.jobs || [];
+                const lines = jobs.map(function (j) {
+                    const nm = j.path ? String(j.path).split('/').pop().split('\\').pop() : '(ready)';
+                    const dd = (typeof j.duration === 'number') ? j.duration.toFixed(2) + 's' : '';
+                    const res = (j.format === 'vertical') ? '1080x1920' : '1920x1080';
+                    const mb = fmtBytesMB(j.bytes);
+                    return j.format + ' ' + nm + ' (' + [res, dd, mb].filter(function (x) { return !!x; }).join(', ') + ')';
+                });
+                setOneButtonProgress(cNum, null);
+                showDrmMessage(true, 'Part ' + cNum + ' done: ' + lines.join(' + '));
+                try { showToast('Part ' + cNum + ' merged both formats'); } catch (eT) {}
             } catch (e) {
-                setRenderBothProgress(cNum, null);
-                showToast('Re-render both formats failed: ' + e.message);
+                setOneButtonProgress(cNum, null);
+                showDrmMessage(false, 'Part ' + cNum + ' failed: ' + e.message);
+                showToast('Pipeline failed: ' + e.message);
             } finally {
-                window.lfRerenderBothBusy[cNum] = false;
+                lfOneButtonBusy[cNum] = false;
+                try { applyOneButtonGate(); } catch (eG) {}
             }
         }
 
@@ -1199,7 +1290,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 previewVideoHtml = '<div style="margin-top:6px;margin-bottom:10px;"><video id="lf-manim-infographic-video" src="' + escapeHtml(mediaSrc) + '" controls preload="metadata" style="max-width:360px;width:100%;max-height:240px;background:#000;border-radius:6px;border:1px solid var(--border-color);display:block;"></video></div>';
             }
             let statusLine = 'No Manim yet';
-            let mergeBtnHtml = '';
             if (hasManim || (mergeStatus && mergeStatus.state === 'merged')) {
                 const mState = mergeStatus ? String(mergeStatus.state || '') : '';
                 const segDurVal = (mergeStatus && typeof mergeStatus.segment_duration === 'number') ? mergeStatus.segment_duration : null;
@@ -1211,7 +1301,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                             ? 'merged (hub verified read-only)'
                             : 'merged');
                     statusLine = 'Manim ready — ' + provTag + ' (' + segDurTxt + (stageNote ? ' · ' + stageNote : '') + ') — ' + escapeHtml(ep + '-' + cNum + '-segment.mp4');
-                    mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;" title="Rebuild this clip&#39;s 1920x1080 composite segment from its Manim + Mosaic run">↻ Re-merge</button>';
                 } else if (mState === 'waiting_for_mosaic') {
                     statusLine = 'Manim ready — waiting for Mosaic run' + (stageNote ? ' (' + stageNote + ')' : '') + ' — ' + escapeHtml(ep + '-' + cNum + '-manim.mp4');
                 } else if (mState === 'merging') {
@@ -1219,11 +1308,9 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 } else if (mState === 'needs_merge') {
                     const needReason = (mergeStatus && mergeStatus.reason) ? String(mergeStatus.reason) : '';
                     statusLine = 'Manim ready — Mosaic run available (merge pending)' + (stageNote ? ' (' + stageNote + ')' : '') + (needReason ? ' — ' + escapeHtml(needReason) : '');
-                    mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">⚡ Merge now</button>';
                 } else if (mState === 'failed') {
                     const errTxt = (mergeStatus && (mergeStatus.error || mergeStatus.reason)) ? String(mergeStatus.error || mergeStatus.reason) : 'merge failed';
                     statusLine = 'Manim ready — merge failed: ' + escapeHtml(errTxt);
-                    mergeBtnHtml = '<button type="button" id="btn-merge-this-clip" onclick="triggerClipMerge(' + cNum + ')" style="background:var(--accent);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">↻ Retry merge</button>';
                 } else {
                     statusLine = 'Manim ready' + (stageNote ? ' - ' + stageNote : '') + ' - ' + escapeHtml(ep + '-' + cNum + '-manim.mp4');
                 }
@@ -1257,15 +1344,15 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             let patchTitle = '';
             const latestClipMtime = (segMtime != null && artMtime != null) ? Math.max(segMtime, artMtime) : (segMtime != null ? segMtime : artMtime);
             if (!hasManim || latestClipMtime == null) {
-                patchTitle = 'Run Design this clip first';
-                patchHintHtml = 'Run Design this clip first.';
+                patchTitle = 'Run Design + Render + Merge first';
+                patchHintHtml = 'Run Design + Render + Merge first.';
             } else if (masterMtime == null || latestClipMtime > masterMtime) {
                 patchEnabled = true;
                 patchTitle = 'Hot-patch ONLY the active chapter into the Master (~30s, concat — no re-encode)';
                 if (masterMtime == null) patchHintHtml = 'No master to patch into yet.';
             } else {
-                patchTitle = 'Already patched — run Design this clip again to enable Patch';
-                patchHintHtml = 'Up to date — run Design this clip again to enable Patch.';
+                patchTitle = 'Already patched — run Design + Render + Merge again to enable Patch';
+                patchHintHtml = 'Up to date — run Design + Render + Merge again to enable Patch.';
             }
             const patchBtnHtml =
                 '<button type="button" id="btn-patch-lf-chapter" onclick="patchActiveLongformChapter()" title="' + escapeHtml(patchTitle) + '" style="background:var(--accent-indigo);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' +
@@ -1284,8 +1371,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 (outcomeHtml ? '<div style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:6px;">' + outcomeHtml + '</div>' : '') +
                 (warnHtml ? warnHtml : '') +
                 '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">' +
-                '<button type="button" id="btn-design-this-clip" onclick="designArtifacts(' + "'clip'" + ')" style="background:var(--primary);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">Design this clip</button>' +
-                mergeBtnHtml +
                 stripHtml +
                 '</div></div>' +
                 '<div id="lf-manim-patch-bar" style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
@@ -1300,6 +1385,11 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             if (typeof renderManimConfigurator === 'function') {
                 await renderManimConfigurator(cNum, loadedStoryboard, outcomeHtml, renderBothMsgHtml);
             }
+            try {
+                // Issue 272: gate the ONE pipeline button on stored-design presence.
+                lfOneButtonGate[cNum] = Boolean(loadedStoryboard);
+                applyOneButtonGate();
+            } catch (eGate) {}
             try { refreshVerticalPlayer(ep, cNum, mergeStatus); } catch (eVp) {}
             if (activeDesignGroup && !lfDesignPolls[activeDesignGroup]) {
                 pollDesignStatus(activeDesignGroup);
@@ -1496,85 +1586,54 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 });
                 const data = await res.json();
                 if (!res.ok || !data.success) throw new Error((data && data.error) || ('HTTP ' + res.status));
-                showToast(data.strip ? ('Part ' + c + ' will strip the final sting on next merge — segment marked stale, Re-merge to apply.') : ('Part ' + c + ' will keep the full Mosaic length — segment marked stale, Re-merge to apply.'));
+                showToast(data.strip ? ('Part ' + c + ' will strip the final sting on next run — segment marked stale, press the one button to apply.') : ('Part ' + c + ' will keep the full Mosaic length — segment marked stale, press the one button to apply.'));
             } catch (e) {
                 showToast('Strip toggle failed: ' + e.message);
             }
             try { selectLfChapter(c, false, true); } catch (e2) {}
         }
-        async function triggerClipMerge(clipNum) {
-            const cleanId = beatsEpisode();
-            const cNum = normClipNum(clipNum != null ? clipNum : lfActiveClipNum);
-            setClipProgressState(cNum, { status: 'running', progress: 80, stage: 'merging' });
-            try {
-                const res = await fetch('/api/beats/merge_clip', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ep: cleanId, clip_num: cNum })
-                });
-                const data = await res.json();
-                if (!res.ok || data.success === false) throw new Error(data.error || `HTTP ${res.status}`);
-                showToast(`Merging composite segment for Part ${cNum}...`);
-                if (data.group) pollDesignStatus(data.group);
-            } catch (e) {
-                setClipProgressState(cNum, null);
-                showToast('Merge failed: ' + e.message);
+        function applyOneButtonGate() {
+            const card = document.getElementById('lf-one-button-card');
+            if (card) card.style.display = 'block';
+            const btn = document.getElementById('btn-design-render-merge');
+            if (!btn) return;
+            const cNum = normClipNum(lfActiveClipNum);
+            if (lfOneButtonBusy[cNum]) return;
+            const gate = lfOneButtonGate[cNum] || null;
+            if (gate && gate.enabled) {
+                btn.disabled = false;
+                btn.style.opacity = '';
+                btn.style.cursor = 'pointer';
+                btn.title = 'Design + Render + Merge both formats for the active clip (deterministic, no fresh cast)';
+            } else {
+                btn.disabled = true;
+                btn.style.opacity = '0.45';
+                btn.style.cursor = 'not-allowed';
+                btn.title = (gate && gate.reason) || 'One-button pipeline unavailable';
             }
         }
-
-        if (typeof window.lfRenderBothGroups === 'undefined') window.lfRenderBothGroups = {};
-        if (typeof window.lfRenderBothLast === 'undefined') window.lfRenderBothLast = {};
-        if (typeof window.lfRenderBothPolls === 'undefined') window.lfRenderBothPolls = {};
         async function triggerRenderBoth(clipNum, formats) {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(clipNum != null ? clipNum : lfActiveClipNum);
             if (!Array.isArray(formats) || !formats.length) formats = ['horizontal', 'vertical'];
-            setRenderBothProgress(cNum, 5, 'starting');
-            try {
-                const res = await fetch('/api/beats/render_both', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ep: cleanId, clip_num: cNum, formats: formats })
-                });
-                const ctype = res.headers.get('content-type') || '';
-                if (!res.ok || ctype.indexOf('application/json') < 0) {
-                    const head = (await res.text()).slice(0, 200);
-                    showRenderBothError(cNum, 'POST /api/beats/render_both failed: HTTP ' + res.status + ' (' + (ctype || 'no content-type') + '). Restart the Beats server from the current tree, then retry. ' + head);
-                    throw new Error('HTTP ' + res.status + ' from POST /api/beats/render_both — restart the Beats server');
-                }
-                const data = await res.json();
-                if (data.success === false) throw new Error(data.error || 'Render Both refused');
-                window.lfRenderBothGroups[cNum] = data.group;
-                showToast('Rendering both formats for Part ' + cNum + ' (' + formats.join(' + ') + ')...');
-                pollRenderBothStatus(data.group, cNum);
-            } catch (e) {
-                setRenderBothProgress(cNum, null);
-                showToast('Render Both failed: ' + e.message);
+            const res = await fetch('/api/beats/render_both', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ep: cleanId, clip_num: cNum, formats: formats })
+            });
+            const ctype = res.headers.get('content-type') || '';
+            if (!res.ok || ctype.indexOf('application/json') < 0) {
+                const head = (await res.text()).slice(0, 200);
+                throw new Error('render HTTP ' + res.status + ' (' + (ctype || 'no content-type') + '). Restart the Beats server from the current tree, then retry. ' + head);
             }
+            const data = await res.json();
+            if (data.success === false) throw new Error(data.error || 'render refused');
+            return data.group;
         }
         function fmtBytesMB(b) {
             const n = Number(b);
             if (!isFinite(n) || n <= 0) return '';
             return (n / 1048576).toFixed(2) + 'MB';
-        }
-        function setRenderBothProgress(cNum, pct, stage) {
-            const btn = document.getElementById('btn-render-both');
-            if (!btn) return;
-            if (pct === null || pct === undefined) {
-                btn.innerHTML = 'Re-render both formats';
-                btn.disabled = false;
-                if (btn.style && btn.style.removeProperty) btn.style.removeProperty('--progress');
-                try { btn.classList.remove('btn-mosaic-progress'); } catch (e) {}
-                const st = document.getElementById('lf-renderboth-progress-status');
-                if (st) { st.style.display = 'none'; st.innerHTML = ''; }
-                return;
-            }
-            const p = Math.max(5, Math.min(99, Number(pct || 5)));
-            const s = stage ? String(stage) : 'working';
-            try { btn.classList.add('btn-mosaic-progress'); } catch (e) {}
-            if (btn.style && btn.style.setProperty) btn.style.setProperty('--progress', p + '%');
-            btn.innerHTML = '⏳ Rendering… ' + p + '% (' + escapeHtml(s) + ')';
-            btn.disabled = true;
         }
         function setRenderBothFormatProgress(cNum, jobs) {
             const st = document.getElementById('lf-renderboth-progress-status');
@@ -1594,83 +1653,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             st.style.display = 'block';
             st.innerHTML = escapeHtml('Horizontal ' + hp + '% · Vertical ' + vp + '% — parallel threads') + (h ? bar('Horizontal', h.progress) : '') + (v ? bar('Vertical', v.progress) : '');
         }
-        function showRenderBothError(cNum, text) {
-            try { window.lfLastRenderBothMessage = String(text); } catch (eW) {}
-            setRenderBothProgress(cNum, null);
-            try {
-                const box = document.getElementById('lf-renderboth-message');
-                if (box) {
-                    box.style.display = 'block';
-                    box.innerHTML = '<span style="font-size:0.78rem;color:#b91c1c;font-weight:700;user-select:text;-webkit-user-select:text;">&#9888; ' + escapeHtml(String(text)) + '</span> <button type="button" onclick="copyRenderBothMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Render Both message">Copy</button>';
-                }
-            } catch (eM) {}
-            try { showToast(String(text).slice(0, 160)); } catch (eT) {}
-        }
-        async function renderRenderBothStatus(group, cNum) {
-            let data = null;
-            try {
-                const res = await fetch('/api/beats/render_both_status?group=' + encodeURIComponent(group));
-                const ctype = res.headers.get('content-type') || '';
-                if (!res.ok || ctype.indexOf('application/json') < 0) {
-                    const head = (await res.text()).slice(0, 200);
-                    showRenderBothError(cNum, 'GET /api/beats/render_both_status failed: HTTP ' + res.status + ' (' + (ctype || 'no content-type') + '). Restart the Beats server from the current tree, then retry. ' + head);
-                    return true;
-                }
-                data = await res.json();
-                if (!data || data.success === false) return true;
-            } catch (e) {
-                return false;
-            }
-            try { window.lfRenderBothLast[cNum] = data; } catch (eL) {}
-            let pct = 0;
-            let stage = '';
-            const jobs = data.jobs || [];
-            if (jobs.length) {
-                pct = Math.round(jobs.reduce(function (a, j) { return a + Number(j.progress || 0); }, 0) / jobs.length);
-                const running = jobs.filter(function (j) { return j.status === 'running' || j.status === 'queued'; });
-                stage = running.length ? (running[0].format + ': ' + String(running[0].stage || running[0].status)) : (data.finished ? 'done' : 'working');
-            }
-            setRenderBothProgress(cNum, data.finished ? null : pct, stage);
-            try { setRenderBothFormatProgress(cNum, data.finished ? [] : jobs); } catch (eF) {}
-            if (data.finished) {
-                try {
-                    const box = document.getElementById('lf-renderboth-message');
-                    if (box) {
-                        const done = jobs.filter(function (j) { return j.status === 'done'; });
-                        const failed = jobs.filter(function (j) { return j.status === 'failed'; });
-                        const parts = done.map(function (j) {
-                            const nm = j.path ? String(j.path).split('/').pop().split('\\').pop() : '(ready)';
-                            const dd = (typeof j.duration === 'number') ? j.duration.toFixed(2) + 's' : '';
-                            const res = (j.format === 'vertical') ? '1080x1920' : '1920x1080';
-                            const mb = fmtBytesMB(j.bytes);
-                            return j.format + ' ' + nm + ' (' + [res, dd, mb].filter(function (x) { return !!x; }).join(', ') + ')';
-                        });
-                        let txt = '';
-                        if (failed.length === 0) {
-                            txt = 'Render Both done: ' + parts.join(' + ') + '.';
-                        } else {
-                            txt = 'Render Both: ' + failed.map(function (j) { return j.format + ' failed: ' + String(j.error || 'error'); }).join('; ') + '. ' +
-                                (done.length ? ('Completed: ' + parts.join(' + ') + '. ') : '') + 'Retry renders only the failed format if the design is unchanged.';
-                        }
-                        try { window.lfLastRenderBothMessage = txt; } catch (eW) {}
-                        box.style.display = 'block';
-                        box.innerHTML = escapeHtml(txt) + ' <button type="button" onclick="copyRenderBothMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Render Both message">Copy</button>';
-                    }
-                } catch (eM) {}
-                try { showToast('Render Both finished for Part ' + cNum); } catch (eT) {}
-                try { await selectLfChapter(cNum, false, true); } catch (eS) {}
-                return true;
-            }
-            return false;
-        }
-        async function pollRenderBothStatus(group, cNum) {
-            if (!group || window.lfRenderBothPolls[group]) return;
-            if (await renderRenderBothStatus(group, cNum)) return;
-            window.lfRenderBothPolls[group] = setInterval(async function () {
-                if (await renderRenderBothStatus(group, cNum)) { clearInterval(window.lfRenderBothPolls[group]); delete window.lfRenderBothPolls[group]; }
-            }, 3000);
-        }
-
         async function selectLfChapter(clipNum, seekVideo = false, keepPreview = false) {
             if (!keepPreview) stopPreview();
             const cNum = normClipNum(clipNum);
@@ -1923,6 +1905,8 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
         let lfDesignPolls = {};  // Issue 255: one interval per design group so parallel designs (different clips) each complete, toast, and refresh.
         let lfAssemblePoll = null;
         let lfActiveJobsByClip = {};
+        let lfOneButtonBusy = {};  // Issue 272: clips with a pipeline run in flight.
+        let lfOneButtonGate = {};  // Issue 272: per-clip stored-design gate for the one button.
 
         function setClipProgressState(clipNum, jobSnap) {
             const c = normClipNum(clipNum);
@@ -1935,53 +1919,27 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
         }
 
         function syncActiveClipButtonProgress() {
+            // Issue 272: per-clip progress goes to the ONE pipeline button.
+            // A running pipeline run owns the label (busy guard); otherwise
+            // restore the button via the gate.
             const c = normClipNum(lfActiveClipNum);
             const activeJob = lfActiveJobsByClip[c] || null;
-            const designBtn = document.getElementById('btn-design-this-clip');
-            const mergeBtn = document.getElementById('btn-merge-this-clip');
+            const btn = document.getElementById('btn-design-render-merge');
+            if (!btn) return;
+            if (lfOneButtonBusy[c]) return;
             if (activeJob) {
                 const pct = Math.max(5, Math.min(99, Number(activeJob.progress || 15)));
                 const stg = activeJob.stage ? String(activeJob.stage) : String(activeJob.status || 'working');
-                if (designBtn) {
-                    if (typeof designBtn.classList !== 'undefined' && designBtn.classList.add) {
-                        designBtn.classList.add('btn-mosaic-progress');
-                    }
-                    if (designBtn.style && designBtn.style.setProperty) {
-                        designBtn.style.setProperty('--progress', pct + '%');
-                    }
-                    designBtn.innerHTML = `⏳ ${pct}% (${escapeHtml(stg)})`;
-                    designBtn.disabled = true;
+                if (typeof btn.classList !== 'undefined' && btn.classList.add) {
+                    btn.classList.add('btn-mosaic-progress');
                 }
-                if (mergeBtn) {
-                    if (typeof mergeBtn.classList !== 'undefined' && mergeBtn.classList.add) {
-                        mergeBtn.classList.add('btn-mosaic-progress');
-                    }
-                    if (mergeBtn.style && mergeBtn.style.setProperty) {
-                        mergeBtn.style.setProperty('--progress', pct + '%');
-                    }
-                    mergeBtn.innerHTML = `⏳ ${pct}% (${escapeHtml(stg)})`;
-                    mergeBtn.disabled = true;
+                if (btn.style && btn.style.setProperty) {
+                    btn.style.setProperty('--progress', pct + '%');
                 }
+                btn.innerHTML = '⏳ ' + pct + '% (' + escapeHtml(stg) + ')';
+                btn.disabled = true;
             } else {
-                if (designBtn) {
-                    if (typeof designBtn.classList !== 'undefined' && designBtn.classList.remove) {
-                        designBtn.classList.remove('btn-mosaic-progress');
-                    }
-                    if (designBtn.style && designBtn.style.removeProperty) {
-                        designBtn.style.removeProperty('--progress');
-                    }
-                    designBtn.innerHTML = 'Design this clip';
-                    designBtn.disabled = false;
-                }
-                if (mergeBtn) {
-                    if (typeof mergeBtn.classList !== 'undefined' && mergeBtn.classList.remove) {
-                        mergeBtn.classList.remove('btn-mosaic-progress');
-                    }
-                    if (mergeBtn.style && mergeBtn.style.removeProperty) {
-                        mergeBtn.style.removeProperty('--progress');
-                    }
-                    mergeBtn.disabled = false;
-                }
+                try { setOneButtonProgress(c, null); } catch (eG) {}
             }
         }
 
@@ -1998,38 +1956,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             if (badge) {
                 const total = lfComposite?.total_duration ?? lfTimelineIndex?.total_duration ?? null;
                 badge.innerText = (total != null) ? `00:00 / ${formatDuration(total)}` : '00:00 / --:--';
-            }
-        }
-
-        async function designArtifacts(scope) {
-            // Spec H2 XXVII Part A/C: Per-clip Manim design + automatic composite
-            // segment merge ONLY. Episode-wide batch is removed.
-            const cleanId = beatsEpisode();
-            const cNum = normClipNum(lfActiveClipNum);
-            const body = Object.assign({ ep: cleanId, clip_num: cNum }, collectConfiguratorPayload());
-            if (!confirm(`Design the Manim artifact for Part ${cNum}? Runs in the background and automatically merges the clip segment.`)) return;
-            setClipProgressState(cNum, { status: 'running', progress: 12, stage: 'starting design' });
-            try {
-                const res = await fetch('/api/beats/design_artifacts', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(body)
-                });
-                const data = await res.json();
-                if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-                showToast(`Design started: Part ${cNum} queued in the background.`);
-                pollDesignStatus(data.group);
-            } catch (e) {
-                setClipProgressState(cNum, null);
-                showToast('Design start failed: ' + e.message);
-                // Issue 255: busy/refusal state must persist copyable, not vanish with the toast.
-                const failPanel = document.getElementById('h2-design-panel');
-                if (failPanel) {
-                    failPanel.style.display = 'block';
-                    const failDiv = document.createElement('div');
-                    failDiv.style.cssText = 'user-select:text;';
-                    failDiv.textContent = 'Design start failed (Part ' + cNum + '): ' + e.message;
-                    failPanel.appendChild(failDiv);
-                }
             }
         }
 

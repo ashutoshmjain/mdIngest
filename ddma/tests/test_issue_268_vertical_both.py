@@ -203,29 +203,34 @@ class TestIssue268Wiring(unittest.TestCase):
         self.assertEqual(B._h2_merge_outcome_rank({"vertical_status": "vertical_failed"}), 2)
         self.assertEqual(B._h2_merge_outcome_rank({}), 1)
 
-    def test_single_render_both_button(self):
-        # Issue 271 supersedes the 268 label: one button, "Re-render both
-        # formats"; the old retry-only-failed helper is gone (re-render
-        # always means both formats). triggerRenderBoth stays as the
-        # internal phase-2 step.
+    def test_single_pipeline_button(self):
+        # Issue 272 supersedes the 268/271 buttons: ONE button above the
+        # configurator, "Design + Render + Merge both formats". The old
+        # Design-this-clip / Re-render-both / Re-merge buttons are gone;
+        # triggerRenderBoth stays as the internal phase-2 step (POST-only).
         html = (REPO_ROOT / "ddma" / "beats.html").read_text(encoding="utf-8")
-        self.assertEqual(html.count('id="btn-render-both"'), 1)
-        self.assertIn(">Re-render both formats</button>", html)
-        self.assertNotIn(">Render Both</button>", html)
+        self.assertEqual(html.count('id="btn-design-render-merge"'), 1)
+        self.assertIn("Design + Render + Merge both formats", html)
+        self.assertNotIn('id="btn-render-both"', html)
+        self.assertNotIn('id="btn-design-this-clip"', html)
+        self.assertNotIn('id="btn-merge-this-clip"', html)
         self.assertNotIn("btn-rerender-manim", html)
         self.assertNotIn("renderBothRetryFormats", html)
-        self.assertIn("function rerenderBothFormats(", html)
+        self.assertIn("function designRenderMerge(", html)
         self.assertIn("function triggerRenderBoth(", html)
-        self.assertIn("function pollRenderBothStatus(", html)
+        self.assertNotIn("function rerenderBothFormats(", html)
+        self.assertNotIn("function pollRenderBothStatus(", html)
+        self.assertNotIn("function renderRenderBothStatus(", html)
         for other in ("btn-render-horizontal", "btn-render-vertical",
                       "Render Horizontal", "Render Vertical"):
             self.assertNotIn(other, html)
 
     def test_rerender_always_means_both_formats(self):
-        # Issue 271 replaces test_retry_rule_only_failed_format: the
-        # combined flow posts both formats, never a failed-only subset.
+        # Issue 271 replaces test_retry_rule_only_failed_format, and Issue
+        # 272 folds the flow into designRenderMerge: the combined flow posts
+        # both formats, never a failed-only subset.
         html = (REPO_ROOT / "ddma" / "beats.html").read_text(encoding="utf-8")
-        flow = html.split("async function rerenderBothFormats", 1)[1][:3000]
+        flow = html.split("async function designRenderMerge", 1)[1][:3000]
         self.assertIn("['horizontal', 'vertical']", flow)
         self.assertIn("triggerRenderBoth", flow)
 

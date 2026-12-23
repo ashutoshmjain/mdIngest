@@ -135,8 +135,11 @@ class TestIssue255ParallelDesignMerge(unittest.TestCase):
 
     def test_client_preserves_design_merge_strip_states(self):
         html = (DDMA_DIR / "beats.html").read_text(encoding="utf-8")
-        for token in ("Design this clip", "Merge now", "Strip final sting",
-                      "Re-merge", "Retry merge"):
+        # Issue 272: the old per-step buttons are folded into the ONE
+        # pipeline button; the strip toggle and merged-both-formats
+        # reporting survive.
+        for token in ("Design + Render + Merge both formats",
+                      "Strip final sting", "merged both formats"):
             self.assertIn(token, html)
 
     def test_beats_inline_scripts_parse_with_node(self):

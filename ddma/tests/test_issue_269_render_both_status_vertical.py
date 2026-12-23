@@ -115,20 +115,31 @@ class TestIssue269LiveStatusGet(unittest.TestCase):
 
 class TestIssue269ClientHardening(unittest.TestCase):
     def test_poller_checks_status_and_content_type(self):
-        seg = PAGE_SRC.split("renderRenderBothStatus", 1)[1][:1500]
+        # Issue 272: the phase-2 step (triggerRenderBoth) is POST-only —
+        # no status poller on that path. The pipeline awaiter
+        # (awaitRenderBothGroup) keeps the 269 hardening instead.
+        self.assertIn("function awaitRenderBothGroup", PAGE_SRC)
+        seg = PAGE_SRC.split("function awaitRenderBothGroup", 1)[1][:1500]
         self.assertIn("application/json", seg)
         self.assertIn("!res.ok", seg.replace(" ", ""))
+        trig = PAGE_SRC.split("async function triggerRenderBoth", 1)[1].split(
+            "function fmtBytesMB", 1)[0]
+        self.assertNotIn("render_both_status", trig)
 
     def test_post_handler_checks_status_and_content_type(self):
         seg = PAGE_SRC.split("async function triggerRenderBoth", 1)[1][:2500]
         self.assertIn("application/json", seg)
-        self.assertIn("showRenderBothError", seg)
+        self.assertIn("!res.ok", seg.replace(" ", ""))
+        self.assertIn("render refused", seg)
 
     def test_status_failure_is_persistent_and_copyable(self):
-        self.assertIn("function showRenderBothError", PAGE_SRC)
-        self.assertIn("copyRenderBothMessage", PAGE_SRC)
-        seg = PAGE_SRC.split("function showRenderBothError", 1)[1][:1200]
-        self.assertIn("lf-renderboth-message", seg)
+        # Issue 272: the one-button pipeline reports via showDrmMessage
+        # (persistent, copyable); showRenderBothError is gone.
+        self.assertNotIn("function showRenderBothError", PAGE_SRC)
+        self.assertIn("function showDrmMessage", PAGE_SRC)
+        self.assertIn("copyDrmMessage", PAGE_SRC)
+        seg = PAGE_SRC.split("function showDrmMessage", 1)[1][:1200]
+        self.assertIn("lf-drm-message", seg)
 
     def test_server_status_value_vocabulary_covered_by_page(self):
         emitted = set(re.findall(r'vertical_status="([a-z_]+)"', SERVER_SRC))

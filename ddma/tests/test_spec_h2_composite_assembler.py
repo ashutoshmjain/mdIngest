@@ -682,7 +682,7 @@ for (const fn of [
     // Reset prompt on clip 3 restores composed default
     resetConfiguratorPrompt();
     const afterResetPrompt = getEl('lf-cfg-effective-prompt').value;
-    // 2. Switch to clip 1 (no stored storyboard): unsubmitted typing must not carry over, Re-render disabled
+    // 2. Switch to clip 1 (no stored storyboard): unsubmitted typing must not carry over (Issue 272: no Re-render button in the configurator)
     getEl('lf-manim-directive').value = 'UNSUBMITTED TYPING';
     await renderManimConfigurator(1, null, '');
     const html1 = getEl('lf-manim-configurator').innerHTML;
@@ -697,21 +697,24 @@ for (const fn of [
                               capture_output=True, text=True, encoding="utf-8", timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         res = json.loads(proc.stdout.strip())
-        # V1: clip 3 prefilled with formula, catalog equation 1, directive, stored prompt override, Re-render enabled
+        # V1: clip 3 prefilled with formula, catalog equation 1, directive,
+        # stored prompt override (Issue 272: no Re-render button anywhere in
+        # the configurator — the pipeline gate lives on the one button)
         self.assertEqual(res["state3"]["kind"], "formula")
         self.assertEqual(res["state3"]["equation_ref"], 1)
         self.assertIn("STORED OVERRIDE CLIP 3", res["html3"])
         self.assertIn("katex", res["slot3"])
         self.assertIn("1. Associator", res["slot3"])
-        self.assertNotIn("disabled>Re-render", res["html3"])
+        self.assertNotIn("Re-render", res["html3"])
         # V4: Reset to default restores composed prompt
         self.assertIn("You design ONE sustained Manim artifact", res["afterResetPrompt"])
-        # V9: Switching to clip 1 drops unsubmitted typing, prefills clip 1 anchor defaults, disables Re-render (no stored design)
+        # V9: Switching to clip 1 drops unsubmitted typing, prefills clip 1
+        # anchor defaults (Issue 272: no per-clip Re-render button at all)
         self.assertEqual(res["state1"]["kind"], "anchor")
         self.assertEqual(res["state1"]["directive"], "")
         self.assertNotIn("UNSUBMITTED TYPING", res["html1"])
         self.assertIn("ULTIMATE ANCHOR", res["slot1"])
-        self.assertIn("disabled>Re-render", res["html1"])
+        self.assertNotIn("Re-render", res["html1"])
 
     def test_manim_panel_video_refresh_diagram_codegen_and_lookup_freshness(self):
         import os
@@ -993,6 +996,8 @@ function extractFn(src, name) {{
 let lfConfigState = null;
 let lfActiveClipNum = 1;
 let lfActiveJobsByClip = {{}};
+let lfOneButtonBusy = {{}};
+let lfOneButtonGate = {{}};
 const elements = {{}};
 function getEl(id) {{
     if (!elements[id]) {{
@@ -1045,7 +1050,7 @@ for (const fn of [
     'onConfiguratorPromptInput', 'resetConfiguratorPrompt',
     'renderConfiguratorSlot', 'setClipProgressState',
     'syncActiveClipButtonProgress', 'async function renderManimConfigurator',
-    'collectConfiguratorPayload', 'setRenderBothProgress',
+    'collectConfiguratorPayload', 'setOneButtonProgress', 'applyOneButtonGate',
     'setRenderBothFormatProgress'
 ]) {{
     eval(extractFn(htmlSrc, fn));
@@ -1061,10 +1066,11 @@ for (const fn of [
     setRenderBothFormatProgress(1, [{{ format: 'horizontal', status: 'running', progress: 45, stage: 'merging' }}, {{ format: 'vertical', status: 'running', progress: 38, stage: 'vertical inputs' }}]);
     const progHtml = getEl('lf-renderboth-progress-status').innerHTML;
     const progVisible = getEl('lf-renderboth-progress-status').style.display;
-    // Finish: reset hides the bars, button label restored
-    setRenderBothProgress(1, null);
+    // Finish: reset hides the bars, ONE pipeline button label restored
+    // (Issue 272: the single Design + Render + Merge button owns the label)
+    setOneButtonProgress(1, null);
     const progAfter = getEl('lf-renderboth-progress-status').innerHTML;
-    const btnLabel = getEl('btn-render-both').innerHTML;
+    const btnLabel = getEl('btn-design-render-merge').innerHTML;
     console.log(JSON.stringify({{
         slotHtml, payload, progHtml, progVisible, progAfter, btnLabel
     }}));
@@ -1084,7 +1090,7 @@ for (const fn of [
         self.assertIn("width:38%", out["progHtml"])
         self.assertEqual(out["progVisible"], "block")
         self.assertEqual(out["progAfter"], "")
-        self.assertEqual(out["btnLabel"], "Re-render both formats")
+        self.assertEqual(out["btnLabel"], "&#9654; Design + Render + Merge both formats")
 
     def test_v1_v2_v3_single_footer_all_kinds_and_design_artifacts_preserves_stored_design(self):
         import io
@@ -1647,8 +1653,8 @@ const els = {
         style: { props: {}, setProperty(k,v){this.props[k]=v;}, removeProperty(k){delete this.props[k];} },
         classList: { set: new Set(), add(c){this.set.add(c);}, remove(c){this.set.delete(c);} }
     },
-    'btn-design-this-clip': {
-        innerHTML: 'Design this clip',
+    'btn-design-render-merge': {
+        innerHTML: '&#9654; Design + Render + Merge both formats',
         disabled: false,
         style: { props: {}, setProperty(k,v){this.props[k]=v;}, removeProperty(k){delete this.props[k];} },
         classList: { set: new Set(), add(c){this.set.add(c);}, remove(c){this.set.delete(c);} }
@@ -1657,20 +1663,24 @@ const els = {
 const document = { getElementById: (id) => els[id] || null };
 let lfActiveClipNum = 5;
 let lfActiveJobsByClip = {};
+let lfOneButtonBusy = {};
+let lfOneButtonGate = {};
 let lfConfigState = { has_storyboard: true };
 function normClipNum(n) { return Number(n); }
 function escapeHtml(s) { return String(s || ''); }
 eval(extractFn('setClipProgressState'));
 eval(extractFn('syncActiveClipButtonProgress'));
+eval(extractFn('setOneButtonProgress'));
+eval(extractFn('applyOneButtonGate'));
 eval(extractFn('setAssembleButtonProgress'));
 
-// Issue 271: no Re-render button anymore — per-clip progress goes to the
-// design button; per-format render progress lives in
-// setRenderBothFormatProgress (covered by test_v5_v8 above).
+// Issue 272: no Design/Re-render/Re-merge buttons anymore — per-clip
+// progress goes to the ONE pipeline button; per-format render progress lives
+// in setRenderBothFormatProgress (covered by test_v5_v8 above).
 setClipProgressState(5, { status: 'running', progress: 88, stage: 'merging (88%)' });
-const designDuringMerge = els['btn-design-this-clip'].innerHTML;
+const designDuringMerge = els['btn-design-render-merge'].innerHTML;
 setClipProgressState(5, { status: 'done', progress: 100, stage: 'merged' });
-const designAfterMerge = els['btn-design-this-clip'].innerHTML;
+const designAfterMerge = els['btn-design-render-merge'].innerHTML;
 
 setAssembleButtonProgress({ finished: false, status: 'running', progress: 60, stage: 'concatenating 14 segments into master' });
 const assembleDuring = els['btn-assemble-master'].innerHTML;
@@ -1686,11 +1696,11 @@ console.log(JSON.stringify({
     assembleAfter
 }));
 """.replace("__BEATS_HTML__", json.dumps(str(Path(__file__).resolve().parent.parent / "beats.html")))
-        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
         out = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertIn("88%", out["designDuringMerge"])
         self.assertIn("merging", out["designDuringMerge"])
-        self.assertEqual(out["designAfterMerge"], "Design this clip")
+        self.assertEqual(out["designAfterMerge"], "&#9654; Design + Render + Merge both formats")
         self.assertIn("60%", out["assembleDuring"])
         self.assertIn("Assembling", out["assembleDuring"])
         self.assertEqual(out["assemblePctProp"], "60%")
