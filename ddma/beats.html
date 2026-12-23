@@ -140,6 +140,15 @@ a { color: var(--accent-indigo); }
                                 </div>
                                 <!-- Chapter Span Strip + Beat Boundary Ticks (Spec C §3.1) -->
                                 <div id="lf-span-strip" style="display:flex; gap:2px; align-items:stretch; height:22px; background:var(--bg-color); border:1px solid var(--border-color); border-radius:6px; padding:2px; overflow:hidden;"></div>
+                                <!-- Vertical 9:16 player (Issue 269 — Shorts cut, served by /api/beats/vertical_video) -->
+                                <div id="lf-vertical-panel" style="display:flex; gap:10px; align-items:flex-start; margin-top:8px; background:var(--panel-bg-darker); border:1px solid var(--border-color); border-radius:8px; padding:10px 12px;">
+                                    <video id="lf-studio-vertical-player" style="width:150px; aspect-ratio:9/16; display:block; background:#000; border-radius:6px;" controls preload="metadata"></video>
+                                    <div style="flex:1; min-width:0;">
+                                        <div style="font-size:0.68rem; font-weight:800; letter-spacing:0.5px; text-transform:uppercase; color:var(--text-dark-secondary); margin-bottom:4px;">Vertical 9:16 (Shorts)</div>
+                                        <div id="lf-vertical-state" style="font-size:0.78rem; font-weight:700; color:var(--text-main); user-select:text; -webkit-user-select:text;">No vertical render yet.</div>
+                                        <div id="lf-vertical-note" style="font-size:0.74rem; color:var(--text-dark-secondary); margin-top:4px; user-select:text; -webkit-user-select:text;"></div>
+                                    </div>
+                                </div>
                             </div>
 
                             <!-- Below-Player Surface: always the clip Manim status/landing panel -->
@@ -1263,6 +1272,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             if (typeof renderManimConfigurator === 'function') {
                 await renderManimConfigurator(cNum, loadedStoryboard, outcomeHtml, renderBothMsgHtml);
             }
+            try { refreshVerticalPlayer(ep, cNum, mergeStatus); } catch (eVp) {}
             if (activeDesignGroup && !lfDesignPolls[activeDesignGroup]) {
                 pollDesignStatus(activeDesignGroup);
             }
@@ -1303,6 +1313,45 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             try { window.lfLastRenderBothMessage = text; } catch (eWin) {}
             const html = escapeHtml(text) + ' <button type="button" onclick="copyRenderBothMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Render Both message">Copy</button>';
             return { html: html, text: text };
+        }
+        function refreshVerticalPlayer(ep, cNum, mergeStatus) {
+            const vid = document.getElementById('lf-studio-vertical-player');
+            const st = document.getElementById('lf-vertical-state');
+            const note = document.getElementById('lf-vertical-note');
+            if (!vid || !st || !note) return;
+            const ms = (mergeStatus && typeof mergeStatus === 'object') ? mergeStatus : {};
+            const vst = ms.vertical_status ? String(ms.vertical_status) : '';
+            const vmsg = ms.vertical_message ? String(ms.vertical_message) : '';
+            const verr = ms.vertical_error ? String(ms.vertical_error) : '';
+            const prog = (typeof ms.vertical_progress === 'number') ? ms.vertical_progress : null;
+            const wantSrc = '/api/beats/vertical_video?ep=' + encodeURIComponent(ep) + '&clip_num=' + encodeURIComponent(cNum);
+            if (vst === 'vertical_done') {
+                const base = function (p) { try { return String(p || '').split('/').pop().split('\\').pop(); } catch (eB) { return String(p || ''); } };
+                const vName = base(ms.vertical_path);
+                const vDur = (typeof ms.vertical_duration === 'number') ? ms.vertical_duration.toFixed(2) + 's' : '';
+                st.textContent = 'Vertical 1080x1920 — ' + (vName || 'vertical cut') + (vDur ? ' (' + vDur + ')' : '');
+                st.style.color = '';
+                note.textContent = vmsg;
+                if (vid.getAttribute('src') !== wantSrc) { vid.setAttribute('src', wantSrc); try { vid.load(); } catch (eL) {} }
+            } else if (vst === 'vertical_failed') {
+                st.textContent = 'Failed: ' + (verr || 'unknown error') + ' — retry renders only the failed format if the design is unchanged.';
+                st.style.color = '#b91c1c';
+                note.textContent = '';
+                if (vid.getAttribute('src')) vid.removeAttribute('src');
+            } else if (vst === 'vertical_rendering') {
+                st.textContent = 'Rendering vertical…' + ((prog != null) ? ' ' + prog + '%' : '');
+                st.style.color = '';
+                note.textContent = vmsg;
+            } else if (vst === 'vertical_waiting') {
+                st.textContent = 'Waiting for Mosaic run.';
+                st.style.color = '';
+                note.textContent = vmsg;
+            } else {
+                st.textContent = 'No vertical render yet — press Render Both.';
+                st.style.color = '';
+                note.textContent = '';
+                if (vid.getAttribute('src')) vid.removeAttribute('src');
+            }
         }
         function copyRenderBothMessage() {
             let txt = '';
@@ -1392,8 +1441,14 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ ep: cleanId, clip_num: cNum, formats: formats })
                 });
+                const ctype = res.headers.get('content-type') || '';
+                if (!res.ok || ctype.indexOf('application/json') < 0) {
+                    const head = (await res.text()).slice(0, 200);
+                    showRenderBothError(cNum, 'POST /api/beats/render_both failed: HTTP ' + res.status + ' (' + (ctype || 'no content-type') + '). Restart the Beats server from the current tree, then retry. ' + head);
+                    throw new Error('HTTP ' + res.status + ' from POST /api/beats/render_both — restart the Beats server');
+                }
                 const data = await res.json();
-                if (!res.ok || data.success === false) throw new Error(data.error || ('HTTP ' + res.status));
+                if (data.success === false) throw new Error(data.error || 'Render Both refused');
                 window.lfRenderBothGroups[cNum] = data.group;
                 showToast('Rendering both formats for Part ' + cNum + ' (' + formats.join(' + ') + ')...');
                 pollRenderBothStatus(data.group, cNum);
@@ -1423,12 +1478,30 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             const st = document.getElementById('lf-renderboth-progress-status');
             if (st) { st.style.display = 'block'; st.textContent = 'Render Both ' + p + '% — ' + s; }
         }
+        function showRenderBothError(cNum, text) {
+            try { window.lfLastRenderBothMessage = String(text); } catch (eW) {}
+            setRenderBothProgress(cNum, null);
+            try {
+                const box = document.getElementById('lf-renderboth-message');
+                if (box) {
+                    box.style.display = 'block';
+                    box.innerHTML = '<span style="font-size:0.78rem;color:#b91c1c;font-weight:700;user-select:text;-webkit-user-select:text;">&#9888; ' + escapeHtml(String(text)) + '</span> <button type="button" onclick="copyRenderBothMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Render Both message">Copy</button>';
+                }
+            } catch (eM) {}
+            try { showToast(String(text).slice(0, 160)); } catch (eT) {}
+        }
         async function renderRenderBothStatus(group, cNum) {
             let data = null;
             try {
                 const res = await fetch('/api/beats/render_both_status?group=' + encodeURIComponent(group));
+                const ctype = res.headers.get('content-type') || '';
+                if (!res.ok || ctype.indexOf('application/json') < 0) {
+                    const head = (await res.text()).slice(0, 200);
+                    showRenderBothError(cNum, 'GET /api/beats/render_both_status failed: HTTP ' + res.status + ' (' + (ctype || 'no content-type') + '). Restart the Beats server from the current tree, then retry. ' + head);
+                    return true;
+                }
                 data = await res.json();
-                if (!res.ok || !data || data.success === false) return true;
+                if (!data || data.success === false) return true;
             } catch (e) {
                 return false;
             }

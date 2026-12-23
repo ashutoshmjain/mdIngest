@@ -1534,6 +1534,24 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 self.send_error(404, f"Longform master MP4 not found for episode {ep}")
             return
 
+        if path == "/api/beats/vertical_video":
+            # Issue 269: serve the per-clip 1080x1920 vertical composite
+            # (hub-first, never a substitute: 404 names the missing file).
+            import spec_h2_composite_assembler as _h2a_vv
+            ep = clean_ep(params.get("ep", ["248"])[0])
+            try:
+                clip_num = int(params.get("clip_num", ["1"])[0])
+            except ValueError:
+                self.send_error(400, "bad clip_num")
+                return
+            vert = _h2a_vv.resolve_existing_clip_vertical_path(
+                DDMA_DIR, ep, clip_num, DD_HUB_ROOT)
+            if vert:
+                self.serve_media_file(vert)
+            else:
+                self.send_error(404, f"Vertical composite not found for episode {ep} clip {clip_num} (render it with Render Both first)")
+            return
+
         if path == "/api/beats/clip_media":
             ep = clean_ep(params.get("ep", ["248"])[0])
             try:
@@ -2058,6 +2076,48 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                             "reassemble_note": stale_info["reassemble_note"]})
             return
 
+        if path == "/api/beats/render_both_status":
+            # Spec H2 XXX (Issue 268) + Issue 269: poll a Render Both group
+            # (?group= or ?ep= for the latest unfinished + ?clip_num=).
+            # Reattachable: the message names both output files; failures
+            # name format. Lives in do_GET (Issue 269: it was unreachable
+            # in do_POST).
+            group_id = params.get("group", [""])[0]
+            q_ep = clean_ep(params.get("ep", [""])[0] or H2_EPISODE) if "ep" in params else ""
+            try:
+                q_clip = int(params.get("clip_num", ["-1"])[0])
+            except ValueError:
+                q_clip = -1
+            with H2_RENDER_LOCK:
+                if not group_id and q_ep:
+                    for _gid, _g in reversed(list(H2_RENDER_GROUPS.items())):
+                        if str(_g.get("ep")) != str(q_ep):
+                            continue
+                        if q_clip >= 0 and int(_g.get("clip", -1)) != q_clip:
+                            continue
+                        if not _g.get("finished"):
+                            group_id = _gid
+                            break
+                grp = H2_RENDER_GROUPS.get(group_id) if group_id else None
+                snap = ({"ep": grp["ep"], "clip": grp["clip"],
+                         "finished": grp["finished"],
+                         "jobs": [dict(j) for j in grp["jobs"]]}
+                        if grp else None)
+            if not snap:
+                if q_ep and not params.get("group", [""])[0]:
+                    self.send_json({"success": True, "active": False,
+                                    "group": None, "finished": True, "jobs": [],
+                                    "exceptions": []})
+                    return
+                self.send_json({"success": False,
+                                "error": "unknown render group"}, status=404)
+                return
+            self.send_json({"success": True, "active": not bool(snap["finished"]),
+                            "group": group_id, **snap,
+                            "exceptions": [x for x in snap["jobs"]
+                                           if x["status"] == "failed"]})
+            return
+
         if path == "/api/beats/assemble_status":
             # Spec H2 XXVII B2: async Assemble Master progress (?job=<id> or ?ep=<ep>).
             job_id = params.get("job", [""])[0]
@@ -2467,46 +2527,6 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                              args=(group_id,), daemon=True).start()
             self.send_json({"success": True, "group": group_id,
                             "ep": ep, "clip_num": clip_num, "formats": fmts})
-            return
-
-        if path == "/api/beats/render_both_status":
-            # Spec H2 XXX (Issue 268): poll a Render Both group (?group= or
-            # ?ep= for the latest unfinished + ?clip_num=). Reattachable:
-            # the message names both output files; failures name format.
-            group_id = params.get("group", [""])[0]
-            q_ep = clean_ep(params.get("ep", [""])[0] or H2_EPISODE) if "ep" in params else ""
-            try:
-                q_clip = int(params.get("clip_num", ["-1"])[0])
-            except ValueError:
-                q_clip = -1
-            with H2_RENDER_LOCK:
-                if not group_id and q_ep:
-                    for _gid, _g in reversed(list(H2_RENDER_GROUPS.items())):
-                        if str(_g.get("ep")) != str(q_ep):
-                            continue
-                        if q_clip >= 0 and int(_g.get("clip", -1)) != q_clip:
-                            continue
-                        if not _g.get("finished"):
-                            group_id = _gid
-                            break
-                grp = H2_RENDER_GROUPS.get(group_id) if group_id else None
-                snap = ({"ep": grp["ep"], "clip": grp["clip"],
-                         "finished": grp["finished"],
-                         "jobs": [dict(j) for j in grp["jobs"]]}
-                        if grp else None)
-            if not snap:
-                if q_ep and not params.get("group", [""])[0]:
-                    self.send_json({"success": True, "active": False,
-                                    "group": None, "finished": True, "jobs": [],
-                                    "exceptions": []})
-                    return
-                self.send_json({"success": False,
-                                "error": "unknown render group"}, status=404)
-                return
-            self.send_json({"success": True, "active": not bool(snap["finished"]),
-                            "group": group_id, **snap,
-                            "exceptions": [x for x in snap["jobs"]
-                                           if x["status"] == "failed"]})
             return
 
         if path == "/api/beats/merge_clip":
