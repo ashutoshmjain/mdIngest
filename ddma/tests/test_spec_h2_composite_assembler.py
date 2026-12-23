@@ -1045,7 +1045,8 @@ for (const fn of [
     'onConfiguratorPromptInput', 'resetConfiguratorPrompt',
     'renderConfiguratorSlot', 'setClipProgressState',
     'syncActiveClipButtonProgress', 'async function renderManimConfigurator',
-    'collectConfiguratorPayload'
+    'collectConfiguratorPayload', 'setRenderBothProgress',
+    'setRenderBothFormatProgress'
 ]) {{
     eval(extractFn(htmlSrc, fn));
 }}
@@ -1055,16 +1056,17 @@ for (const fn of [
     getEl('lf-cfg-diagram-text').value = 'Totally different user text';
     updateConfiguratorPromptIfClean();
     const payload = collectConfiguratorPayload();
-    // Simulate Re-render in progress (45%, render scene 3/6)
-    setClipProgressState(1, {{ status: 'running', progress: 45, stage: 'render scene 3/6' }});
-    const btnDuring = getEl('btn-rerender-manim').innerHTML;
-    const statusDuring = getEl('lf-rerender-progress-status').textContent;
-    const hasProgressClass = getEl('btn-rerender-manim').classList.contains('btn-mosaic-progress');
-    // Finish job
-    setClipProgressState(1, {{ status: 'done', progress: 100, stage: 'done' }});
-    const btnAfter = getEl('btn-rerender-manim').innerHTML;
+    // Simulate both-formats render in progress (Issue 271: one button,
+    // parallel per-format %): horizontal 45%, vertical 38%
+    setRenderBothFormatProgress(1, [{{ format: 'horizontal', status: 'running', progress: 45, stage: 'merging' }}, {{ format: 'vertical', status: 'running', progress: 38, stage: 'vertical inputs' }}]);
+    const progHtml = getEl('lf-renderboth-progress-status').innerHTML;
+    const progVisible = getEl('lf-renderboth-progress-status').style.display;
+    // Finish: reset hides the bars, button label restored
+    setRenderBothProgress(1, null);
+    const progAfter = getEl('lf-renderboth-progress-status').innerHTML;
+    const btnLabel = getEl('btn-render-both').innerHTML;
     console.log(JSON.stringify({{
-        slotHtml, payload, btnDuring, statusDuring, hasProgressClass, btnAfter
+        slotHtml, payload, progHtml, progVisible, progAfter, btnLabel
     }}));
 }})();
 """
@@ -1076,11 +1078,13 @@ for (const fn of [
         self.assertIn("Short custom diagram text", out["slotHtml"])
         self.assertEqual(out["payload"]["kind"], "diagram")
         self.assertEqual(out["payload"]["diagram_text"], "Totally different user text")
-        self.assertTrue(out["hasProgressClass"])
-        self.assertIn("45%", out["btnDuring"])
-        self.assertIn("render scene 3/6", out["btnDuring"])
-        self.assertIn("Part 1: render scene 3/6 — 45%", out["statusDuring"])
-        self.assertEqual(out["btnAfter"], "Re-render")
+        self.assertIn("Horizontal 45% · Vertical 38%", out["progHtml"])
+        self.assertIn("parallel threads", out["progHtml"])
+        self.assertIn("width:45%", out["progHtml"])
+        self.assertIn("width:38%", out["progHtml"])
+        self.assertEqual(out["progVisible"], "block")
+        self.assertEqual(out["progAfter"], "")
+        self.assertEqual(out["btnLabel"], "Re-render both formats")
 
     def test_v1_v2_v3_single_footer_all_kinds_and_design_artifacts_preserves_stored_design(self):
         import io

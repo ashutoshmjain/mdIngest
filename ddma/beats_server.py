@@ -224,6 +224,16 @@ def _h2_record_merge_outcome(ep, clip_num, **kw):
         pass
 
 
+def _h2_file_bytes(path):
+    """File size in bytes, or None when the path is missing/unreadable."""
+    try:
+        if path and os.path.exists(path):
+            return int(os.path.getsize(path))
+    except Exception:
+        pass
+    return None
+
+
 def _h2_get_merge_outcome(ep, clip_num):
     key = (str(ep), int(clip_num))
     with H2_CLIP_MERGE_LOCK:
@@ -543,6 +553,7 @@ def _h2_merge_clip_after_manim(ep, clip_num, job=None):
                 reason="segment ready",
                 segment_path=merge_res.get("segment_path"),
                 segment_duration=merge_res.get("duration"),
+                segment_bytes=_h2_file_bytes(merge_res.get("segment_path")),
                 error="",
             )
         return merge_res
@@ -631,6 +642,7 @@ def _h2_merge_clip_vertical_after_design(ep, clip_num, job=None):
                 vertical_progress=100,
                 vertical_path=vert_res.get("vertical_path"),
                 vertical_duration=vert_res.get("duration"),
+                vertical_bytes=_h2_file_bytes(vert_res.get("vertical_path")),
                 vertical_toc_rendered=bool(vert_res.get("toc_rendered")),
                 vertical_message=vert_res.get("message", "vertical ready"),
                 vertical_error="",
@@ -649,12 +661,13 @@ def _h2_merge_clip_vertical_after_design(ep, clip_num, job=None):
 
 
 def _h2_run_render_both(group_id):
-    """Background Render Both worker (Issue 268).
+    """Background Render Both worker (Issue 268; parallel since 271).
 
-    Runs the requested formats sequentially (horizontal first: seconds;
-    vertical second: minutes when the TOC must render). Each format is
-    isolated: one format's exception fails only its job; the other still
-    completes and its message names its own file.
+    Runs the requested formats on one thread each (horizontal: seconds;
+    vertical: minutes when the TOC must render), with per-format progress
+    on its own job dict. Each format is isolated: one format's exception
+    fails only its job; the other still completes and its message names
+    its own file.
     """
     import spec_h2_composite_assembler as _h2a
     with H2_RENDER_LOCK:
@@ -675,8 +688,10 @@ def _h2_run_render_both(group_id):
                 j["error"] = str(e)[:500]
             grp["finished"] = True
         return
-    for j in jobs:
-        fmt = str(j.get("format") or "")
+    # Issue 271: one thread per format (parallel; per-format progress via
+    # its own job dict). Each format is isolated: one format's exception
+    # fails only its job; the other still completes.
+    def _run_one_format(fmt, j):
         try:
             if fmt == "horizontal":
                 with H2_RENDER_LOCK:
@@ -689,6 +704,7 @@ def _h2_run_render_both(group_id):
                     j["stage"] = str(m_info.get("status") or "merged")
                     j["path"] = m_info.get("segment_path")
                     j["duration"] = m_info.get("duration")
+                    j["bytes"] = _h2_file_bytes(m_info.get("segment_path"))
                     j["message"] = (
                         "horizontal ready at %s" % m_info.get("segment_path"))
             elif fmt == "vertical":
@@ -706,6 +722,7 @@ def _h2_run_render_both(group_id):
                     j["stage"] = str(v_info.get("status") or "vertical done")
                     j["path"] = v_info.get("vertical_path")
                     j["duration"] = v_info.get("duration")
+                    j["bytes"] = _h2_file_bytes(v_info.get("vertical_path"))
                     j["message"] = str(
                         v_info.get("message") or "vertical ready")
             else:
@@ -715,6 +732,15 @@ def _h2_run_render_both(group_id):
                 j["status"] = "failed"
                 j["progress"] = 100
                 j["error"] = ("%s failed: %s" % (fmt, str(exc)[:460]))
+    threads = []
+    for j in jobs:
+        fmt = str(j.get("format") or "")
+        t = threading.Thread(target=_run_one_format, args=(fmt, j),
+                             daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
     with H2_RENDER_LOCK:
         grp["finished"] = True
 

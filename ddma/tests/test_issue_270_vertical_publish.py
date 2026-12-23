@@ -143,17 +143,20 @@ class TestIssue270ClientPanel(unittest.TestCase):
         self.assertNotIn("Vertical 9:16 (Shorts)", PAGE_SRC)
 
     def test_right_pane_vertical_section(self):
-        cfg_start = PAGE_SRC.find("id=\"lf-manim-configurator\"")
-        tail = PAGE_SRC[cfg_start:]
-        for token in ("lf-studio-vertical-player", "btn-publish-vertical",
+        # Issue 271 supersedes the 270 placement: the vertical section is
+        # a separate static card (lf-vertical-card), not configurator HTML.
+        for token in ("lf-vertical-card", "lf-studio-vertical-player",
+                      "btn-publish-vertical",
                       "toggleVerticalFullscreen", "triggerPublishVertical",
                       "lf-publish-vertical-message", "lf-publish-vertical-progress",
                       "copyPublishVerticalMessage", "lf-vertical-state",
                       "lf-vertical-note"):
             self.assertIn(token, PAGE_SRC, token)
+        self.assertLess(PAGE_SRC.find('id="lf-vertical-card"'),
+                        PAGE_SRC.find("cfgContainer.innerHTML ="))
         cfg_html = PAGE_SRC.split("cfgContainer.innerHTML =", 1)[1].split("renderConfiguratorSlot();", 1)[0]
-        self.assertIn("lf-studio-vertical-player", cfg_html)
-        self.assertIn("btn-publish-vertical", cfg_html)
+        self.assertNotIn("lf-studio-vertical-player", cfg_html)
+        self.assertNotIn("btn-publish-vertical", cfg_html)
 
     def test_fullscreen_icon_dotted_overlay(self):
         self.assertIn("&#x26F6;", PAGE_SRC)
@@ -212,6 +215,7 @@ const document = { getElementById: (id) => getEl(id), fullscreenElement: null, e
 const window = { lfPubVert: {}, lfLastMergeStatus: {} };
 function escapeHtml(s) { return String(s || ''); }
 function showToast(s) {}
+eval(extractFn('fmtBytesMB'));
 eval(extractFn('refreshVerticalPlayer'));
 eval(extractFn('toggleVerticalFullscreen'));
 const out = {};

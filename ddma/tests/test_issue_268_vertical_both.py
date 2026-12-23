@@ -204,40 +204,30 @@ class TestIssue268Wiring(unittest.TestCase):
         self.assertEqual(B._h2_merge_outcome_rank({}), 1)
 
     def test_single_render_both_button(self):
+        # Issue 271 supersedes the 268 label: one button, "Re-render both
+        # formats"; the old retry-only-failed helper is gone (re-render
+        # always means both formats). triggerRenderBoth stays as the
+        # internal phase-2 step.
         html = (REPO_ROOT / "ddma" / "beats.html").read_text(encoding="utf-8")
         self.assertEqual(html.count('id="btn-render-both"'), 1)
-        self.assertIn(">Render Both</button>", html)
+        self.assertIn(">Re-render both formats</button>", html)
+        self.assertNotIn(">Render Both</button>", html)
+        self.assertNotIn("btn-rerender-manim", html)
+        self.assertNotIn("renderBothRetryFormats", html)
+        self.assertIn("function rerenderBothFormats(", html)
         self.assertIn("function triggerRenderBoth(", html)
         self.assertIn("function pollRenderBothStatus(", html)
-        self.assertIn("function renderBothRetryFormats(", html)
         for other in ("btn-render-horizontal", "btn-render-vertical",
                       "Render Horizontal", "Render Vertical"):
             self.assertNotIn(other, html)
 
-    def test_retry_rule_only_failed_format(self):
+    def test_rerender_always_means_both_formats(self):
+        # Issue 271 replaces test_retry_rule_only_failed_format: the
+        # combined flow posts both formats, never a failed-only subset.
         html = (REPO_ROOT / "ddma" / "beats.html").read_text(encoding="utf-8")
-        m = re.search(r"function renderBothRetryFormats\(last\) \{(.*?)\n        \}",
-                      html, re.DOTALL)
-        self.assertIsNotNone(m)
-        harness = ("var window = {};\n" + m.group(0)
-                   + "\nconsole.log(JSON.stringify(["
-                   + "renderBothRetryFormats({finished: true, jobs: [{format: 'horizontal', status: 'done'}, {format: 'vertical', status: 'failed'}]}),"
-                   + "renderBothRetryFormats({finished: true, jobs: [{format: 'horizontal', status: 'done'}, {format: 'vertical', status: 'done'}]}),"
-                   + "renderBothRetryFormats(null)]));")
-        import tempfile
-        with tempfile.NamedTemporaryFile("w", suffix=".js",
-                                         delete=False) as f:
-            f.write(harness)
-            path = f.name
-        try:
-            p = subprocess.run(["node", path], capture_output=True, text=True,
-                               timeout=30)
-        finally:
-            os.unlink(path)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout.strip()),
-                         [["vertical"], ["horizontal", "vertical"],
-                          ["horizontal", "vertical"]])
+        flow = html.split("async function rerenderBothFormats", 1)[1][:3000]
+        self.assertIn("['horizontal', 'vertical']", flow)
+        self.assertIn("triggerRenderBoth", flow)
 
 
 if __name__ == "__main__":

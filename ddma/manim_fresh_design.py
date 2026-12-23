@@ -2813,9 +2813,15 @@ def render_stage_manim_code(stage, cls_name, duration):
 # --------------------------------------------------------------------------
 VERT_TOC_W = 1080
 VERT_TOC_H = 912
-VERT_TOC_TOP_Y = 1.875
-VERT_TOC_ROW_STEP = 0.75
+# Issue 271 safe zone: the 1080x912 Manim box sits at y=1008..1920 of the
+# 1080x1920 stack, but the bottom 27% of the frame (y>=1402) is the platform
+# hijack zone (caption/search/handle overlays). All rows must end above it:
+# 1402px maps to Manim y ~= +0.46, so 6 rows fit between +2.75 and +0.65
+# (step 0.42, ~25px clear). Smaller text (20 vs 26), tighter spacing.
+VERT_TOC_TOP_Y = 2.75
+VERT_TOC_ROW_STEP = 0.42
 VERT_TOC_MAX_ROWS = 6
+VERT_TOC_FONT_SIZE = 20
 
 
 def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
@@ -2824,6 +2830,8 @@ def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
     Rows sit at fixed positions (no jumping as rows add); the clip's
     visible subset (visual toc_visible/toc_bright) decides which rows
     draw and which is bright. No title, chrome, footer, or captions.
+    Issue 271: rows are compressed into the safe zone above the bottom-27%
+    platform hijack (see VERT_TOC_* constants).
     """
     visual = stage.get("visual") or {}
     items = [str(x) for x in (visual.get("items") or [])][:VERT_TOC_MAX_ROWS]
@@ -2844,7 +2852,7 @@ def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
     for _i in range(shown):
         _col = "#FFFFFF" if (bright < 0 or _i == bright) else "#888888"
         parts.append(
-            f'    _vtoc_{_i} = Text({_lit(items[_i])}, font="DejaVu Sans", font_size=26, color="{_col}")\n' +
+            f'    _vtoc_{_i} = Text({_lit(items[_i])}, font="DejaVu Sans", font_size={VERT_TOC_FONT_SIZE}, color="{_col}")\n' +
             f'    if _vtoc_{_i}.width > 7.0:\n        _vtoc_{_i}.scale_to_fit_width(7.0)\n    _vtoc_{_i}.move_to([0, {_vy:.2f}, 0])\n')
         _vy -= VERT_TOC_ROW_STEP
     _all_ids = ["_vtoc_%d" % i for i in range(shown)]

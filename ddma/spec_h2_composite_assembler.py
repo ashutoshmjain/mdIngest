@@ -72,6 +72,11 @@ MOS_POS = (960, 130)      # right pane overlay origin (10px below host strip, Sp
 MOSAIC_SRC_SIZE = 1080    # run artifact body render, scaled exact, NEVER cropped
 CHROME_FRAMERATE = 30
 SEGMENT_CODEC = ("libx264", "veryfast", 20)  # codec, preset, crf (trial)
+# Issue 271: the vertical 1080x1920 Shorts cut is quality-targeted (mostly
+# black frames / thin lines / slow motion compress well): CRF30 + AAC 96k.
+# Horizontal keeps SEGMENT_CODEC (CRF20) — unchanged by this issue.
+VERTICAL_CODEC = ("libx264", "veryfast", 30)
+VERTICAL_AUDIO_BITRATE = "96k"
 
 # Issue 195: trailing music sting strip (longform excludes the final sting;
 # shorts/Mosaic runs keep it). Cut at the sting start (or last speech +
@@ -1960,11 +1965,22 @@ def resolve_existing_clip_vertical_path(ddma_dir, ep, clip_num, dd_hub_root=None
 
 
 def _vertical_toc_design_fingerprint(storyboard):
-    """Content hash of the TOC design + stages driving the vertical pane."""
+    """Content hash of the TOC design + stages driving the vertical pane.
+
+    Issue 271: the renderer layout (row geometry + font size) is part of
+    the key, so a template change invalidates stale TOC renders instead
+    of reusing them forever.
+    """
     import hashlib as _hl
+    try:
+        import manim_fresh_design as _fresh
+        layout = [_fresh.VERT_TOC_TOP_Y, _fresh.VERT_TOC_ROW_STEP,
+                  _fresh.VERT_TOC_FONT_SIZE, _fresh.VERT_TOC_MAX_ROWS]
+    except Exception:
+        layout = None
     d = (storyboard or {}).get("design") or {}
     payload = {"kind": d.get("kind"), "title": d.get("title"),
-               "toc_items": d.get("toc_items"),
+               "toc_items": d.get("toc_items"), "toc_layout": layout,
                "stages": (storyboard or {}).get("stages")}
     return _hl.sha256(json.dumps(payload, sort_keys=True,
                                  default=str).encode("utf-8")).hexdigest()
@@ -2066,7 +2082,7 @@ def build_vertical_segment_cmd(run_path, toc_path, strip_ass_path, duration_s,
     strip_q = str(strip_ass_path).replace("\\", "/").replace(":", "\\:")
     sidecar.write_text(filt.replace("'{strip_ass}'", f"'{strip_q}'"),
                        encoding="utf-8")
-    codec, preset, crf = SEGMENT_CODEC
+    codec, preset, crf = VERTICAL_CODEC
     return ["ffmpeg", "-y",
             "-i", str(run_path),
             "-i", str(toc_path),
@@ -2074,7 +2090,7 @@ def build_vertical_segment_cmd(run_path, toc_path, strip_ass_path, duration_s,
             "-map", "[v]", "-map", "0:a?",
             "-t", str(duration_s),
             "-c:v", codec, "-preset", preset, "-crf", str(crf),
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", VERTICAL_AUDIO_BITRATE,
             "-movflags", "+faststart", str(out_path)]
 
 

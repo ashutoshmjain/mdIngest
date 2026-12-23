@@ -157,6 +157,18 @@ a { color: var(--accent-indigo); }
                             <div id="lf-manim-configurator">
                                 <span style="color: var(--text-muted); font-size: 0.75rem;">Loading Manim configurator...</span>
                             </div>
+                            <div id="lf-vertical-card" style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+                                <div style="font-size:0.68rem;font-weight:800;letter-spacing:0.5px;text-transform:uppercase;color:var(--text-dark-secondary);">Vertical 9:16</div>
+                                <div style="position:relative;width:100%;max-width:270px;margin:0 auto;background:#000;border-radius:8px;overflow:hidden;">
+                                    <video id="lf-studio-vertical-player" style="width:100%;aspect-ratio:9/16;display:block;background:#000;" controls preload="metadata"></video>
+                                    <button type="button" onclick="toggleVerticalFullscreen()" title="Full screen" style="position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.55);color:#fff;border:1px dotted #fff;border-radius:4px;padding:3px 7px;font-size:0.8rem;cursor:pointer;">&#x26F6;</button>
+                                </div>
+                                <div id="lf-vertical-state" style="font-size:0.78rem;font-weight:700;color:var(--text-main);user-select:text;-webkit-user-select:text;">No vertical render yet.</div>
+                                <div id="lf-vertical-note" style="font-size:0.74rem;color:var(--text-dark-secondary);user-select:text;-webkit-user-select:text;"></div>
+                                <button type="button" id="btn-publish-vertical" onclick="triggerPublishVertical()" title="Publish this clip&#39;s vertical cut to GitHub (on click only)" style="width:100%;background:#16803c;color:#fff;border:none;border-radius:6px;padding:11px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;margin-top:4px;opacity:0.45;cursor:not-allowed;" disabled>Publish vertical</button>
+                                <div id="lf-publish-vertical-progress" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>
+                                <div id="lf-publish-vertical-message" style="display:none;font-size:0.78rem;user-select:text;-webkit-user-select:text;"></div>
+                            </div>
                         </aside>
                         <button type="button" id="tab-expand-right" onclick="toggleSidePane('right', false)" title="Expand Manim Configurator pane" style="display:none;background:var(--panel-bg);color:var(--text-muted);border:1px solid var(--border-color);border-radius:6px;padding:8px 2px;font-size:0.7rem;cursor:pointer;align-items:center;justify-content:center;width:18px;min-height:80px;">◀</button>
 
@@ -966,26 +978,11 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 '<textarea id="lf-cfg-effective-prompt" rows="16" oninput="onConfiguratorPromptInput()" style="width:100%;min-height:280px;resize:vertical;box-sizing:border-box;background:var(--bg-color);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:8px 10px;font-size:0.74rem;line-height:1.42;font-family:var(--font-mono);">' + escapeHtml(shownPrompt) + '</textarea>' +
                 (outcomeHtml ? '<div id="lf-cfg-last-outcome" style="font-size:0.74rem;color:var(--text-dark-secondary);margin-top:4px;">' + outcomeHtml + '</div>' : '') +
                 '</div>' +
-                '<button type="button" id="btn-rerender-manim" onclick="rerenderActiveClipManim()" title="' + escapeHtml(rerenderTitle) + '" style="width:100%;background:var(--accent-indigo);color:#fff;border:none;border-radius:6px;padding:9px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' +
+                '<button type="button" id="btn-render-both" onclick="rerenderBothFormats()" title="Re-render the Manim from this configurator, then merge BOTH formats (horizontal 1920x1080 + vertical 1080x1920) on parallel threads" style="width:100%;background:var(--accent);color:#fff;border:none;border-radius:6px;padding:9px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;margin-top:8px;' +
                 (rerenderEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
-                (rerenderEnabled ? '' : ' disabled') + '>Re-render</button>' +
-                '<div id="lf-rerender-progress-status" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
-                (renderBothMsgHtml ? '<div id="lf-renderboth-message" style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:6px;user-select:text;-webkit-user-select:text;">' + renderBothMsgHtml + '</div>' : '<div id="lf-renderboth-message" style="display:none;"></div>') +
-                '<button type="button" id="btn-render-both" onclick="triggerRenderBoth(' + cNum + ')" title="Render the horizontal 1920x1080 segment AND the vertical 1080x1920 composite from this clip&#39;s stored design (no re-design)" style="width:100%;background:var(--accent);color:#fff;border:none;border-radius:6px;padding:9px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;margin-top:8px;' +
-                (rerenderEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
-                (rerenderEnabled ? '' : ' disabled') + '>Render Both</button>' +
+                (rerenderEnabled ? '' : ' disabled') + '>Re-render both formats</button>' +
                 '<div id="lf-renderboth-progress-status" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
-                '<hr style="border:none;border-top:1px solid var(--border-color);margin:4px 0;">' +
-                '<div style="font-size:0.68rem;font-weight:800;letter-spacing:0.5px;text-transform:uppercase;color:var(--text-dark-secondary);">Vertical 9:16</div>' +
-                '<div style="position:relative;width:100%;max-width:270px;margin:0 auto;background:#000;border-radius:8px;overflow:hidden;">' +
-                '<video id="lf-studio-vertical-player" style="width:100%;aspect-ratio:9/16;display:block;background:#000;" controls preload="metadata"></video>' +
-                '<button type="button" onclick="toggleVerticalFullscreen()" title="Full screen" style="position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.55);color:#fff;border:1px dotted #fff;border-radius:4px;padding:3px 7px;font-size:0.8rem;cursor:pointer;">&#x26F6;</button>' +
-                '</div>' +
-                '<div id="lf-vertical-state" style="font-size:0.78rem;font-weight:700;color:var(--text-main);user-select:text;-webkit-user-select:text;margin-top:6px;">No vertical render yet.</div>' +
-                '<div id="lf-vertical-note" style="font-size:0.74rem;color:var(--text-dark-secondary);margin-top:4px;user-select:text;-webkit-user-select:text;"></div>' +
-                '<button type="button" id="btn-publish-vertical" onclick="triggerPublishVertical()" title="Publish this clip&#39;s vertical cut to GitHub (on click only)" style="width:100%;background:#16803c;color:#fff;border:none;border-radius:6px;padding:11px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;margin-top:8px;opacity:0.45;cursor:not-allowed;" disabled>Publish vertical</button>' +
-                '<div id="lf-publish-vertical-progress" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
-                '<div id="lf-publish-vertical-message" style="display:none;font-size:0.78rem;margin-top:6px;user-select:text;-webkit-user-select:text;"></div>' +
+                (renderBothMsgHtml ? '<div id="lf-renderboth-message" style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:6px;user-select:text;-webkit-user-select:text;">' + renderBothMsgHtml + '</div>' : '<div id="lf-renderboth-message" style="display:none;"></div>') +
                 '</div>';
             renderConfiguratorSlot();
             if (typeof syncActiveClipButtonProgress === 'function') {
@@ -1046,27 +1043,56 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             return out;
         }
 
-        async function rerenderActiveClipManim() {
+        async function awaitDesignGroup(group, cNum) {
+            for (;;) {
+                await new Promise(function (resolve) { setTimeout(resolve, 3000); });
+                const res = await fetch('/api/beats/design_status?group=' + encodeURIComponent(group));
+                const ctype = res.headers.get('content-type') || '';
+                if (!res.ok || ctype.indexOf('application/json') < 0) {
+                    throw new Error('design status HTTP ' + res.status);
+                }
+                const data = await res.json();
+                if (!data || data.success === false) throw new Error((data && data.error) || 'design status failed');
+                if (data.finished || data.active === false) {
+                    const failed = (data.jobs || []).filter(function (j) { return j.status === 'failed'; });
+                    if (failed.length) throw new Error('re-render failed: ' + String(failed[0].error || failed[0].stage || 'error'));
+                    return data;
+                }
+            }
+        }
+        async function rerenderBothFormats() {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
             if (!lfConfigState || !lfConfigState.has_storyboard) {
                 showToast('Run Design this clip first.');
                 return;
             }
-            const body = Object.assign({ ep: cleanId, clip_num: cNum, rerender: true, force_regen: false }, collectConfiguratorPayload());
-            setClipProgressState(cNum, { status: 'running', progress: 15, stage: 'starting re-render' });
+            if (!confirm('Re-render both formats for Part ' + cNum + '?\nThe Manim re-renders from this configurator, then horizontal 1920x1080 AND vertical 1080x1920 merge on parallel threads.\nVertical 1080x1920 takes minutes when the TOC must render (cached when the design is unchanged).')) return;
+            if (window.lfRerenderBothBusy && window.lfRerenderBothBusy[cNum]) return;
+            if (typeof window.lfRerenderBothBusy === 'undefined') window.lfRerenderBothBusy = {};
+            window.lfRerenderBothBusy[cNum] = true;
+            setRenderBothProgress(cNum, 5, 're-rendering Manim');
             try {
-                const res = await fetch('/api/beats/design_artifacts', {
+                const body = Object.assign({ ep: cleanId, clip_num: cNum, rerender: true, force_regen: false }, collectConfiguratorPayload());
+                const res1 = await fetch('/api/beats/design_artifacts', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body)
                 });
-                const data = await res.json();
-                if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
-                showToast(`Re-render started: Part ${cNum} queued in the background.`);
-                pollDesignStatus(data.group);
+                const ctype1 = res1.headers.get('content-type') || '';
+                if (!res1.ok || ctype1.indexOf('application/json') < 0) {
+                    throw new Error('design re-render HTTP ' + res1.status);
+                }
+                const data1 = await res1.json();
+                if (!data1.success) throw new Error(data1.error || 'design re-render refused');
+                showToast('Re-render started for Part ' + cNum + ': Manim first, then both formats.');
+                pollDesignStatus(data1.group);
+                await awaitDesignGroup(data1.group, cNum);
+                await triggerRenderBoth(cNum, ['horizontal', 'vertical']);
             } catch (e) {
-                setClipProgressState(cNum, null);
-                showToast('Re-render failed: ' + e.message);
+                setRenderBothProgress(cNum, null);
+                showToast('Re-render both formats failed: ' + e.message);
+            } finally {
+                window.lfRerenderBothBusy[cNum] = false;
             }
         }
 
@@ -1302,9 +1328,11 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             const vName = base(ms.vertical_path);
             const hDur = (typeof ms.segment_duration === 'number') ? ms.segment_duration.toFixed(2) + 's' : '';
             const vDur = (typeof ms.vertical_duration === 'number') ? ms.vertical_duration.toFixed(2) + 's' : '';
+            const hMB = fmtBytesMB(ms.segment_bytes);
+            const vMB = fmtBytesMB(ms.vertical_bytes);
             let text = '';
             if (vst === 'vertical_done') {
-                text = 'Render Both done: horizontal ' + hName + (hDur ? ' (' + hDur + ')' : '') + ' + vertical ' + vName + (vDur ? ' (' + vDur + ')' : '') + '.';
+                text = 'Render Both done: horizontal ' + hName + ' (' + ['1920x1080', hDur, hMB].filter(function (x) { return !!x; }).join(', ') + ')' + ' + vertical ' + vName + ' (' + ['1080x1920', vDur, vMB].filter(function (x) { return !!x; }).join(', ') + ')' + '.';
             } else if (vst === 'vertical_failed') {
                 text = 'Render Both: vertical failed: ' + String(ms.vertical_error || 'unknown error') + '. Horizontal: ' + String(ms.state || 'unknown') + (hName ? ' (' + hName + ')' : '') + ' — retry renders only the failed format if the design is unchanged.';
             } else if (vst === 'vertical_waiting') {
@@ -1340,7 +1368,8 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 const base = function (p) { try { return String(p || '').split('/').pop().split('\\').pop(); } catch (eB) { return String(p || ''); } };
                 const vName = base(ms.vertical_path);
                 const vDur = (typeof ms.vertical_duration === 'number') ? ms.vertical_duration.toFixed(2) + 's' : '';
-                st.textContent = 'Vertical 1080x1920 — ' + (vName || 'vertical cut') + (vDur ? ' (' + vDur + ')' : '');
+                const vMB = fmtBytesMB(ms.vertical_bytes);
+                st.textContent = 'Vertical 1080x1920 — ' + (vName || 'vertical cut') + ' (' + [vDur, vMB].filter(function (x) { return !!x; }).join(', ') + ')';
                 st.style.color = '';
                 note.textContent = vmsg;
                 if (vid.getAttribute('src') !== wantSrc) { vid.setAttribute('src', wantSrc); try { vid.load(); } catch (eL) {} }
@@ -1496,25 +1525,10 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
         if (typeof window.lfRenderBothGroups === 'undefined') window.lfRenderBothGroups = {};
         if (typeof window.lfRenderBothLast === 'undefined') window.lfRenderBothLast = {};
         if (typeof window.lfRenderBothPolls === 'undefined') window.lfRenderBothPolls = {};
-        function renderBothRetryFormats(last) {
-            try {
-                if (last && last.finished) {
-                    const failed = (last.jobs || []).filter(function (j) { return j.status === 'failed'; });
-                    const done = (last.jobs || []).filter(function (j) { return j.status === 'done'; });
-                    if (failed.length === 1 && done.length === 1) {
-                        return [failed[0].format];
-                    }
-                }
-            } catch (eRb) {}
-            return ['horizontal', 'vertical'];
-        }
-        async function triggerRenderBoth(clipNum) {
+        async function triggerRenderBoth(clipNum, formats) {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(clipNum != null ? clipNum : lfActiveClipNum);
-            let formats = renderBothRetryFormats(window.lfRenderBothLast[cNum]);
-            const retryNote = (formats.length === 1) ? ('\nOnly the failed format (' + formats[0] + ') re-renders; the design cache is reused when unchanged.') : '';
-            if (!confirm('Render both formats for Part ' + cNum + '?\nHorizontal 1920x1080: seconds.\nVertical 1080x1920: minutes when the TOC must render (cached when the design is unchanged).' + retryNote)) return;
-            if (formats.length === 1) { try { showToast('Retrying ' + formats[0] + ' only (design unchanged reuses cache)'); } catch (eT) {} }
+            if (!Array.isArray(formats) || !formats.length) formats = ['horizontal', 'vertical'];
             setRenderBothProgress(cNum, 5, 'starting');
             try {
                 const res = await fetch('/api/beats/render_both', {
@@ -1538,16 +1552,21 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 showToast('Render Both failed: ' + e.message);
             }
         }
+        function fmtBytesMB(b) {
+            const n = Number(b);
+            if (!isFinite(n) || n <= 0) return '';
+            return (n / 1048576).toFixed(2) + 'MB';
+        }
         function setRenderBothProgress(cNum, pct, stage) {
             const btn = document.getElementById('btn-render-both');
             if (!btn) return;
             if (pct === null || pct === undefined) {
-                btn.innerHTML = 'Render Both';
+                btn.innerHTML = 'Re-render both formats';
                 btn.disabled = false;
                 if (btn.style && btn.style.removeProperty) btn.style.removeProperty('--progress');
                 try { btn.classList.remove('btn-mosaic-progress'); } catch (e) {}
                 const st = document.getElementById('lf-renderboth-progress-status');
-                if (st) st.style.display = 'none';
+                if (st) { st.style.display = 'none'; st.innerHTML = ''; }
                 return;
             }
             const p = Math.max(5, Math.min(99, Number(pct || 5)));
@@ -1556,8 +1575,24 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             if (btn.style && btn.style.setProperty) btn.style.setProperty('--progress', p + '%');
             btn.innerHTML = '⏳ Rendering… ' + p + '% (' + escapeHtml(s) + ')';
             btn.disabled = true;
+        }
+        function setRenderBothFormatProgress(cNum, jobs) {
             const st = document.getElementById('lf-renderboth-progress-status');
-            if (st) { st.style.display = 'block'; st.textContent = 'Render Both ' + p + '% — ' + s; }
+            if (!st) return;
+            const list = Array.isArray(jobs) ? jobs : [];
+            if (!list.length) { st.style.display = 'none'; st.innerHTML = ''; return; }
+            const bar = function (label, p) {
+                const q = Math.max(0, Math.min(100, Math.round(Number(p || 0))));
+                return '<div style="display:flex;align-items:center;gap:6px;margin-top:4px;"><span style="min-width:86px;text-align:right;">' + escapeHtml(label) + ' ' + q + '%</span><span style="flex:1;height:8px;background:var(--panel-bg-darker);border:1px solid var(--border-color);border-radius:99px;overflow:hidden;"><span style="display:block;height:100%;width:' + q + '%;background:#16a34a;"></span></span></div>';
+            };
+            let h = null, v = null;
+            list.forEach(function (j) {
+                if (j.format === 'horizontal') h = j; else if (j.format === 'vertical') v = j;
+            });
+            const hp = h ? Math.round(Number(h.progress || 0)) : 0;
+            const vp = v ? Math.round(Number(v.progress || 0)) : 0;
+            st.style.display = 'block';
+            st.innerHTML = escapeHtml('Horizontal ' + hp + '% · Vertical ' + vp + '% — parallel threads') + (h ? bar('Horizontal', h.progress) : '') + (v ? bar('Vertical', v.progress) : '');
         }
         function showRenderBothError(cNum, text) {
             try { window.lfLastRenderBothMessage = String(text); } catch (eW) {}
@@ -1596,13 +1631,20 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 stage = running.length ? (running[0].format + ': ' + String(running[0].stage || running[0].status)) : (data.finished ? 'done' : 'working');
             }
             setRenderBothProgress(cNum, data.finished ? null : pct, stage);
+            try { setRenderBothFormatProgress(cNum, data.finished ? [] : jobs); } catch (eF) {}
             if (data.finished) {
                 try {
                     const box = document.getElementById('lf-renderboth-message');
                     if (box) {
                         const done = jobs.filter(function (j) { return j.status === 'done'; });
                         const failed = jobs.filter(function (j) { return j.status === 'failed'; });
-                        const parts = done.map(function (j) { return j.format + ' ' + (j.path ? String(j.path).split('/').pop() : '(ready)'); });
+                        const parts = done.map(function (j) {
+                            const nm = j.path ? String(j.path).split('/').pop().split('\\').pop() : '(ready)';
+                            const dd = (typeof j.duration === 'number') ? j.duration.toFixed(2) + 's' : '';
+                            const res = (j.format === 'vertical') ? '1080x1920' : '1920x1080';
+                            const mb = fmtBytesMB(j.bytes);
+                            return j.format + ' ' + nm + ' (' + [res, dd, mb].filter(function (x) { return !!x; }).join(', ') + ')';
+                        });
                         let txt = '';
                         if (failed.length === 0) {
                             txt = 'Render Both done: ' + parts.join(' + ') + '.';
@@ -1895,23 +1937,11 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
         function syncActiveClipButtonProgress() {
             const c = normClipNum(lfActiveClipNum);
             const activeJob = lfActiveJobsByClip[c] || null;
-            const rerenderBtn = document.getElementById('btn-rerender-manim');
             const designBtn = document.getElementById('btn-design-this-clip');
             const mergeBtn = document.getElementById('btn-merge-this-clip');
-            const statusEl = document.getElementById('lf-rerender-progress-status');
             if (activeJob) {
                 const pct = Math.max(5, Math.min(99, Number(activeJob.progress || 15)));
                 const stg = activeJob.stage ? String(activeJob.stage) : String(activeJob.status || 'working');
-                if (rerenderBtn) {
-                    if (typeof rerenderBtn.classList !== 'undefined' && rerenderBtn.classList.add) {
-                        rerenderBtn.classList.add('btn-mosaic-progress');
-                    }
-                    if (rerenderBtn.style && rerenderBtn.style.setProperty) {
-                        rerenderBtn.style.setProperty('--progress', pct + '%');
-                    }
-                    rerenderBtn.innerHTML = `⏳ Re-rendering… ${pct}% (${escapeHtml(stg)})`;
-                    rerenderBtn.disabled = true;
-                }
                 if (designBtn) {
                     if (typeof designBtn.classList !== 'undefined' && designBtn.classList.add) {
                         designBtn.classList.add('btn-mosaic-progress');
@@ -1932,26 +1962,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                     mergeBtn.innerHTML = `⏳ ${pct}% (${escapeHtml(stg)})`;
                     mergeBtn.disabled = true;
                 }
-                if (statusEl) {
-                    statusEl.style.display = 'block';
-                    statusEl.textContent = `Part ${c}: ${stg} — ${pct}%`;
-                }
             } else {
-                const canRerender = Boolean(lfConfigState && lfConfigState.has_storyboard);
-                if (rerenderBtn) {
-                    if (typeof rerenderBtn.classList !== 'undefined' && rerenderBtn.classList.remove) {
-                        rerenderBtn.classList.remove('btn-mosaic-progress');
-                    }
-                    if (rerenderBtn.style && rerenderBtn.style.removeProperty) {
-                        rerenderBtn.style.removeProperty('--progress');
-                    }
-                    rerenderBtn.innerHTML = 'Re-render';
-                    rerenderBtn.disabled = !canRerender;
-                    if (rerenderBtn.style) {
-                        rerenderBtn.style.opacity = canRerender ? '1' : '0.45';
-                        rerenderBtn.style.cursor = canRerender ? 'pointer' : 'not-allowed';
-                    }
-                }
                 if (designBtn) {
                     if (typeof designBtn.classList !== 'undefined' && designBtn.classList.remove) {
                         designBtn.classList.remove('btn-mosaic-progress');
@@ -1970,10 +1981,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                         mergeBtn.style.removeProperty('--progress');
                     }
                     mergeBtn.disabled = false;
-                }
-                if (statusEl) {
-                    statusEl.style.display = 'none';
-                    statusEl.textContent = '';
                 }
             }
         }
@@ -2088,11 +2095,6 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                     syncActiveClipButtonProgress();
                     if (failed.length) {
                         const errSummary = failed.map(j => `Part ${j.clip}: ${j.error || 'failed'}`).join('; ');
-                        const statusEl = document.getElementById('lf-rerender-progress-status');
-                        if (statusEl) {
-                            statusEl.style.display = 'block';
-                            statusEl.textContent = `❌ Render failed — ${errSummary}`;
-                        }
                         showToast(`Design failed (${failed.length}): ${errSummary}`);
                     } else {
                         const firstDone = (data.jobs || []).find(j => j.status === 'done');
