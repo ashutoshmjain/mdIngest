@@ -1902,6 +1902,399 @@ def clip_hidden_from_longform(clip):
 
 
 
+# --------------------------------------------------------------------------
+# 6. Vertical longform per-clip composite (Spec H2 XXX, Issue 268).
+# 1080x1920 full-bleed stack, no captions/title/bridge/footer:
+#   y 0-240    host strip: the Cutroom Mosaic HostRibbon/MicShape events,
+#              same styles/assets/animation, recentered in the 240 strip;
+#   y 240-1008 Mosaic 1080x768: center crop of the 1080x1080 run;
+#   y 1008-1920 Manim TOC 1080x912 rows-only (same storyboard stages).
+# Audio is the run audio, same seg target as the horizontal segment.
+# --------------------------------------------------------------------------
+VERT_W, VERT_H = 1080, 1920
+VERT_STRIP_H = 240
+VERT_MOS_H = 768
+VERT_MANIM_H = 912
+VERT_MOS_Y = 240
+VERT_MANIM_Y = 1008
+VERT_STRIP_RIBBON_Y = 118  # ribbon/mic recentered in the 240 strip
+VERT_MOS_CROP_DY = 156     # center-crop offset for 1080x1080 runs
+VERTICAL_SPEC = {
+    "frame": (VERT_W, VERT_H),
+    "strip": {"y": 0, "h": VERT_STRIP_H, "source": "cutroom mosaic ribbon (ditto)"},
+    "mosaic": {"y": VERT_MOS_Y, "w": 1080, "h": VERT_MOS_H, "source": "run center crop"},
+    "manim": {"y": VERT_MANIM_Y, "w": 1080, "h": VERT_MANIM_H, "source": "toc rows-only 1080x912"},
+    "audio": "run audio, same seg target as horizontal",
+    "overlays": "none (no captions, title, bridge, footer)",
+}
+VERTICAL_SIDECAR_VERSION = 1
+
+
+class VerticalUnsupported(Exception):
+    """Vertical build refused: clip design is not TOC (Issue 268: TOC first)."""
+
+
+class VerticalBuildError(Exception):
+    """Vertical build failed after inputs validated (names format + reason)."""
+
+
+def canonical_clip_vertical_path(ddma_dir, ep, clip_num):
+    """Single canonical per-clip 1080x1920 vertical composite path:
+    <ddma_dir>/clips/{ep}-{clip_num}-vertical.mp4 (hub copy alongside)."""
+    return Path(ddma_dir) / "clips" / f"{ep}-{int(clip_num)}-vertical.mp4"
+
+
+def resolve_existing_clip_vertical_path(ddma_dir, ep, clip_num, dd_hub_root=None):
+    """Existing vertical composite (local first, then hub episodes/<ep>/)."""
+    c = int(clip_num)
+    cands = [canonical_clip_vertical_path(ddma_dir, ep, c)]
+    if dd_hub_root is not None:
+        cands.append(Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c}-vertical.mp4")
+    for p in cands:
+        try:
+            if p.exists() and p.stat().st_size > 0:
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def _vertical_toc_design_fingerprint(storyboard):
+    """Content hash of the TOC design + stages driving the vertical pane."""
+    import hashlib as _hl
+    d = (storyboard or {}).get("design") or {}
+    payload = {"kind": d.get("kind"), "title": d.get("title"),
+               "toc_items": d.get("toc_items"),
+               "stages": (storyboard or {}).get("stages")}
+    return _hl.sha256(json.dumps(payload, sort_keys=True,
+                                 default=str).encode("utf-8")).hexdigest()
+
+
+def resolve_vertical_toc_paths(ddma_dir, ep, clip_num, dd_hub_root=None):
+    """Local + hub slot for the cached vertical TOC render."""
+    c = int(clip_num)
+    local = Path(ddma_dir) / "clips" / f"{ep}-{c}-vertical-toc.mp4"
+    hub = (Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c}-vertical-toc.mp4"
+           if dd_hub_root is not None else None)
+    return local, hub
+
+
+def vertical_strip_ass_text(duration_s):
+    """ASS text for the vertical host strip (Issue 268).
+
+    Same source as ddma.write_ass_file: identical HostRibbon/MicShape
+    style lines, identical x positions (SATOSHA 420, SATOSHI 660, mic
+    540), identical 0.8 s blink (0.48 on / 0.32 off). Only the y is
+    repositioned (ribbon/mic recentered in the 240 strip at frame top).
+    Captions/footer deliberately absent: ribbon events only.
+    """
+    dur = max(0.5, float(duration_s or 0.0))
+    y = VERT_STRIP_RIBBON_Y
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1080",
+        "PlayResY: 1920",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: HostRibbon,Arial,17,&H00CBD5E1,&H00CBD5E1,&H00000000,&H00000000,1,0,0,0,100,100,2.5,0,1,0,0,5,40,40,60,1",
+        "Style: MicShape,Arial,18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,40,40,60,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        f"Dialogue: 1,0:00:00.00,{_ass_ts(dur)},HostRibbon,,0,0,0,,{{\\pos(420,{y})\\an6\\c&H00E2E8F0&\\b1\\fsp3}}SATOSHA",
+        f"Dialogue: 1,0:00:00.00,{_ass_ts(dur)},HostRibbon,,0,0,0,,{{\\pos(660,{y})\\an4\\c&H00E2E8F0&\\b1\\fsp3}}SATOSHI",
+        f"Dialogue: 1,0:00:00.00,{_ass_ts(dur)},HostRibbon,,0,0,0,,{{\\pos(475,{y})\\an5\\c&H00475569&}}─",
+        f"Dialogue: 1,0:00:00.00,{_ass_ts(dur)},HostRibbon,,0,0,0,,{{\\pos(605,{y})\\an5\\c&H00475569&}}─",
+    ]
+    mic_shape = ('m -10 -24 b -10 -32 10 -32 10 -24 l 10 0 b 10 7 -10 7 -10 0 l -10 -24 '
+                 'm -14 -5 b -14 13 14 13 14 -5 l 16 -5 b 16 17 -16 17 -16 -5 l -14 -5 '
+                 'm -2 15 l 2 15 l 2 23 l 11 23 l 11 26 l -11 26 l -11 23 l -2 23')
+    t_curr, period = 0.0, 0.8
+    while t_curr < dur:
+        t_on_end = min(dur, t_curr + 0.48)
+        lines.append(
+            f"Dialogue: 2,{_ass_ts(t_curr)},{_ass_ts(t_on_end)},MicShape,,0,0,0,,"
+            f"{{\\pos(540,{y})\\an5\\fscx60\\fscy60\\c&H00FFFFFF&\\p1}}{mic_shape}{{\\p0}}")
+        t_off_end = min(dur, t_curr + period)
+        if t_on_end < t_off_end:
+            lines.append(
+                f"Dialogue: 2,{_ass_ts(t_on_end)},{_ass_ts(t_off_end)},MicShape,,0,0,0,,"
+                f"{{\\pos(540,{y})\\an5\\fscx60\\fscy60\\c&H00334155&\\p1}}{mic_shape}{{\\p0}}")
+        t_curr += period
+    return "\n".join(lines) + "\n"
+
+
+def _ass_ts(t):
+    t = max(0.0, float(t))
+    h = int(t // 3600)
+    m = int((t % 3600) // 60)
+    s = int(t % 60)
+    cs = int(round((t - int(t)) * 100))
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def vertical_segment_filter(strip_end_s=None):
+    """Filter graph for the 1080x1920 vertical stack (Issue 268).
+
+    Inputs: [0:v]/[0:a] run, [1:v] vertical TOC 1080x912. Base black
+    canvas; Mosaic center-cropped to 1080x768 at y=240; TOC at y=1008;
+    ribbon ASS (strip file) burned over the full frame. Audio: run audio.
+    """
+    return (
+        "[0:v]scale=1080:-2,crop=1080:768:(iw-1080)/2:(ih-768)/2,setsar=1,fps=30[mos];"
+        "[1:v]setsar=1,fps=30[man];"
+        f"color=c=black:s={VERT_W}x{VERT_H}:r=30:d=86400[base];"
+        f"[base][mos]overlay=0:{VERT_MOS_Y}[bm];"
+        f"[bm][man]overlay=0:{VERT_MANIM_Y}[bv];"
+        "[bv]subtitles='{strip_ass}'[v]"
+    )
+
+
+def build_vertical_segment_cmd(run_path, toc_path, strip_ass_path, duration_s,
+                               out_path, filter_sidecar_path=None):
+    """Describe the vertical ffmpeg build (no execution).
+
+    Writes the vf_vertical_{n}.txt sidecar and returns argv. Audio is the
+    run's, unchanged; -t cuts all panes at the same seg target."""
+    sidecar = (Path(filter_sidecar_path) if filter_sidecar_path
+               else Path(out_path).parent / "vf_vertical.txt")
+    filt = vertical_segment_filter()
+    strip_q = str(strip_ass_path).replace("\\", "/").replace(":", "\\:")
+    sidecar.write_text(filt.replace("'{strip_ass}'", f"'{strip_q}'"),
+                       encoding="utf-8")
+    codec, preset, crf = SEGMENT_CODEC
+    return ["ffmpeg", "-y",
+            "-i", str(run_path),
+            "-i", str(toc_path),
+            "-filter_complex_script", str(sidecar),
+            "-map", "[v]", "-map", "0:a?",
+            "-t", str(duration_s),
+            "-c:v", codec, "-preset", preset, "-crf", str(crf),
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart", str(out_path)]
+
+
+def ensure_vertical_toc(ep, clip, storyboard, duration_s, ddma_dir,
+                        dd_hub_root=None, on_progress=None, force=False):
+    """Render the rows-only vertical TOC when the design changed (Issue 268).
+
+    Same storyboard stages as the horizontal path; cached at
+    clips/{ep}-{c}-vertical-toc.mp4 (+ hub slot) keyed by the design
+    fingerprint, so a retry with unchanged design reuses it. Raises
+    VerticalUnsupported when the clip design is not TOC.
+    """
+    from manim_infographic_engine import render_vertical_toc_mp4
+    design = (storyboard or {}).get("design") or {}
+    if str(design.get("kind") or "").lower() != "toc":
+        raise VerticalUnsupported(
+            f"vertical needs kind=toc (clip {clip.get('num')} is "
+            f"{design.get('kind')}); re-design as TOC or render horizontal only")
+    stages = [s for s in ((storyboard or {}).get("stages") or [])
+              if str(s.get("kind") or "").lower() == "toc"]
+    if not stages:
+        raise VerticalBuildError(
+            f"vertical: clip {clip.get('num')} TOC design has no toc stages")
+    want_fp = _vertical_toc_design_fingerprint(storyboard)
+    local, hub = resolve_vertical_toc_paths(ddma_dir, ep, int(clip.get("num", 0)),
+                                            dd_hub_root)
+    sidecar = local.with_suffix(".json")
+    if not force:
+        try:
+            if local.exists() and local.stat().st_size > 0 and sidecar.exists():
+                have = json.loads(sidecar.read_text(encoding="utf-8"))
+                if have.get("design_fingerprint") == want_fp:
+                    if on_progress:
+                        on_progress(60, "vertical toc cached")
+                    return {"path": str(local), "rendered": False,
+                            "design_fingerprint": want_fp}
+        except Exception:
+            pass
+    if on_progress:
+        on_progress(20, "vertical toc render")
+
+    def _toc_prog(i, n):
+        if on_progress:
+            on_progress(20 + int(40 * i / max(1, n)),
+                        "vertical toc scene %d/%d" % (i, n))
+    render_vertical_toc_mp4(stages, str(local), duration=duration_s,
+                            on_scene=_toc_prog if on_progress else None)
+    sidecar.write_text(json.dumps({"version": 1, "design_fingerprint": want_fp,
+                                   "duration": duration_s,
+                                   "stages": len(stages)}, indent=2),
+                       encoding="utf-8")
+    if hub is not None:
+        try:
+            hub.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(local), str(hub))
+        except Exception:
+            pass
+    if on_progress:
+        on_progress(60, "vertical toc rendered")
+    return {"path": str(local), "rendered": True,
+            "design_fingerprint": want_fp}
+
+
+def merge_clip_vertical(ep, clip, total_clips, ddma_dir, dd_hub_root,
+                        on_progress=None, probe=None, storyboard=None):
+    """Build the clip's 1080x1920 vertical composite (Issue 268).
+
+    Mirrors merge_clip_segment: same run-ID guards (waiting_for_mosaic
+    when the run is absent), same seg target (sting strip honored, audio
+    identical). Raises VerticalUnsupported for non-TOC designs (never a
+    substitution); VerticalBuildError names format + reason otherwise.
+    Writes atomically to clips/{ep}-{c}-vertical.mp4 + hub slot.
+    """
+    import spec_h_composite_longform as spec_h
+    c_num = int(clip.get("num", 0))
+    if on_progress:
+        on_progress(5, "vertical inputs")
+    run_id = clip.get("mosaic_run_id")
+    if not run_id:
+        return {"status": "waiting_for_mosaic", "format": "vertical",
+                "vertical_path": None,
+                "message": f"clip {c_num}: no mosaic run_id yet (vertical waits too)"}
+    run_p = Path(spec_h.canonical_run_artifact_path(dd_hub_root, ep, c_num, run_id))
+    if not run_p.exists():
+        return {"status": "waiting_for_mosaic", "format": "vertical",
+                "vertical_path": None,
+                "message": f"clip {c_num}: run artifact missing: {run_p.name} (vertical waits too)"}
+    _dims = _probe_dims(run_p)
+    try:
+        _rw, _rh = int(_dims[0]), int(_dims[1])
+    except Exception:
+        raise VerticalBuildError(
+            f"vertical clip {c_num}: cannot probe run dims {_dims}")
+    if _rw != 1080 or _rh < VERT_MOS_H:
+        raise VerticalBuildError(
+            f"vertical clip {c_num}: run frame {(_rw, _rh)} cannot fill "
+            f"the 1080x{VERT_MOS_H} mosaic box")
+    if storyboard is None:
+        storyboard = _load_clip_storyboard(ddma_dir, ep, c_num)
+    if not storyboard:
+        raise VerticalBuildError(
+            f"vertical clip {c_num}: no storyboard design to render TOC from")
+    # Same seg target as merge_clip_segment (Issue 195 strip honored).
+    dur = _run_duration(run_p)
+    try:
+        strip_info = detect_trailing_sting_trim(clip or {}, run_duration=float(dur))
+    except Exception as se:
+        strip_info = {"status": "unproven", "toggle_on": True,
+                      "sting_start": None, "longform_end": None,
+                      "trim_seconds": 0.0, "run_duration": None,
+                      "detail": "strip detection failed: %s" % se}
+    seg_target = float(dur)
+    if strip_info.get("status") == "strip" and strip_info.get("longform_end"):
+        seg_target = float(strip_info["longform_end"])
+        if not (0 < seg_target < float(dur)):
+            seg_target = float(dur)
+    if not (seg_target > 0):
+        raise VerticalBuildError(
+            f"vertical clip {c_num}: non-positive seg target {seg_target}")
+    toc = ensure_vertical_toc(ep, clip, storyboard, seg_target, ddma_dir,
+                              dd_hub_root, on_progress=on_progress)
+    ass_path = (Path(ddma_dir) / "clips" /
+                f"{ep}-{c_num}-vertical-strip.ass")
+    ass_path.write_text(vertical_strip_ass_text(seg_target), encoding="utf-8")
+    out_path = canonical_clip_vertical_path(ddma_dir, ep, c_num)
+    tmp_path = out_path.with_suffix(".tmp.mp4")
+    sidecar = out_path.parent / f"vf_vertical_{c_num}.txt"
+    if on_progress:
+        on_progress(70, "vertical stack")
+    cmd = build_vertical_segment_cmd(run_p, toc["path"], ass_path,
+                                     round(seg_target, 3), tmp_path, sidecar)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0:
+        raise VerticalBuildError(
+            f"vertical clip {c_num}: ffmpeg stack failed: "
+            f"{(proc.stderr or proc.stdout or '').strip()[-2000:]}")
+    try:
+        if tmp_path.exists() and tmp_path.stat().st_size > 0:
+            os.replace(tmp_path, out_path)
+    except OSError as e:
+        raise VerticalBuildError(
+            f"vertical clip {c_num}: atomic publish failed: {e}")
+    if on_progress:
+        on_progress(90, "vertical verify")
+    _vdims = _probe_dims(out_path)
+    try:
+        _ok = (int(_vdims[0]), int(_vdims[1])) == (VERT_W, VERT_H)
+    except Exception:
+        _ok = False
+    if not _ok:
+        raise VerticalBuildError(
+            f"vertical clip {c_num}: bad frame {_vdims}, want (1080, 1920)")
+    _write_vertical_sidecar(ddma_dir, ep, c_num, out_path, seg_target,
+                            toc, dd_hub_root)
+    if on_progress:
+        on_progress(100, "vertical done")
+    return {"status": "vertical_done", "format": "vertical",
+            "vertical_path": str(out_path),
+            "duration": round(seg_target, 3),
+            "toc_rendered": toc["rendered"],
+            "message": f"clip {c_num}: vertical 1080x1920 ready at {out_path.name}"}
+
+
+def _write_vertical_sidecar(ddma_dir, ep, c_num, vertical_path, duration,
+                            toc_info, dd_hub_root=None):
+    sidecar = {"version": VERTICAL_SIDECAR_VERSION,
+               "frame": [VERT_W, VERT_H],
+               "vertical_duration": duration,
+               "toc_rendered": bool((toc_info or {}).get("rendered")),
+               "design_fingerprint": (toc_info or {}).get("design_fingerprint", "")}
+    try:
+        Path(str(vertical_path) + ".json").write_text(
+            json.dumps(sidecar, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    if dd_hub_root is not None:
+        try:
+            hub = Path(dd_hub_root) / "episodes" / str(ep) / f"{ep}-{c_num}-vertical.mp4"
+            hub.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(vertical_path), str(hub))
+        except Exception:
+            pass
+    return sidecar
+
+
+def _load_clip_storyboard(ddma_dir, ep, c_num):
+    try:
+        p = (Path(ddma_dir) / "projects" / f"episode_{ep}" / "storyboards" /
+             f"clip_{int(c_num)}_storyboard.json")
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return None
+
+
+def _probe_dims(path):
+    try:
+        p = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height",
+             "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=15)
+        w, h = p.stdout.strip().split(",")[:2]
+        return (int(w), int(h))
+    except Exception:
+        return (0, 0)
+
+
+def _run_duration(path):
+    try:
+        p = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=15)
+        return float(p.stdout.strip())
+    except Exception:
+        return 0.0
+
+
 def assemble_episode_master_from_segments(ep, clips, ddma_dir, dd_hub_root,
                                           on_progress=None, probe=None):
     """Stitch already-merged per-clip segments, in clip order, into the episode's

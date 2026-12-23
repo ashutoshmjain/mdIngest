@@ -187,6 +187,12 @@ H2_EPISODE = "249"
 H2_DESIGN_GROUPS = {}
 H2_DESIGN_LOCK = threading.Lock()
 H2_DESIGN_SEQ = [0]
+# Spec H2 XXX (Issue 268): Render Both job groups (horizontal + vertical
+# per-clip renders, async with per-format progress + failure isolation).
+H2_RENDER_GROUPS = {}
+H2_RENDER_LOCK = threading.Lock()
+H2_RENDER_SEQ = [0]
+H2_RENDER_FORMATS = ("horizontal", "vertical")
 H2_ASSEMBLE_JOBS = {}
 H2_ASSEMBLE_LOCK = threading.Lock()
 H2_ASSEMBLE_SEQ = [0]
@@ -207,9 +213,12 @@ def _h2_record_merge_outcome(ep, clip_num, **kw):
         H2_CLIP_MERGE_OUTCOMES[key] = cur
     # Hub-first Phase 1: shadow terminal outcomes only (merged/failed/
     # waiting_for_mosaic). Progress ticks stay in-memory, never hit the hub.
+    # Issue 268: vertical terminals shadow too (same record, additive keys).
     try:
         term = str(kw.get("status") or kw.get("merge_state") or "")
-        if term in ("merged", "failed", "waiting_for_mosaic"):
+        vterm = str(kw.get("vertical_status") or "")
+        if term in ("merged", "failed", "waiting_for_mosaic") or vterm in (
+                "vertical_done", "vertical_failed", "vertical_waiting"):
             _h2_shadow_merge_outcome(ep, int(clip_num), cur)
     except Exception:
         pass
@@ -243,10 +252,19 @@ def _h2_merge_outcome_rank(outcome):
     except Exception:
         return 0
     if st == "merged":
-        return 3
-    if st == "failed":
-        return 2
-    return 1
+        h = 3
+    elif st == "failed":
+        h = 2
+    else:
+        h = 1
+    # Issue 268: vertical terminals rank alongside the horizontal state so
+    # one format's result neither masks nor is masked by the other format.
+    try:
+        vst = str((outcome or {}).get("vertical_status") or "")
+    except Exception:
+        vst = ""
+    v = {"vertical_done": 3, "vertical_failed": 2}.get(vst, 0)
+    return max(h, v)
 
 
 def _h2_merge_shadow_path(ep):
@@ -548,6 +566,157 @@ def _h2_merge_clip_after_manim(ep, clip_num, job=None):
     finally:
         with H2_CLIP_MERGE_LOCK:
             H2_CLIP_MERGE_ACTIVE.discard(key)
+
+
+def _h2_merge_clip_vertical_after_design(ep, clip_num, job=None):
+    """Run the per-clip 1080x1920 vertical composite (Issue 268).
+
+    Mirrors _h2_merge_clip_after_manim: updates `job` progress/stage when
+    passed, and records vertical_* outcome keys in H2_CLIP_MERGE_OUTCOMES
+    (additive — horizontal merge_state untouched) so the panel and the hub
+    shadow see both formats. Raises VerticalUnsupported for non-TOC
+    designs (reported, never a substitution).
+    """
+    import spec_h2_composite_assembler as _h2a
+    ep = str(ep)
+    c_num = int(clip_num)
+    try:
+        clips = _h2_load_episode_plan_clips(ep)
+        t_clip = next((c for c in clips if int(c.get("num", -1)) == c_num), None)
+        if t_clip is None:
+            raise RuntimeError(f"clip {c_num} not found in episode_{ep} plan")
+
+        def _on_vert_prog(pct_vert, stg_label):
+            if job is not None:
+                with H2_RENDER_LOCK:
+                    job["progress"] = int(pct_vert)
+                    job["stage"] = str(stg_label)
+            _h2_record_merge_outcome(
+                ep, c_num,
+                vertical_status="vertical_rendering",
+                vertical_progress=int(pct_vert),
+                vertical_error="",
+            )
+
+        if job is not None:
+            with H2_RENDER_LOCK:
+                job["progress"] = 5
+                job["stage"] = "vertical inputs"
+        vert_res = _h2a.merge_clip_vertical(
+            ep, t_clip, len(clips), DDMA_DIR, DD_HUB_ROOT,
+            on_progress=_on_vert_prog,
+        )
+        v_status = vert_res.get("status")
+        if v_status == "waiting_for_mosaic":
+            if job is not None:
+                with H2_RENDER_LOCK:
+                    job["progress"] = 100
+                    job["stage"] = "waiting for Mosaic run"
+            _h2_record_merge_outcome(
+                ep, c_num,
+                vertical_status="vertical_waiting",
+                vertical_progress=100,
+                vertical_path=None,
+                vertical_message=vert_res.get("message", "waiting for Mosaic run"),
+                vertical_error="",
+            )
+        else:
+            if job is not None:
+                with H2_RENDER_LOCK:
+                    job["progress"] = 100
+                    job["stage"] = "vertical done"
+            _h2_record_merge_outcome(
+                ep, c_num,
+                vertical_status="vertical_done",
+                vertical_progress=100,
+                vertical_path=vert_res.get("vertical_path"),
+                vertical_duration=vert_res.get("duration"),
+                vertical_toc_rendered=bool(vert_res.get("toc_rendered")),
+                vertical_message=vert_res.get("message", "vertical ready"),
+                vertical_error="",
+            )
+        return vert_res
+    except Exception as me:
+        _h2_record_merge_outcome(
+            ep, c_num,
+            vertical_status="vertical_failed",
+            vertical_progress=100,
+            vertical_path=None,
+            vertical_message="",
+            vertical_error=str(me)[:500],
+        )
+        raise
+
+
+def _h2_run_render_both(group_id):
+    """Background Render Both worker (Issue 268).
+
+    Runs the requested formats sequentially (horizontal first: seconds;
+    vertical second: minutes when the TOC must render). Each format is
+    isolated: one format's exception fails only its job; the other still
+    completes and its message names its own file.
+    """
+    import spec_h2_composite_assembler as _h2a
+    with H2_RENDER_LOCK:
+        grp = H2_RENDER_GROUPS.get(group_id)
+        if not grp:
+            return
+        ep, c_num = str(grp["ep"]), int(grp["clip"])
+        jobs = grp["jobs"]
+    try:
+        clips = _h2_load_episode_plan_clips(ep)
+        t_clip = next((c for c in clips if int(c.get("num", -1)) == c_num), None)
+        if t_clip is None:
+            raise RuntimeError(f"clip {c_num} not found in episode_{ep} plan")
+    except Exception as e:
+        with H2_RENDER_LOCK:
+            for j in jobs:
+                j["status"] = "failed"
+                j["error"] = str(e)[:500]
+            grp["finished"] = True
+        return
+    for j in jobs:
+        fmt = str(j.get("format") or "")
+        try:
+            if fmt == "horizontal":
+                with H2_RENDER_LOCK:
+                    j["status"] = "running"
+                    j["stage"] = "merging"
+                m_info = _h2_merge_clip_after_manim(ep, c_num, job=None)
+                with H2_RENDER_LOCK:
+                    j["status"] = "done"
+                    j["progress"] = 100
+                    j["stage"] = str(m_info.get("status") or "merged")
+                    j["path"] = m_info.get("segment_path")
+                    j["duration"] = m_info.get("duration")
+                    j["message"] = (
+                        "horizontal ready at %s" % m_info.get("segment_path"))
+            elif fmt == "vertical":
+                with H2_RENDER_LOCK:
+                    j["status"] = "running"
+                    j["stage"] = "vertical inputs"
+                # Shared helper: progress via job, waiting/done/failed
+                # outcomes recorded (additive keys); VerticalUnsupported
+                # raises here and fails only this job (failure isolation).
+                v_info = _h2_merge_clip_vertical_after_design(
+                    ep, c_num, job=j)
+                with H2_RENDER_LOCK:
+                    j["status"] = "done"
+                    j["progress"] = 100
+                    j["stage"] = str(v_info.get("status") or "vertical done")
+                    j["path"] = v_info.get("vertical_path")
+                    j["duration"] = v_info.get("duration")
+                    j["message"] = str(
+                        v_info.get("message") or "vertical ready")
+            else:
+                raise RuntimeError(f"unknown render format {fmt!r}")
+        except Exception as exc:
+            with H2_RENDER_LOCK:
+                j["status"] = "failed"
+                j["progress"] = 100
+                j["error"] = ("%s failed: %s" % (fmt, str(exc)[:460]))
+    with H2_RENDER_LOCK:
+        grp["finished"] = True
 
 
 def _h2_should_auto_merge(last_outcome, readiness):
@@ -1744,6 +1913,12 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                     "run_id": readiness.get("run_id"),
                     "error": _m_err,
                     "active_group": active_design_group,
+                    "vertical_status": (_last_outcome or {}).get("vertical_status"),
+                    "vertical_path": (_last_outcome or {}).get("vertical_path"),
+                    "vertical_duration": (_last_outcome or {}).get("vertical_duration"),
+                    "vertical_message": (_last_outcome or {}).get("vertical_message"),
+                    "vertical_error": (_last_outcome or {}).get("vertical_error"),
+                    "vertical_toc_rendered": (_last_outcome or {}).get("vertical_toc_rendered"),
                 }
             except Exception:
                 pass
@@ -2237,6 +2412,101 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                             "note": "Per-clip Manim design + composite segment "
                                     "merge queued in the background; poll "
                                     "design_status."})
+            return
+
+        if path == "/api/beats/render_both":
+            # Spec H2 XXX (Issue 268): Render Both — one button renders the
+            # horizontal 1920x1080 segment AND the vertical 1080x1920
+            # composite from the one stored Manim design (no re-design).
+            # Body: {ep, clip_num, formats?: ["horizontal","vertical"]}.
+            # Failure isolation: each format runs in its own job; one
+            # format's exception fails only its job. Retry = POST again
+            # with formats:[failed one]; unchanged design reuses the
+            # cached vertical TOC (no re-render).
+            ep = clean_ep(data.get("ep") or H2_EPISODE)
+            if _h2_refused(ep):
+                self.send_json(_h2_refused(ep), status=400)
+                return
+            try:
+                clip_num = int(data.get("clip_num", -1))
+            except ValueError:
+                self.send_json({"success": False, "error": "bad clip_num"}, status=400)
+                return
+            fmts = data.get("formats") or list(H2_RENDER_FORMATS)
+            try:
+                fmts = [str(f).strip().lower() for f in fmts]
+            except Exception:
+                fmts = list(H2_RENDER_FORMATS)
+            fmts = [f for f in fmts if f in H2_RENDER_FORMATS]
+            if not fmts:
+                self.send_json({"success": False,
+                                "error": "no known formats requested (want subset of horizontal, vertical)"},
+                               status=400)
+                return
+            try:
+                clips = _h2_load_episode_plan_clips(ep)
+            except Exception as e:
+                self.send_json({"success": False,
+                                "error": "plan load failed: %s" % e}, status=500)
+                return
+            if not any(int(c.get("num", -1)) == clip_num for c in clips):
+                self.send_json({"success": False, "ep": ep, "clip_num": clip_num,
+                                "error": f"clip {clip_num} not in episode_{ep} plan (refused, never substituted)"},
+                               status=404)
+                return
+            with H2_RENDER_LOCK:
+                H2_RENDER_SEQ[0] += 1
+                group_id = "h2render-%s-%d-%d" % (ep, clip_num, H2_RENDER_SEQ[0])
+                H2_RENDER_GROUPS[group_id] = {
+                    "ep": ep, "clip": clip_num, "finished": False,
+                    "jobs": [{"format": f, "status": "queued", "progress": 0,
+                              "stage": "queued", "path": None, "duration": None,
+                              "message": "", "error": ""} for f in fmts],
+                }
+            threading.Thread(target=_h2_run_render_both,
+                             args=(group_id,), daemon=True).start()
+            self.send_json({"success": True, "group": group_id,
+                            "ep": ep, "clip_num": clip_num, "formats": fmts})
+            return
+
+        if path == "/api/beats/render_both_status":
+            # Spec H2 XXX (Issue 268): poll a Render Both group (?group= or
+            # ?ep= for the latest unfinished + ?clip_num=). Reattachable:
+            # the message names both output files; failures name format.
+            group_id = params.get("group", [""])[0]
+            q_ep = clean_ep(params.get("ep", [""])[0] or H2_EPISODE) if "ep" in params else ""
+            try:
+                q_clip = int(params.get("clip_num", ["-1"])[0])
+            except ValueError:
+                q_clip = -1
+            with H2_RENDER_LOCK:
+                if not group_id and q_ep:
+                    for _gid, _g in reversed(list(H2_RENDER_GROUPS.items())):
+                        if str(_g.get("ep")) != str(q_ep):
+                            continue
+                        if q_clip >= 0 and int(_g.get("clip", -1)) != q_clip:
+                            continue
+                        if not _g.get("finished"):
+                            group_id = _gid
+                            break
+                grp = H2_RENDER_GROUPS.get(group_id) if group_id else None
+                snap = ({"ep": grp["ep"], "clip": grp["clip"],
+                         "finished": grp["finished"],
+                         "jobs": [dict(j) for j in grp["jobs"]]}
+                        if grp else None)
+            if not snap:
+                if q_ep and not params.get("group", [""])[0]:
+                    self.send_json({"success": True, "active": False,
+                                    "group": None, "finished": True, "jobs": [],
+                                    "exceptions": []})
+                    return
+                self.send_json({"success": False,
+                                "error": "unknown render group"}, status=404)
+                return
+            self.send_json({"success": True, "active": not bool(snap["finished"]),
+                            "group": group_id, **snap,
+                            "exceptions": [x for x in snap["jobs"]
+                                           if x["status"] == "failed"]})
             return
 
         if path == "/api/beats/merge_clip":

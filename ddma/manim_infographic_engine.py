@@ -50,6 +50,22 @@ class PedagogicalBaseScene(Scene):
         self.add(footer_line, left_text, right_text)
 """
 
+# Issue 268: Manim configuration for the vertical longform TOC pane
+# (1080x912 rows only). Same 8-unit frame width as the horizontal path so
+# row sizes match; no footer/chrome (the vertical stack carries none).
+MANIM_VERTICAL_TOC_HEADER = """
+from manim import *
+
+CENTER = ORIGIN
+
+config.pixel_width = 1080
+config.pixel_height = 912
+config.frame_width = 8.0
+config.frame_height = 6.7556
+config.background_color = "#000000"
+config.frame_rate = 30
+"""
+
 # Supported Pedagogical Archetypes
 PEDAGOGICAL_ARCHETYPES = [
     "balance_scale",          # Fulcrum, economic equilibrium, burn vs revenue
@@ -854,3 +870,122 @@ def render_manim_infographic_mp4(
 
     print(f"[Manim Engine] Successfully generated 1080x1080 pure monochrome infographic: {out_mp4_path}")
     return out_mp4_path
+
+
+def render_vertical_toc_mp4(
+    scenes: List[Dict[str, Any]],
+    out_mp4_path: str,
+    duration: Optional[float] = None,
+    fps: int = 30,
+    on_scene=None,
+) -> str:
+    """Render TOC stages as a silent 1080x912 rows-only Manim video.
+
+    Issue 268: same storyboard stages drive both longform formats. Each
+    stage shows its revealed TOC subset (rows add gradually, active row
+    bright); no title, chrome, footer, or captions. Silent output — the
+    vertical stack carries the Mosaic run audio.
+    """
+    if duration is None or duration <= 0:
+        duration = scenes[-1]["end"] if scenes else 60.0
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_mp4_path)), exist_ok=True)
+    temp_dir = tempfile.mkdtemp(prefix="manim_ddma_vtoc_")
+
+    python_script_path = os.path.join(temp_dir, "render_vtoc.py")
+    scene_classes = []
+
+    import manim_fresh_design as _fresh
+    script_lines = [MANIM_VERTICAL_TOC_HEADER]
+    for idx, sc in enumerate(scenes):
+        cls_name = f"VerticalTocScene{idx + 1}"
+        scene_classes.append(cls_name)
+        sc_dur = max(1.0, float(sc.get("end", 0.0)) - float(sc.get("start", 0.0)))
+        script_lines.append(
+            _fresh.render_stage_manim_code_vertical_toc(sc, cls_name, sc_dur))
+
+    with open(python_script_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(script_lines))
+
+    print(f"[Manim Engine] Compiling {len(scenes)} vertical TOC scenes (1080x912 rows-only) via ManimCE...")
+
+    from venv_python import resolve_python as _resolve_python
+    manim_py = _resolve_python(("manim",))
+    rendered_clips = []
+    for idx, cls_name in enumerate(scene_classes):
+        cmd_manim = [
+            manim_py, "-m", "manim",
+            "-qh",
+            "--format=mp4",
+            "-o", f"vtoc_{idx + 1:02d}.mp4",
+            "--media_dir", temp_dir,
+            python_script_path,
+            cls_name
+        ]
+        try:
+            res = subprocess.run(cmd_manim, capture_output=True,
+                                 text=True, timeout=600)
+        except subprocess.TimeoutExpired:
+            raise Exception(
+                f"Vertical TOC render stalled (>600s) on {cls_name}: "
+                f"fail-fast, never an invisible hang")
+        if res.returncode != 0:
+            raise Exception(
+                f"Manim failed to render {cls_name} (exit {res.returncode}): "
+                f"{(res.stderr or res.stdout or '').strip()}")
+
+        import glob
+        matches = glob.glob(os.path.join(temp_dir, "videos", "**", f"vtoc_{idx + 1:02d}.mp4"), recursive=True)
+        if matches and os.path.exists(matches[0]):
+            rendered_clips.append(matches[0])
+            if on_scene is not None:
+                try:
+                    on_scene(idx + 1, len(scene_classes))
+                except Exception:
+                    pass
+        else:
+            raise Exception(
+                f"Manim did not produce rendered output for {cls_name} "
+                f"(expected vtoc_{idx + 1:02d}.mp4)")
+
+    if not rendered_clips:
+        raise Exception("Vertical TOC render produced no scenes.")
+
+    concat_list_path = os.path.join(temp_dir, "concat.txt")
+    with open(concat_list_path, "w", encoding="utf-8") as f:
+        for c in rendered_clips:
+            clean_p = c.replace("\\", "/")
+            f.write(f"file '{clean_p}'\n")
+
+    cmd_stitch = [
+        "ffmpeg", "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", concat_list_path,
+        "-c", "copy",
+        "-t", f"{duration:.3f}",
+        out_mp4_path
+    ]
+    proc = subprocess.run(cmd_stitch, capture_output=True, text=True,
+                          timeout=120)
+    if proc.returncode != 0:
+        raise Exception(f"Vertical TOC stitch failed: {proc.stderr}")
+    dims = _vtoc_probe_dims(out_mp4_path)
+    if dims != (1080, 912):
+        raise Exception(
+            f"Vertical TOC render has wrong frame {dims}, expected (1080, 912)")
+    print(f"[Manim Engine] Successfully generated 1080x912 vertical TOC: {out_mp4_path}")
+    return out_mp4_path
+
+
+def _vtoc_probe_dims(path):
+    try:
+        p = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height",
+             "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=15)
+        w, h = p.stdout.strip().split(",")[:2]
+        return (int(w), int(h))
+    except Exception:
+        return (0, 0)

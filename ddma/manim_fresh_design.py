@@ -2803,3 +2803,68 @@ def render_stage_manim_code(stage, cls_name, duration):
     fixed = lines[:2] + [("    " + ln) if ln.strip() else ln
                          for ln in lines[2:]]
     return "\n".join(fixed)
+
+
+# --------------------------------------------------------------------------
+# Issue 268: vertical longform Manim pane (1080x912 TOC rows only).
+# Same storyboard stages drive both formats; this template draws only the
+# TOC rows (no title, no chrome, no footer) in a 1080x912 frame so the
+# vertical stack shows rows adding gradually with the active row bright.
+# --------------------------------------------------------------------------
+VERT_TOC_W = 1080
+VERT_TOC_H = 912
+VERT_TOC_TOP_Y = 1.875
+VERT_TOC_ROW_STEP = 0.75
+VERT_TOC_MAX_ROWS = 6
+
+
+def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
+    """Deterministic rows-only TOC Manim code for one stage (Issue 268).
+
+    Rows sit at fixed positions (no jumping as rows add); the clip's
+    visible subset (visual toc_visible/toc_bright) decides which rows
+    draw and which is bright. No title, chrome, footer, or captions.
+    """
+    visual = stage.get("visual") or {}
+    items = [str(x) for x in (visual.get("items") or [])][:VERT_TOC_MAX_ROWS]
+    try:
+        bright = int(visual.get("toc_bright", -1))
+    except Exception:
+        bright = -1
+    try:
+        shown = int(visual.get("toc_visible", len(items)))
+    except Exception:
+        shown = len(items)
+    shown = max(0, min(len(items), shown))
+    if bright >= shown:
+        bright = shown - 1
+    t_enter, t_build, t_hold = _timings(duration)
+    parts = [f"class {cls_name}(Scene):\n    def construct(self):\n"]
+    _vy = VERT_TOC_TOP_Y
+    for _i in range(shown):
+        _col = "#FFFFFF" if (bright < 0 or _i == bright) else "#888888"
+        parts.append(
+            f'    _vtoc_{_i} = Text({_lit(items[_i])}, font="DejaVu Sans", font_size=26, color="{_col}")\n' +
+            f'    if _vtoc_{_i}.width > 7.0:\n        _vtoc_{_i}.scale_to_fit_width(7.0)\n    _vtoc_{_i}.move_to([0, {_vy:.2f}, 0])\n')
+        _vy -= VERT_TOC_ROW_STEP
+    _all_ids = ["_vtoc_%d" % i for i in range(shown)]
+    if shown > 0 and bright >= 0:
+        _prior_ids = ["_vtoc_%d" % i for i in range(max(0, shown - 1))]
+        _new_id = "_vtoc_%d" % (shown - 1)
+        if _prior_ids:
+            parts.append('    self.add(%s)\n' % ", ".join(_prior_ids))
+        parts.append(f'    self.play(FadeIn({_new_id}, shift=RIGHT*0.25), run_time={t_enter})\n')
+        if _all_ids:
+            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_build})\n')
+            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+    elif shown > 0:
+        parts.append('    self.add(%s)\n' % ", ".join(_all_ids))
+        parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_enter + t_build})\n')
+        parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+    else:
+        parts.append(f'    self.wait({max(0.5, round(float(duration), 2))})\n')
+    code = "".join(parts)
+    lines = code.split("\n")
+    fixed = lines[:2] + [("    " + ln) if ln.strip() else ln
+                         for ln in lines[2:]]
+    return "\n".join(fixed)

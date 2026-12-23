@@ -861,7 +861,7 @@ a { color: var(--accent-indigo); }
             updateConfiguratorPromptIfClean();
         }
 
-        async function renderManimConfigurator(cNum, storedStoryboard, outcomeHtml) {
+        async function renderManimConfigurator(cNum, storedStoryboard, outcomeHtml, renderBothMsgHtml) {
             const cfgContainer = document.getElementById('lf-manim-configurator');
             const partBadge = document.getElementById('lf-configurator-part-badge');
             if (partBadge) partBadge.innerText = 'Part ' + cNum;
@@ -970,6 +970,11 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 (rerenderEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
                 (rerenderEnabled ? '' : ' disabled') + '>Re-render</button>' +
                 '<div id="lf-rerender-progress-status" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
+                (renderBothMsgHtml ? '<div id="lf-renderboth-message" style="font-size:0.78rem;color:var(--text-dark-secondary);margin-top:6px;user-select:text;-webkit-user-select:text;">' + renderBothMsgHtml + '</div>' : '<div id="lf-renderboth-message" style="display:none;"></div>') +
+                '<button type="button" id="btn-render-both" onclick="triggerRenderBoth(' + cNum + ')" title="Render the horizontal 1920x1080 segment AND the vertical 1080x1920 composite from this clip&#39;s stored design (no re-design)" style="width:100%;background:var(--accent);color:#fff;border:none;border-radius:6px;padding:9px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;margin-top:8px;' +
+                (rerenderEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
+                (rerenderEnabled ? '' : ' disabled') + '>Render Both</button>' +
+                '<div id="lf-renderboth-progress-status" style="display:none;font-size:0.72rem;font-family:var(--font-mono);color:var(--text-dark-secondary);text-align:center;"></div>' +
                 '</div>';
             renderConfiguratorSlot();
             if (typeof syncActiveClipButtonProgress === 'function') {
@@ -1250,8 +1255,13 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 patchBtnHtml +
                 (patchHintHtml ? '<span style="font-size:0.76rem;color:var(--text-dark-secondary);">' + patchHintHtml + '</span>' : '') +
                 '</div></div>';
+            let renderBothMsgHtml = '';
+            try {
+                const rb = renderBothMessageHtml(ep, cNum, mergeStatus);
+                renderBothMsgHtml = rb.html || '';
+            } catch (eRb) {}
             if (typeof renderManimConfigurator === 'function') {
-                await renderManimConfigurator(cNum, loadedStoryboard, outcomeHtml);
+                await renderManimConfigurator(cNum, loadedStoryboard, outcomeHtml, renderBothMsgHtml);
             }
             if (activeDesignGroup && !lfDesignPolls[activeDesignGroup]) {
                 pollDesignStatus(activeDesignGroup);
@@ -1265,6 +1275,40 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             try { txt = window.lfLastDiagramWarning || ''; } catch (eWin) {}
             if (!txt) return;
             const done = function () { try { showToast('Warning copied'); } catch (e) {} };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(txt).then(done, function () { fallbackCopyDiagramWarning(txt); done(); });
+            } else {
+                fallbackCopyDiagramWarning(txt); done();
+            }
+        }
+        function renderBothMessageHtml(ep, cNum, mergeStatus) {
+            const ms = mergeStatus || {};
+            const vst = ms.vertical_status ? String(ms.vertical_status) : '';
+            if (!vst) return { html: '', text: '' };
+            const base = function (p) { try { return String(p || '').split('/').pop().split('\\').pop(); } catch (e) { return String(p || ''); } };
+            const hName = base(ms.segment_path);
+            const vName = base(ms.vertical_path);
+            const hDur = (typeof ms.segment_duration === 'number') ? ms.segment_duration.toFixed(2) + 's' : '';
+            const vDur = (typeof ms.vertical_duration === 'number') ? ms.vertical_duration.toFixed(2) + 's' : '';
+            let text = '';
+            if (vst === 'vertical_done') {
+                text = 'Render Both done: horizontal ' + hName + (hDur ? ' (' + hDur + ')' : '') + ' + vertical ' + vName + (vDur ? ' (' + vDur + ')' : '') + '.';
+            } else if (vst === 'vertical_failed') {
+                text = 'Render Both: vertical failed: ' + String(ms.vertical_error || 'unknown error') + '. Horizontal: ' + String(ms.state || 'unknown') + (hName ? ' (' + hName + ')' : '') + ' — retry renders only the failed format if the design is unchanged.';
+            } else if (vst === 'vertical_waiting') {
+                text = 'Render Both: vertical waiting for Mosaic run. Horizontal: ' + String(ms.state || 'unknown') + '.';
+            } else {
+                text = 'Render Both: vertical ' + vst + '.';
+            }
+            try { window.lfLastRenderBothMessage = text; } catch (eWin) {}
+            const html = escapeHtml(text) + ' <button type="button" onclick="copyRenderBothMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Render Both message">Copy</button>';
+            return { html: html, text: text };
+        }
+        function copyRenderBothMessage() {
+            let txt = '';
+            try { txt = window.lfLastRenderBothMessage || ''; } catch (eWin) {}
+            if (!txt) return;
+            const done = function () { try { showToast('Render Both message copied'); } catch (e) {} };
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(txt).then(done, function () { fallbackCopyDiagramWarning(txt); done(); });
             } else {
@@ -1317,6 +1361,118 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 setClipProgressState(cNum, null);
                 showToast('Merge failed: ' + e.message);
             }
+        }
+
+        if (typeof window.lfRenderBothGroups === 'undefined') window.lfRenderBothGroups = {};
+        if (typeof window.lfRenderBothLast === 'undefined') window.lfRenderBothLast = {};
+        if (typeof window.lfRenderBothPolls === 'undefined') window.lfRenderBothPolls = {};
+        function renderBothRetryFormats(last) {
+            try {
+                if (last && last.finished) {
+                    const failed = (last.jobs || []).filter(function (j) { return j.status === 'failed'; });
+                    const done = (last.jobs || []).filter(function (j) { return j.status === 'done'; });
+                    if (failed.length === 1 && done.length === 1) {
+                        return [failed[0].format];
+                    }
+                }
+            } catch (eRb) {}
+            return ['horizontal', 'vertical'];
+        }
+        async function triggerRenderBoth(clipNum) {
+            const cleanId = beatsEpisode();
+            const cNum = normClipNum(clipNum != null ? clipNum : lfActiveClipNum);
+            let formats = renderBothRetryFormats(window.lfRenderBothLast[cNum]);
+            const retryNote = (formats.length === 1) ? ('\nOnly the failed format (' + formats[0] + ') re-renders; the design cache is reused when unchanged.') : '';
+            if (!confirm('Render both formats for Part ' + cNum + '?\nHorizontal 1920x1080: seconds.\nVertical 1080x1920: minutes when the TOC must render (cached when the design is unchanged).' + retryNote)) return;
+            if (formats.length === 1) { try { showToast('Retrying ' + formats[0] + ' only (design unchanged reuses cache)'); } catch (eT) {} }
+            setRenderBothProgress(cNum, 5, 'starting');
+            try {
+                const res = await fetch('/api/beats/render_both', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ep: cleanId, clip_num: cNum, formats: formats })
+                });
+                const data = await res.json();
+                if (!res.ok || data.success === false) throw new Error(data.error || ('HTTP ' + res.status));
+                window.lfRenderBothGroups[cNum] = data.group;
+                showToast('Rendering both formats for Part ' + cNum + ' (' + formats.join(' + ') + ')...');
+                pollRenderBothStatus(data.group, cNum);
+            } catch (e) {
+                setRenderBothProgress(cNum, null);
+                showToast('Render Both failed: ' + e.message);
+            }
+        }
+        function setRenderBothProgress(cNum, pct, stage) {
+            const btn = document.getElementById('btn-render-both');
+            if (!btn) return;
+            if (pct === null || pct === undefined) {
+                btn.innerHTML = 'Render Both';
+                btn.disabled = false;
+                if (btn.style && btn.style.removeProperty) btn.style.removeProperty('--progress');
+                try { btn.classList.remove('btn-mosaic-progress'); } catch (e) {}
+                const st = document.getElementById('lf-renderboth-progress-status');
+                if (st) st.style.display = 'none';
+                return;
+            }
+            const p = Math.max(5, Math.min(99, Number(pct || 5)));
+            const s = stage ? String(stage) : 'working';
+            try { btn.classList.add('btn-mosaic-progress'); } catch (e) {}
+            if (btn.style && btn.style.setProperty) btn.style.setProperty('--progress', p + '%');
+            btn.innerHTML = '⏳ Rendering… ' + p + '% (' + escapeHtml(s) + ')';
+            btn.disabled = true;
+            const st = document.getElementById('lf-renderboth-progress-status');
+            if (st) { st.style.display = 'block'; st.textContent = 'Render Both ' + p + '% — ' + s; }
+        }
+        async function renderRenderBothStatus(group, cNum) {
+            let data = null;
+            try {
+                const res = await fetch('/api/beats/render_both_status?group=' + encodeURIComponent(group));
+                data = await res.json();
+                if (!res.ok || !data || data.success === false) return true;
+            } catch (e) {
+                return false;
+            }
+            try { window.lfRenderBothLast[cNum] = data; } catch (eL) {}
+            let pct = 0;
+            let stage = '';
+            const jobs = data.jobs || [];
+            if (jobs.length) {
+                pct = Math.round(jobs.reduce(function (a, j) { return a + Number(j.progress || 0); }, 0) / jobs.length);
+                const running = jobs.filter(function (j) { return j.status === 'running' || j.status === 'queued'; });
+                stage = running.length ? (running[0].format + ': ' + String(running[0].stage || running[0].status)) : (data.finished ? 'done' : 'working');
+            }
+            setRenderBothProgress(cNum, data.finished ? null : pct, stage);
+            if (data.finished) {
+                try {
+                    const box = document.getElementById('lf-renderboth-message');
+                    if (box) {
+                        const done = jobs.filter(function (j) { return j.status === 'done'; });
+                        const failed = jobs.filter(function (j) { return j.status === 'failed'; });
+                        const parts = done.map(function (j) { return j.format + ' ' + (j.path ? String(j.path).split('/').pop() : '(ready)'); });
+                        let txt = '';
+                        if (failed.length === 0) {
+                            txt = 'Render Both done: ' + parts.join(' + ') + '.';
+                        } else {
+                            txt = 'Render Both: ' + failed.map(function (j) { return j.format + ' failed: ' + String(j.error || 'error'); }).join('; ') + '. ' +
+                                (done.length ? ('Completed: ' + parts.join(' + ') + '. ') : '') + 'Retry renders only the failed format if the design is unchanged.';
+                        }
+                        try { window.lfLastRenderBothMessage = txt; } catch (eW) {}
+                        box.style.display = 'block';
+                        box.innerHTML = escapeHtml(txt) + ' <button type="button" onclick="copyRenderBothMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Render Both message">Copy</button>';
+                    }
+                } catch (eM) {}
+                try { showToast('Render Both finished for Part ' + cNum); } catch (eT) {}
+                try { await selectLfChapter(cNum, false, true); } catch (eS) {}
+                return true;
+            }
+            return false;
+        }
+        async function pollRenderBothStatus(group, cNum) {
+            if (!group || window.lfRenderBothPolls[group]) return;
+            if (await renderRenderBothStatus(group, cNum)) return;
+            window.lfRenderBothPolls[group] = setInterval(async function () {
+                if (await renderRenderBothStatus(group, cNum)) { clearInterval(window.lfRenderBothPolls[group]); delete window.lfRenderBothPolls[group]; }
+            }, 3000);
         }
 
         async function selectLfChapter(clipNum, seekVideo = false, keepPreview = false) {
