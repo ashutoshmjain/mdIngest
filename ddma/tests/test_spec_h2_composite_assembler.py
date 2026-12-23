@@ -1653,17 +1653,6 @@ const els = {
         style: { props: {}, setProperty(k,v){this.props[k]=v;}, removeProperty(k){delete this.props[k];} },
         classList: { set: new Set(), add(c){this.set.add(c);}, remove(c){this.set.delete(c);} }
     },
-    'btn-rerender-manim': {
-        innerHTML: 'Re-render',
-        disabled: false,
-        style: { props: {}, setProperty(k,v){this.props[k]=v;}, removeProperty(k){delete this.props[k];} },
-        classList: { set: new Set(), add(c){this.set.add(c);}, remove(c){this.set.delete(c);} }
-    },
-    'lf-rerender-progress-status': {
-        innerHTML: '',
-        textContent: '',
-        style: { display: 'none' }
-    }
 };
 const document = { getElementById: (id) => els[id] || null };
 let lfActiveClipNum = 5;
@@ -1675,9 +1664,11 @@ eval(extractFn('setClipProgressState'));
 eval(extractFn('syncActiveClipButtonProgress'));
 eval(extractFn('setAssembleButtonProgress'));
 
+// Issue 271: no Re-render button anymore — per-clip progress goes to the
+// design button; per-format render progress lives in
+// setRenderBothFormatProgress (covered by test_v5_v8 above).
 setClipProgressState(5, { status: 'running', progress: 88, stage: 'merging (88%)' });
 const designDuringMerge = els['btn-design-this-clip'].innerHTML;
-const rerenderDuringMerge = els['btn-rerender-manim'].innerHTML;
 setClipProgressState(5, { status: 'done', progress: 100, stage: 'merged' });
 const designAfterMerge = els['btn-design-this-clip'].innerHTML;
 
@@ -1689,7 +1680,6 @@ const assembleAfter = els['btn-assemble-master'].innerHTML;
 
 console.log(JSON.stringify({
     designDuringMerge,
-    rerenderDuringMerge,
     designAfterMerge,
     assembleDuring,
     assemblePctProp,
@@ -1700,7 +1690,6 @@ console.log(JSON.stringify({
         out = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertIn("88%", out["designDuringMerge"])
         self.assertIn("merging", out["designDuringMerge"])
-        self.assertIn("88%", out["rerenderDuringMerge"])
         self.assertEqual(out["designAfterMerge"], "Design this clip")
         self.assertIn("60%", out["assembleDuring"])
         self.assertIn("Assembling", out["assembleDuring"])

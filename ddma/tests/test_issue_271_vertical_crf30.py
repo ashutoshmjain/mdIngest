@@ -18,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "ddma"))
 import spec_h2_composite_assembler as H2  # noqa: E402
 import manim_fresh_design as F  # noqa: E402
+import beats_server as B  # noqa: E402
 
 SERVER_SRC = (REPO_ROOT / "ddma" / "beats_server.py").read_text(encoding="utf-8")
 PAGE_SRC = (REPO_ROOT / "ddma" / "beats.html").read_text(encoding="utf-8")
@@ -113,6 +114,30 @@ class TestIssue271SafeZone(unittest.TestCase):
         cfg_html = PAGE_SRC.split("cfgContainer.innerHTML =", 1)[1].split("renderConfiguratorSlot();", 1)[0]
         self.assertNotIn("lf-studio-vertical-player", cfg_html)
         self.assertNotIn("btn-publish-vertical", cfg_html)
+
+
+    def test_reattach_forwards_bytes(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        import urllib.request
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), B.BeatsHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(
+                    "http://127.0.0.1:%d/api/beats/storyboard?ep=253&clip_num=1&auto_merge=0" % port,
+                    timeout=60) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            ms = data.get("merge_status") or {}
+            self.assertEqual(ms.get("vertical_status"), "vertical_done")
+            vpath = ms.get("vertical_path")
+            self.assertTrue(vpath)
+            self.assertEqual(ms.get("vertical_bytes"), __import__("os").path.getsize(vpath))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=10)
 
 
 class TestIssue271OneButton(unittest.TestCase):
