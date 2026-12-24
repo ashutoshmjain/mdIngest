@@ -827,21 +827,20 @@ def compose_design_prompt(transcript, title, body_duration, catalog,
     ctx_lines = []
     if k_clean == "toc":
         ctx_lines.append(
-            "TOC mode: render a progressive outline — unnumbered items, "
-            "current bright, prior dim, footer TOC — from the Mosaic segment titles; never scene code.")
+            "TOC mode: render a rows-only outline — unnumbered items, "
+            "ALL items visible from the first frame, current item marked "
+            "by a yellow highlighter, prior dim, future normal, no title, "
+            "no footer — from the Mosaic segment titles; never scene code.")
     if k_clean == "links":
         lp = str(link_platform or "spotify").strip().lower()
         if lp not in LINK_PLATFORMS:
             lp = "web"
         lbl = LINK_LABELS.get(lp, "Web")
-        ep_tag = str(ep_num or "").strip()
-        footer_right = f"deepDive podcast \u00b7 Ep {ep_tag}" if ep_tag else "deepDive podcast"
         ctx_lines.append(
             f"Render a single scannable QR code for the chosen link ({lbl}).\n"
-            f"Center the QR code, large, high contrast, with a quiet zone. "
             f"Show the destination label \"{lbl}\" below the code. Title at the top:\n"
             f"{title}\n"
-            f"LINKS | {footer_right}"
+            f"No footer, no promo text anywhere in the frame."
         )
     if struct_parts:
         ctx_lines.append("Structured design parameters: " + ", ".join(struct_parts))
@@ -1866,9 +1865,6 @@ def _lit(s):
     return json.dumps(str(s or ""), ensure_ascii=False)
 
 
-FOCUS_MAX_CHARS = 36
-SUB_ROW_FONT_SIZE = 14
-
 # Equation TeX sources, verbatim from the author's page markdown
 # (deepDive src/249.md display blocks, in page order). The stored
 # plain-text norms are lossy renderings of these same equations.
@@ -2446,66 +2442,8 @@ def render_tex_rows_svg(tex, out_dir, tag, fontsize=22):
     return out
 
 
-def _format_focus(text, limit=FOCUS_MAX_CHARS):
-    """Uppercase footer focus label, numeric section prefix stripped,
-    truncated at a word boundary (with ellipsis) so the sub-row never
-    collides. The single-line budget (~36 caps at sub-row size) was
-    measured from rendered frames; longer section names cannot fit."""
-    t = re.sub(r'^\d+\.\s*', '', str(text or '')).strip().upper()
-    if len(t) <= limit:
-        return t
-    cut = t[:limit]
-    if ' ' in cut:
-        cut = cut.rsplit(' ', 1)[0]
-    return cut + "\u2026"
-
-
-def _chrome_bottom(title, archetype="", ep=None):
-    """Two-row footer: clip PLAN title above the divider line; below the
-    line the archetype type (left) and the fixed credit (right).
-
-    Below-left is the clip's archetype (ANCHOR / FORMULA / DIAGRAM),
-    constant through the clip -- never the focus. Below-right is
-    always ``deepDive podcast \u00b7 Ep {ep}`` (mixed case,
-    middle-dot, episode number always present). The footer title
-    shrink-fits long titles (clip 0) instead of truncating.
-
-    The untouched render engine's base scene draws its own duplicate
-    rule + sub-row at y ~-3.35/-3.6; this module may not touch the
-    engine file, so the chrome first paints a black cover strip over
-    that region, then draws the single canonical footer on top.
-    """
-    arch = str(archetype or "ANCHOR").upper()
-    if arch not in ("ANCHOR", "FORMULA", "DIAGRAM", "LINKS", "TOC"):
-        arch = "ANCHOR"
-    right = ("deepDive podcast \u00b7 Ep " + str(ep) if ep
-             else "deepDive podcast")
-    parts = [
-        f'    _cover = Rectangle(width=8.0, height=0.85, '
-        f'fill_color="#000000", fill_opacity=1, '
-        f'stroke_width=0).move_to([0, -3.65, 0])\n',
-        f'    bottom = Text({_lit(title.upper())}, font="DejaVu Sans", '
-        f'font_size=22, color="#FFFFFF")\n',
-        f'    _btw = bottom.width\n',
-        f'    if _btw > 6.8:\n',
-        f'        bottom.scale_to_fit_width(6.8)\n',
-        f'    bottom.move_to([0, -2.70, 0])\n',
-        f'    foot = Line([-3.4, -3.45, 0], [3.4, -3.45, 0], '
-        f'color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
-        f'    _arch_l = Text({_lit(arch)}, font="DejaVu Sans", '
-        f'font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n'
-        f'    _arch_l.move_to('
-        f'[-3.4 + _arch_l.width / 2, -3.72, 0])\n',
-    ]
-    adds = ['_cover', 'bottom', 'foot', '_arch_l']
-    parts.append(
-        f'    _focus_r = Text({_lit(right)}, font="DejaVu Sans", '
-        f'font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n'
-        f'    _focus_r.move_to('
-        f'[3.4 - _focus_r.width / 2, -3.72, 0])\n')
-    adds.append('_focus_r')
-    parts.append(f'    self.add({", ".join(adds)})\n')
-    return "".join(parts)
+TOC_HIGHLIGHT_COLOR = "#F7D117"  # Issue 277: active TOC item marker (yellow box, black text).
+TOC_TEMPLATE_VERSION = 2  # Issue 277: rows-always-visible + yellow highlighter, no title/divider/footer.
 
 
 def _timings(duration):
@@ -2520,10 +2458,11 @@ def _render_stage_body(stage, cls_name, duration):
     """Deterministic white-on-black Manim code for one fresh stage.
 
     Formula stages embed KaTeX-validated TeX as vector paths;
-    every stage also shows its sentence text on the pane. Every
-    template keeps the clip title chrome at the bottom, fills the
-    canvas (never left-empty), and ends with slow ambient motion
-    so the frame is visibly alive.
+    every stage also shows its sentence text on the pane. Issue 277:
+    no bottom chrome anywhere (no title bar, divider, archetype or
+    credit footer) — every template fills the canvas (never
+    left-empty) and ends with slow ambient motion so the frame is
+    visibly alive.
     """
     kind = str(stage.get("kind") or "title").lower()
     title = str(stage.get("title") or "DEEP DIVE")
@@ -2536,11 +2475,9 @@ def _render_stage_body(stage, cls_name, duration):
                 "diagram": "DIAGRAM",
                 "links": "LINKS", "toc": "TOC"}.get(_ak, "ANCHOR")
     ep = (stage or {}).get("_render_ep")
-    # Above-line chrome title is the clip's PLAN title (transient
-    # in-memory ``_render_title`` hint from the render driver; falls
-    # back to the stage title when no hint is present). Below-left is
-    # the clip-constant archetype (transient ``_render_archetype``
-    # hint from the driver, taken from the board design kind).
+    # ``_render_title`` / ``_render_archetype`` are transient in-memory
+    # hints from the render driver (Issue 277: no chrome is drawn from
+    # them anymore — kept only where a kind needs its own heading).
     chrome_title = str((stage or {}).get("_render_title") or title)
     if kind == "links":
         link_url = str(visual.get("link_url") or EPISODE_PAGE_URL.format(ep=ep or "index")).strip()
@@ -2550,7 +2487,6 @@ def _render_stage_body(stage, cls_name, duration):
         bars = _qr_horizontal_bars(link_url, box_side=box_side, quiet=4, cx=cx, cy=cy)
         head_links = (
             f"class {cls_name}(Scene):\n    def construct(self):\n"
-            + _chrome_bottom(chrome_title, archetype="LINKS", ep=ep)
             + f'    _top_t = Text({_lit(chrome_title)}, font="DejaVu Sans", weight=BOLD, font_size=22, color="#FFFFFF")\n'
             + f'    if _top_t.width > 6.6:\n'
             + f'        _top_t.scale_to_fit_width(6.6)\n'
@@ -2568,55 +2504,52 @@ def _render_stage_body(stage, cls_name, duration):
         )
         return head_links
     if kind == "toc":
+        # Issue 277: rows-only, no title/divider/footer. ALL items are
+        # visible from the first frame of every stage scene; the yellow
+        # highlighter sits on the stage's active item (past items dimmed
+        # but readable, future items normal). The highlighter moves at
+        # the stage boundaries because each stage draws its own active
+        # item. Timing still follows the stage boundaries.
         items = [str(x) for x in (visual.get("items") or [])][:6]
         try:
             bright = int(visual.get("toc_bright", -1))
         except Exception:
             bright = -1
-        try:
-            shown = int(visual.get("toc_visible", len(items)))
-        except Exception:
-            shown = len(items)
-        shown = max(0, min(len(items), shown))
-        if bright >= shown:
-            bright = shown - 1
-        head_txt = str(visual.get("title") or title or "Deep Dive")
+        if bright >= len(items):
+            bright = len(items) - 1
         parts = [
             f"class {cls_name}(Scene):\n    def construct(self):\n",
-            f'    _toc_t = Text({_lit(head_txt)}, font="DejaVu Sans", weight=BOLD, font_size=34, color="#FFFFFF")\n',
-            '    if _toc_t.width > 6.6:\n        _toc_t.scale_to_fit_width(6.6)\n    _toc_t.move_to([0, 2.95, 0])\n',
-            '    _toc_t_div = Line([-3.6, 2.45, 0], [3.6, 2.45, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
         ]
-        _ty = 1.55
-        for _i in range(shown):
-            _col = "#FFFFFF" if (bright < 0 or _i == bright) else "#888888"
+        _ty = 2.20
+        for _i in range(len(items)):
+            if _i == bright:
+                _col = "#000000"
+            elif _i < bright:
+                _col = "#888888"
+            else:
+                _col = "#FFFFFF"
             parts.append(
                 f'    _toc_{_i} = Text({_lit(items[_i])}, font="DejaVu Sans", font_size=26, color="{_col}")\n' +
                 f'    if _toc_{_i}.width > 6.4:\n        _toc_{_i}.scale_to_fit_width(6.4)\n    _toc_{_i}.move_to([0, {_ty:.2f}, 0])\n')
             _ty -= 0.80
-        parts.extend([
-            '    _cover = Rectangle(width=8.0, height=0.85, fill_color="#000000", fill_opacity=1, stroke_width=0).move_to([0, -3.65, 0])\n',
-            '    _foot = Line([-3.4, -3.45, 0], [3.4, -3.45, 0], color="#FFFFFF", stroke_width=2, stroke_opacity=0.35)\n',
-            f'    _toc_l = Text({_lit("TOC")}, font="DejaVu Sans", font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n',
-            '    _toc_l.move_to([-3.4 + _toc_l.width / 2, -3.72, 0])\n',
-            f'    _toc_r = Text({_lit(("deepDive podcast · Ep " + str(ep)) if ep else "deepDive podcast")}, font="DejaVu Sans", font_size={SUB_ROW_FONT_SIZE}, color="#FFFFFF")\n',
-            '    _toc_r.move_to([3.4 - _toc_r.width / 2, -3.72, 0])\n',
-        ])
-        _all_ids = ["_toc_t", "_toc_t_div"] + ["_toc_%d" % i for i in range(shown)] + ["_cover", "_foot", "_toc_l", "_toc_r"]
-        if shown > 0 and bright >= 0:
-            _prior_ids = ["_toc_t", "_toc_t_div"] + ["_toc_%d" % i for i in range(max(0, shown - 1))] + ["_cover", "_foot", "_toc_l", "_toc_r"]
-            _new_id = "_toc_%d" % (shown - 1)
-            parts.append('    self.add(%s)\n' % ", ".join(_prior_ids))
-            parts.append(f'    self.play(FadeIn({_new_id}, shift=RIGHT*0.25), run_time={t_enter})\n')
+        _all_ids = ["_toc_%d" % i for i in range(len(items))]
+        if len(items) > 0 and bright >= 0:
+            parts.append(
+                f'    _toc_hl = SurroundingRectangle(_toc_{bright}, color="{TOC_HIGHLIGHT_COLOR}", '
+                f'fill_color="{TOC_HIGHLIGHT_COLOR}", fill_opacity=1.0, buff=0.15)\n')
+            _all_ids = _all_ids + ["_toc_hl"]
+            parts.append('    self.add(%s)\n' % ", ".join(["_toc_%d" % i for i in range(len(items))]))
+            parts.append(f'    self.play(FadeIn(_toc_hl), run_time={t_enter})\n')
             parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_build})\n')
             parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
-        else:
+        elif len(items) > 0:
             parts.append('    self.add(%s)\n' % ", ".join(_all_ids))
             parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_enter + t_build})\n')
             parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+        else:
+            parts.append(f'    self.wait({t_enter + t_build + t_hold})\n')
         return "".join(parts)
-    head = (f"class {cls_name}(Scene):\n    def construct(self):\n"
-            + _chrome_bottom(chrome_title, archetype=arch, ep=ep))
+    head = (f"class {cls_name}(Scene):\n    def construct(self):\n")
     if kind == "formula":
         svg_rows = (stage or {}).get("_render_svg_rows") or []
         if svg_rows:
@@ -2808,8 +2741,9 @@ def render_stage_manim_code(stage, cls_name, duration):
 # --------------------------------------------------------------------------
 # Issue 268: vertical longform Manim pane (1080x912 TOC rows only).
 # Same storyboard stages drive both formats; this template draws only the
-# TOC rows (no title, no chrome, no footer) in a 1080x912 frame so the
-# vertical stack shows rows adding gradually with the active row bright.
+# TOC rows (no title, no chrome, no footer) in a 1080x912 frame. Issue 277:
+# ALL rows are visible from the first frame; the yellow highlighter marks
+# the stage's active item (past dimmed, future normal).
 # --------------------------------------------------------------------------
 VERT_TOC_W = 1080
 VERT_TOC_H = 912
@@ -2827,11 +2761,12 @@ VERT_TOC_FONT_SIZE = 20
 def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
     """Deterministic rows-only TOC Manim code for one stage (Issue 268).
 
-    Rows sit at fixed positions (no jumping as rows add); the clip's
-    visible subset (visual toc_visible/toc_bright) decides which rows
-    draw and which is bright. No title, chrome, footer, or captions.
-    Issue 271: rows are compressed into the safe zone above the bottom-27%
-    platform hijack (see VERT_TOC_* constants).
+    Issue 277: ALL rows are visible from the first frame of every stage
+    scene; the yellow highlighter marks the stage's active item (past
+    items dimmed but readable, future items normal). Row positions are
+    unchanged (vertical safe zone preserved). No title, chrome, footer,
+    or captions. Issue 271: rows are compressed into the safe zone
+    above the bottom-27% platform hijack (see VERT_TOC_* constants).
     """
     visual = stage.get("visual") or {}
     items = [str(x) for x in (visual.get("items") or [])][:VERT_TOC_MAX_ROWS]
@@ -2839,33 +2774,33 @@ def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
         bright = int(visual.get("toc_bright", -1))
     except Exception:
         bright = -1
-    try:
-        shown = int(visual.get("toc_visible", len(items)))
-    except Exception:
-        shown = len(items)
-    shown = max(0, min(len(items), shown))
-    if bright >= shown:
-        bright = shown - 1
+    if bright >= len(items):
+        bright = len(items) - 1
     t_enter, t_build, t_hold = _timings(duration)
     parts = [f"class {cls_name}(Scene):\n    def construct(self):\n"]
     _vy = VERT_TOC_TOP_Y
-    for _i in range(shown):
-        _col = "#FFFFFF" if (bright < 0 or _i == bright) else "#888888"
+    for _i in range(len(items)):
+        if _i == bright:
+            _col = "#000000"
+        elif bright >= 0 and _i < bright:
+            _col = "#888888"
+        else:
+            _col = "#FFFFFF"
         parts.append(
             f'    _vtoc_{_i} = Text({_lit(items[_i])}, font="DejaVu Sans", font_size={VERT_TOC_FONT_SIZE}, color="{_col}")\n' +
             f'    if _vtoc_{_i}.width > 7.0:\n        _vtoc_{_i}.scale_to_fit_width(7.0)\n    _vtoc_{_i}.move_to([0, {_vy:.2f}, 0])\n')
         _vy -= VERT_TOC_ROW_STEP
-    _all_ids = ["_vtoc_%d" % i for i in range(shown)]
-    if shown > 0 and bright >= 0:
-        _prior_ids = ["_vtoc_%d" % i for i in range(max(0, shown - 1))]
-        _new_id = "_vtoc_%d" % (shown - 1)
-        if _prior_ids:
-            parts.append('    self.add(%s)\n' % ", ".join(_prior_ids))
-        parts.append(f'    self.play(FadeIn({_new_id}, shift=RIGHT*0.25), run_time={t_enter})\n')
-        if _all_ids:
-            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_build})\n')
-            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
-    elif shown > 0:
+    _all_ids = ["_vtoc_%d" % i for i in range(len(items))]
+    if len(items) > 0 and bright >= 0:
+        parts.append(
+            f'    _vtoc_hl = SurroundingRectangle(_vtoc_{bright}, color="{TOC_HIGHLIGHT_COLOR}", '
+            f'fill_color="{TOC_HIGHLIGHT_COLOR}", fill_opacity=1.0, buff=0.15)\n')
+        _hl_ids = _all_ids + ["_vtoc_hl"]
+        parts.append('    self.add(%s)\n' % ", ".join(_all_ids))
+        parts.append(f'    self.play(FadeIn(_vtoc_hl), run_time={t_enter})\n')
+        parts.append(f'    self.play(VGroup({", ".join(_hl_ids)}).animate.scale(1.015), run_time={t_build})\n')
+        parts.append(f'    self.play(VGroup({", ".join(_hl_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+    elif len(items) > 0:
         parts.append('    self.add(%s)\n' % ", ".join(_all_ids))
         parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_enter + t_build})\n')
         parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')

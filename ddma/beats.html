@@ -603,23 +603,19 @@ a { color: var(--accent-indigo); }
                 sp.push(`link_platform=${lp}`);
                 sp.push(`link_label='${lbl}'`);
                 if (lUrl) sp.push(`link_url='${lUrl}'`);
-                const epTag = String(cfg.ep || '').trim();
-                const footerRight = epTag ? `deepDive podcast · Ep ${epTag}` : 'deepDive podcast';
                 ctxLines.push(
                     `Render a single scannable QR code for the chosen link (${lbl}).\n` +
                     `Center the QR code, large, high contrast, with a quiet zone. Show the destination label "${lbl}" below the code. Title at the top:\n` +
                     `${title}\n` +
-                    `LINKS | ${footerRight}`
+                    `No footer, no promo text anywhere in the frame.`
                 );
             } else if (k === 'toc') {
                 const tocT = String(cfg.toc_title || title).slice(0, 120);
                 const tocList = Array.isArray(cfg.toc_items) ? cfg.toc_items.slice(0, 6) : [];
                 tocList.forEach((t, i) => sp.push(`toc_item${i + 1}='${String(t).slice(0, 90)}'`));
-                const tocEpTag = String(cfg.ep || '').trim();
-                const tocFooterRight = tocEpTag ? `deepDive podcast · Ep ${tocEpTag}` : 'deepDive podcast';
                 ctxLines.push(
-                `Progressive-reveal outline titled "${tocT}": reveal one item per stage; current item bright, previous dim; hold the completed outline through the sting.\n` +
-                `TOC|${tocFooterRight}`
+                `Rows-only outline titled "${tocT}": ALL items visible from the first frame; current item marked by a yellow highlighter, previous dim; hold the outline through the sting. No title, no footer.\n` +
+                `TOC rows only`
                 );
             }
             ctxLines.push(

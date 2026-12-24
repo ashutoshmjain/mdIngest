@@ -143,38 +143,48 @@ class TestTocRenderer(unittest.TestCase):
     def test_code_parses(self):
         ast.parse(self._code())
 
-    def test_footer_left_toc_right_credit(self):
+    def test_no_footer_no_title_no_chrome(self):
+        # Issue 277: no footer, no title, no promo text in the TOC pane.
         code = self._code()
-        self.assertIn('"TOC"', code)
-        self.assertIn("deepDive podcast", code)
-        self.assertIn("Ep 249", code)
+        for banned in ('"TOC"', "deepDive podcast", "Ep 249", "_chrome_bottom",
+                       "TOC footer"):
+            self.assertNotIn(banned, code)
 
-    def test_unnumbered_items_and_dimming(self):
+    def test_unnumbered_items_and_highlighter(self):
         code = self._code(bright=1)
         # unnumbered always: no "1. " prefixes
         self.assertNotIn("1. one", code)
         self.assertIn("one", code)
         self.assertIn("two", code)
-        # bright item white, dim items gray
-        self.assertIn('"#FFFFFF"', code)
+        # active item black text on the yellow highlighter, past dimmed
+        # gray, future normal white
+        self.assertIn("SurroundingRectangle(_toc_1", code)
+        self.assertIn(F.TOC_HIGHLIGHT_COLOR, code)
+        self.assertIn('"#000000"', code)
         self.assertIn('"#888888"', code)
+        self.assertIn('"#FFFFFF"', code)
 
-    def test_cumulative_visibility(self):
-        # first reveal stage shows only its item; future items absent
+    def test_all_items_visible_every_stage(self):
+        # Issue 277: ALL rows visible from the first frame of every stage;
+        # the highlighter marks the active item.
         code = self._code(bright=0)
         self.assertIn("one", code)
-        self.assertNotIn("two", code)
-        self.assertNotIn("three", code)
-        self.assertIn("FadeIn", code)
-        # hold stage shows all items, all bright
+        self.assertIn("two", code)
+        self.assertIn("three", code)
+        self.assertIn("SurroundingRectangle(_toc_0", code)
+        self.assertIn("FadeIn(_toc_hl)", code)
+        # hold stage shows all items with no highlighter (bright=-1)
         hold = self._code(bright=-1)
         self.assertIn("one", hold)
         self.assertIn("two", hold)
         self.assertIn("three", hold)
+        self.assertNotIn("SurroundingRectangle", hold)
 
-    def test_heading_uses_toc_title(self):
+    def test_no_heading_title(self):
+        # Issue 277: the TOC pane draws rows only — the design title is not
+        # rendered as a heading.
         code = self._code(title="My Outline")
-        self.assertIn("My Outline", code)
+        self.assertNotIn("My Outline", code)
 
 
 class TestTocOverrides(unittest.TestCase):

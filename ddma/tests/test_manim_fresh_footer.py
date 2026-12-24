@@ -1,10 +1,12 @@
-"""Unit tests for the V2 final Manim footer (Spec H2 footer V2).
+"""Unit tests for Issue 277 (TOC highlighter + remove footers).
 
-Pins: plan title above the divider (shrink-to-fit, never truncated);
-below-left the clip-constant ARCHETYPE (ANCHOR / FORMULA / DIAGRAM);
-below-right exactly ``deepDive podcast · Ep {ep}``; every stage shows
-its sentence text on the pane; display text stays at the V1 sizes
-(42/34/20 title/anchor/hook... see test).
+Pins: NO footer anywhere in the fresh Manim templates (no title bar,
+no divider, no archetype label, no ``deepDive podcast`` credit) for
+every kind; the TOC pane is rows-only with ALL items visible from the
+first frame and a yellow highlighter (SurroundingRectangle) on the
+active item; the longform filter graph carries no drawtext; every
+stage still shows its content as before (sentences stay absent per
+Issue 163 except the diagram artifact text per Issue 266).
 """
 import os
 import sys
@@ -22,51 +24,62 @@ def stage(kind, text="Some sentence here.", visual=None, **hints):
     return s
 
 
-class TestV2Footer(unittest.TestCase):
-    def test_archetype_below_left_always(self):
-        for arch, want in (("anchor", "ANCHOR"), ("formula", "FORMULA"),
-                           ("diagram", "DIAGRAM"), ("", "ANCHOR"),
-                           ("bogus", "ANCHOR")):
-            code = F._chrome_bottom("Clip T", archetype=arch, ep="249")
-            self.assertIn('"%s"' % want, code)
-            self.assertIn("_arch_l", code)
-        self.assertIn("Ep 249", code)
+def toc_stage(items, bright):
+    return {"kind": "toc", "title": "Clip T", "text": "t",
+            "visual": {"type": "toc", "title": "Outline",
+                       "items": list(items), "toc_bright": bright},
+            "_render_ep": "249"}
 
-    def test_strict_right_side(self):
-        code = F._chrome_bottom("Clip T", archetype="formula", ep="249")
-        self.assertIn("deepDive podcast", code)
-        self.assertIn("Ep 249", code)
-        # Never truncated, never derived from clip data.
-        self.assertIn("deepDive podcast", code)
-        self.assertNotIn("...", code)
 
-    def test_title_shrink_to_fit(self):
-        code = F._chrome_bottom("What Exactly Is Reality?", archetype="anchor",
-                                ep="249")
-        self.assertIn("WHAT EXACTLY IS REALITY?", code)
-        self.assertIn("if _btw > 6.8:", code)
-        self.assertIn("bottom.scale_to_fit_width(6.8)", code)
+class TestNoManimFooter(unittest.TestCase):
+    def test_no_chrome_bottom_function(self):
+        self.assertFalse(hasattr(F, "_chrome_bottom"))
 
-    def test_render_uses_plan_title_and_arch_hint(self):
-        s = stage("anchor",
-                  visual={"type": "anchor", "label": "ULTIMATE ANCHOR",
-                          "hook": "h"},
-                  _render_title="8D Totality", _render_archetype="anchor")
-        code = F.render_stage_manim_code(s, "ProbeT", 10.0)
+    def test_no_footer_text_any_kind(self):
+        cases = [
+            ("anchor", {"type": "anchor", "label": "L", "hook": "h"}),
+            ("formula", {"type": "formula", "full": "a b",
+                         "section": "S"}),
+            ("title", {"type": "title"}),
+            ("diagram", {"type": "diagram", "diagram": "groundzero"}),
+            ("links", {"type": "links", "link_platform": "spotify",
+                       "link_label": "Spotify",
+                       "link_url": "https://open.spotify.com/show/x"}),
+            ("toc", {"type": "toc", "title": "Outline",
+                     "items": ["one", "two"], "toc_bright": 0}),
+        ]
+        for kind, vis in cases:
+            s = stage(kind, visual=vis, _render_archetype=kind.upper()
+                      if kind != "title" else "ANCHOR")
+            code = F.render_stage_manim_code(s, "ProbeN", 10.0)
+            compile(code, "probe", "exec")
+            for banned in ("deepDive podcast", "_chrome_bottom", "_arch_l",
+                           "_arch_r", "_btm", "TOC footer", "LINKS |",
+                           "SurroundingRectangle(_bt"):
+                self.assertNotIn(banned, code, kind)
+
+    def test_toc_rows_all_visible_with_highlighter(self):
+        code = F.render_stage_manim_code(
+            toc_stage(["one", "two", "three"], 1), "ProbeT", 10.0)
         compile(code, "probe", "exec")
-        self.assertIn("8D TOTALITY", code)
-        self.assertIn('"ANCHOR"', code)
-        self.assertIn("Ep 249", code)
+        for row in ("one", "two", "three"):
+            self.assertIn(row, code)
+        self.assertIn("SurroundingRectangle(_toc_1", code)
+        self.assertIn(F.TOC_HIGHLIGHT_COLOR, code)
+        self.assertIn('"#000000"', code)  # active row: black on yellow
+        self.assertIn('"#888888"', code)  # past row: dimmed
+        self.assertIn('"#FFFFFF"', code)  # future row: normal
 
-    def test_arch_fallback_from_stage_kind(self):
-        s = stage("formula",
-                  visual={"type": "formula", "full": "a b",
-                          "section": "S"})
-        code = F.render_stage_manim_code(s, "ProbeF", 10.0)
-        self.assertIn('"FORMULA"', code)
-        s2 = stage("title", text="Clip T")
-        code2 = F.render_stage_manim_code(s2, "ProbeTi", 10.0)
-        self.assertIn('"ANCHOR"', code2)
+    def test_toc_hold_stage_no_highlighter(self):
+        code = F.render_stage_manim_code(
+            toc_stage(["one", "two"], -1), "ProbeH", 10.0)
+        compile(code, "probe", "exec")
+        self.assertIn("one", code)
+        self.assertIn("two", code)
+        self.assertNotIn("SurroundingRectangle", code)
+
+    def test_toc_template_version_bumped(self):
+        self.assertEqual(F.TOC_TEMPLATE_VERSION, 2)
 
     def test_sentence_on_pane_all_kinds(self):
         # Spec H2 XXIX (Issue 163): No spoken stage sentences (_sent) are
@@ -128,13 +141,6 @@ class TestV2Footer(unittest.TestCase):
                   _render_archetype="formula"), "ProbeQ", 10.0)
         self.assertIn("font_size=20", feq)
         self.assertNotIn("font_size=30", feq)
-
-    def test_format_focus_util_still_works(self):
-        self.assertEqual(F._format_focus("ULTIMATE ANCHOR"),
-                         "ULTIMATE ANCHOR")
-        long_name = ("4. Dimensional Loss, Associative Bracketing, "
-                     "and the Origin of Time")
-        self.assertTrue(F._format_focus(long_name).endswith("\u2026"))
 
 
 if __name__ == "__main__":

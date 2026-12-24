@@ -1271,7 +1271,7 @@ def find_clip_media(clean_id, clip_num):
 
     Prefers the merged 1920x1080 composite segment ({ep}-{c}-segment.mp4) when
     present so 'Play Clip' in the top player serves the merged composite
-    (Manim left, Mosaic right, strip, footer) as soon as the per-clip merge
+    (Manim left, Mosaic right, strip, no footer) as soon as the per-clip merge
     finishes.
 
     Issue 179 (hub-first segment provenance):
@@ -1336,7 +1336,7 @@ def find_clip_media(clean_id, clip_num):
         return hub_seg
     if hub_exists:
         # Legacy sidecar-less hub segment: serve only if composite geometry is
-        # verified intact (1920x1080 + unbroken footer divider + clean gutter),
+        # verified intact (1920x1080 + black lower frame + clean gutter),
         # never serving a displaced vertical-overlay segment.
         if _h2a is not None:
             ok_geom, _ = _h2a._verify_composite_segment_geometry(hub_seg)

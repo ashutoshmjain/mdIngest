@@ -119,10 +119,9 @@ def composite_frame_spec():
         "middle_band": {"left": f"Manim {PANEL_SIZE}x{PANEL_SIZE}",
                         "right": f"Mosaic {PANEL_SIZE}x{PANEL_SIZE}",
                         "origins": {"art": ART_POS, "mosaic": MOS_POS}},
-        "footer": {"style": "Mosaic", "left": "Manim",
-                   "center": "N/total (per-clip drawtext; blank on clip 0)",
-                   "right": "Mosaic", "rule": "delimiter line above",
-                   "copy": "no invented copy"},
+        # Issue 277: no footer anywhere in the longform frame — pure-black
+        # chrome (no rule line, no labels, no per-clip center text).
+        "footer": None,
     }
 
 
@@ -536,14 +535,6 @@ def write_caption_ass(out_dir, clip_num, body_words, duration_s):
 # exactly; this module emits the correct -filter_complex_script form and
 # writes the same vf_{n}.txt sidecar the trial used for inspection.
 # --------------------------------------------------------------------------
-CHROME_LABEL_FONTFILE = "C\\:/Windows/Fonts/verdana.ttf"
-CHROME_LABEL_FONTSIZE = 14
-CHROME_LABEL_COLOR = "0x888888"
-# Baseline-matched top for the footer labels (PIL Verdana-14 baseline
-# y=1028, ascent 15 -> top 1013; verified against the chrome rule/labels).
-CHROME_LABEL_Y = 1013
-
-
 def probe_video_dimensions(video_path):
     """Probe (width, height) of a video file via ffprobe, or None on error."""
     try:
@@ -597,15 +588,18 @@ def _is_stale_vertical_sidecar(sidecar, manim_p=None):
 def _verify_composite_segment_geometry(seg_path, seg_dur=None):
     """Read-only geometry verification for a 1920x1080 composite segment.
 
-    Proves two invariants with zero writes:
+    Issue 277: the frame carries NO footer — the chrome is pure black and
+    no per-clip center text is drawn. Proves two invariants with zero writes:
       1. Exact 1920x1080 dimensions (rejects 1080x1920 reels, 740x740 squares,
          or corrupt/non-video files).
-      2. Unbroken horizontal footer divider rule under the left Manim pane
-         (y=985..1009, x=260..920; row mean >= 40) AND clean black gutter
-         between the 740x740 Manim box (y<=870) and the footer rule
-         (y=935..985, x=220..960; mean <= 2.0). An uncropped 1080x1920 vertical
-         overlay at (220, 130) occludes the footer divider rule and/or spills
-         into the gutter, so displaced segments are deterministically rejected.
+      2. Clean black lower frame: the former footer band (y=985..1009,
+         x=260..920) AND the gutter between the 740x740 Manim box (y<=870)
+         and that band (y=935..985, x=220..960) must both read black
+         (mean <= 2.0). A stale segment rendered with the old footer chrome
+         (rule line / labels / center text) fails here and requires a
+         re-merge — it is never adopted as fresh. An uncropped 1080x1920
+         vertical overlay at (220, 130) spills into the gutter, so displaced
+         segments are deterministically rejected.
 
     Cached in-process by (path, size, mtime_ns).
     """
@@ -642,11 +636,11 @@ def _verify_composite_segment_geometry(seg_path, seg_dur=None):
             capture_output=True, timeout=15)
         raw1 = p1.stdout if p1.returncode == 0 else b""
         if len(raw1) < 660 * 24:
-            res = (False, "unable to sample footer band")
+            res = (False, "unable to sample lower band")
             _GEOMETRY_PROBE_CACHE[cache_key] = res
             return res
         row_means = [sum(raw1[r * 660:(r + 1) * 660]) / 660.0 for r in range(24)]
-        footer_row_mean = max(row_means) if row_means else 0.0
+        lower_band_mean = max(row_means) if row_means else 0.0
 
         p2 = subprocess.run(
             ["ffmpeg", "-v", "error", "-ss", f"{t_sample:.3f}", "-i", str(seg_path),
@@ -660,12 +654,12 @@ def _verify_composite_segment_geometry(seg_path, seg_dur=None):
             return res
         gutter_mean = sum(raw2) / float(len(raw2))
 
-        if footer_row_mean < 40.0:
-            res = (False, f"footer divider occluded (mean={footer_row_mean:.1f} < 40.0 -- displaced Manim)")
+        if lower_band_mean > 2.0:
+            res = (False, f"lower band non-black (mean={lower_band_mean:.1f} > 2.0 -- stale footer chrome, re-merge required)")
         elif gutter_mean > 2.0:
             res = (False, f"lower gutter non-black (mean={gutter_mean:.1f} > 2.0 -- displaced Manim)")
         else:
-            res = (True, f"1920x1080, footer divider intact ({footer_row_mean:.0f}), gutter clean ({gutter_mean:.1f})")
+            res = (True, f"1920x1080, lower frame black ({lower_band_mean:.1f}), gutter clean ({gutter_mean:.1f})")
         _GEOMETRY_PROBE_CACHE[cache_key] = res
         return res
     except Exception as e:
@@ -683,7 +677,7 @@ def _hub_segment_adoptable_legacy(hub_seg_path, hub_sidecar, has_manim,
         governed strictly by their content fingerprint),
       - both hub inputs (Manim + Mosaic run) are present and not stale,
       - duration matches expected Ground-Zero composite duration within 1.5s,
-      - 1920x1080 dimensions + intact footer divider + clean lower gutter.
+      - 1920x1080 dimensions + black lower frame (no footer) + clean lower gutter.
     """
     if not hub_seg_path or hub_sidecar or not os.path.exists(str(hub_seg_path)):
         return False, ""
@@ -709,11 +703,11 @@ def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
     captions in the longform; the two 740x740 boxes sit at y=130, 10px
     below the 1920x120 host strip).
 
-    The chrome image carries the static footer (Manim left, Mosaic
-    right, delimiter rule); the center "N/total" is drawn per clip
-    here since it varies (clip 0, the intro, shows no center text).
-    total_clips comes from the episode plan via the caller
-    -- never hardcoded.
+    Issue 277: no footer anywhere — the chrome is a pure-black frame
+    (no rule line, no labels) and no per-clip center text is drawn.
+    total_clips is still required from the episode plan via the caller
+    (never hardcoded) for caller compatibility; it no longer affects
+    the filter output.
 
     When art_is_vertical=True (Issue 179: Manim input is a 1080x1920
     compiled 9:16 short from dd_hub/manims/ rather than the 740x740
@@ -742,11 +736,9 @@ def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
         strip_audio = (";[2:a]afade=t=out:st=%.3f:d=%.3f[aout]" % (
             max(0.0, strip_end - STING_STRIP_AUDIO_FADE_S),
             STING_STRIP_AUDIO_FADE_S))
-    # V2 ruling: center is N/total with N = the clip number; clip 0
-    # (the intro) shows no center text. Beats Studio numbers the
-    # parts 0-based, so clip 1 reads "1/21" on its segment.
-    n = int(clip_num)
-    center = "" if n == 0 else f"{n}/{total}"
+    # Issue 277: the per-clip center footer ("N/total") is gone — no
+    # drawtext anywhere in the longform filter graph. clip_num is
+    # retained in the signature for caller compatibility only.
     mask_h = int(mask_legacy_stage_text_px or 0)
     art_src = f"[1:v]crop={PANEL_SIZE}:{PANEL_SIZE}:170:590,setsar=1" if art_is_vertical else "[1:v]setsar=1"
     art_chain = (
@@ -758,11 +750,7 @@ def segment_filter(clip_num, total_clips, mask_legacy_stage_text_px=0,
             f"[2:v]scale={PANEL_SIZE}:{PANEL_SIZE},setsar=1[mos];"
             "[0:v][3:v]overlay=0:0[base];"
             f"[base][art]overlay={ART_POS[0]}:{ART_POS[1]}[tl];"
-            f"[tl][mos]overlay={MOS_POS[0]}:{MOS_POS[1]},"
-            f"drawtext=fontfile='{CHROME_LABEL_FONTFILE}':"
-            f"fontsize={CHROME_LABEL_FONTSIZE}:"
-            f"fontcolor={CHROME_LABEL_COLOR}:"
-            f"text='{center}':x=(w-text_w)/2:y={CHROME_LABEL_Y}"
+            f"[tl][mos]overlay={MOS_POS[0]}:{MOS_POS[1]}"
             + strip_suffix +
             ",format=yuv420p[v]"
             + strip_audio)
@@ -808,8 +796,9 @@ def build_segment_cmd(ep, clip_num, inputs, duration_s, out_path,
     returns the argv list. Audio: run artifact's, unchanged (-map 2:a?) —
     or [aout] with only a 100ms anti-click fade when strip_end_s is set
     (Issue 195). total_clips is the episode's clip count from the plan
-    (threaded through from the caller, never hardcoded) for the per-clip
-    center footer text. duration_s is the SEGMENT length (post-strip target
+    (threaded through from the caller, never hardcoded; retained for caller
+    compatibility — Issue 277 draws no per-clip footer text).
+    duration_s is the SEGMENT length (post-strip target
     when stripping); -t cuts both panes at the same frame.
     """
     if total_clips is None:
@@ -1183,6 +1172,30 @@ def _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
         design_sha = ""
     fp["design_sha"] = design_sha
     try:
+        # Issue 277: TOC clips re-merge against the new rows-only +
+        # highlighter templates. The key is TOC-scoped (other kinds get no
+        # key, so their sidecars still match) — a sidecar-version bump would
+        # force a full re-merge of every clip.
+        _is_toc = False
+        try:
+            _sbp = Path(ddma_dir) / "projects" / f"episode_{ep}" / "storyboards" / f"clip_{c_num}_storyboard.json"
+            if _sbp.exists():
+                _d = json.loads(_sbp.read_bytes()).get("design") or {}
+                _is_toc = str(_d.get("kind") or "").lower() == "toc"
+            else:
+                _scs = (clip or {}).get("infographic_scenes") or []
+                _is_toc = any(str(s.get("kind") or "").lower() == "toc" for s in _scs)
+        except Exception:
+            _is_toc = False
+        if _is_toc:
+            try:
+                import manim_fresh_design as _fresh277
+                fp["toc_template"] = int(_fresh277.TOC_TEMPLATE_VERSION)
+            except Exception:
+                fp["toc_template"] = 2
+    except Exception:
+        pass
+    try:
         fp["expected_duration"] = round(float(clip_ground_zero_duration(clip or {})), 2)
     except Exception:
         fp["expected_duration"] = 0.0
@@ -1386,7 +1399,7 @@ def _hub_segment_verified_from_sidecar(hub_seg_path, hub_sidecar, dd_hub_root,
                 if hub_run_p.stat().st_size != sc_run_size:
                     return False, "hub run file size changed since sidecar"
 
-        # Verify 1920x1080 composite geometry (footer divider intact, clean gutter).
+        # Verify 1920x1080 composite geometry (black lower frame, clean gutter).
         ok_geom, geom_detail = _verify_composite_segment_geometry(
             hub_seg_path, seg_dur=hub_sidecar.get("segment_duration")
         )
@@ -1493,7 +1506,7 @@ def inspect_clip_merge_readiness(ep, clip, ddma_dir, dd_hub_root):
     # their own sidecars. On a cold clone (no local -infographic.mp4), a valid
     # hub segment authored from -infographic.mp4 wins over a stale or
     # vertical-fallback local cache segment. Legacy sidecar-less hub segments
-    # are verified read-only via dimensions + duration + footer/gutter geometry
+    # are verified read-only via dimensions + duration + black-lower-frame geometry
     # (never blind duration-only adoption; never local-only unverified cache).
     hub_fresh_exact = bool(
         hub_seg_exists and _segment_fresh_by_content(hub_seg, hub_sidecar, inputs_fp))
@@ -1891,9 +1904,9 @@ def clip_hidden_from_longform(clip):
 
     "hide_from_longform" (toggled via POST /api/beats/set_clip_hidden).
 
-    Hidden clips can still be previewed. Footer numbering is unchanged
-
-    (segments are baked at merge time; assemble only omits segments).
+    Hidden clips can still be previewed. There is no footer numbering
+    (Issue 277: no footer anywhere; segments carry no per-clip text,
+    so omitting a segment changes nothing about labeling).
 
     """
 
@@ -1979,13 +1992,16 @@ def _vertical_toc_design_fingerprint(storyboard):
     of reusing them forever. Issue 276: the stack geometry (top safe
     zone) and sidecar version are part of the key too, so a geometry
     bump invalidates the TOC/stack cache instead of reusing a stale
-    layout (253-2 re-render reused the v1 file).
+    layout (253-2 re-render reused the v1 file). Issue 277: the TOC
+    template version + highlighter color are part of the key too, so
+    the rows-only + highlighter change invalidates cached TOC renders.
     """
     import hashlib as _hl
     try:
         import manim_fresh_design as _fresh
         layout = [_fresh.VERT_TOC_TOP_Y, _fresh.VERT_TOC_ROW_STEP,
-                  _fresh.VERT_TOC_FONT_SIZE, _fresh.VERT_TOC_MAX_ROWS]
+                  _fresh.VERT_TOC_FONT_SIZE, _fresh.VERT_TOC_MAX_ROWS,
+                  _fresh.TOC_TEMPLATE_VERSION, _fresh.TOC_HIGHLIGHT_COLOR]
     except Exception:
         layout = None
     try:

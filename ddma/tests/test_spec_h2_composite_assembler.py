@@ -35,6 +35,79 @@ class TestFrameContract(unittest.TestCase):
         self.assertEqual(spec["middle_band"]["origins"]["mosaic"], (960, 130))
         self.assertIsNone(spec["captions_band"])
 
+    def test_no_footer_in_contract(self):
+        # Issue 277: no footer anywhere in the longform frame.
+        self.assertIsNone(H2.composite_frame_spec()["footer"])
+
+
+class TestIssue277CacheInvalidation(unittest.TestCase):
+    """TOC/footer change invalidates exactly the stale caches (Issue 277)."""
+
+    def _ddma_with_storyboard(self, td, kind):
+        import json
+        ddma_dir = Path(td) / "ddma"
+        sb_dir = ddma_dir / "projects" / "episode_250" / "storyboards"
+        sb_dir.mkdir(parents=True, exist_ok=True)
+        (sb_dir / "clip_3_storyboard.json").write_text(
+            json.dumps({"design": {"kind": kind, "title": "T"}}),
+            encoding="utf-8")
+        return str(ddma_dir)
+
+    def test_toc_clip_fingerprint_carries_template_version(self):
+        import tempfile
+        import manim_fresh_design as F
+        with tempfile.TemporaryDirectory() as td:
+            ddma_dir = self._ddma_with_storyboard(td, "toc")
+            fp = H2._segment_inputs_fingerprint(
+                "250", {"num": 3}, ddma_dir, None, None, None)
+            self.assertEqual(fp.get("toc_template"), F.TOC_TEMPLATE_VERSION)
+
+    def test_non_toc_clip_fingerprint_unchanged(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            ddma_dir = self._ddma_with_storyboard(td, "anchor")
+            fp = H2._segment_inputs_fingerprint(
+                "250", {"num": 3}, ddma_dir, None, None, None)
+            self.assertNotIn("toc_template", fp)
+            # ... and a TOC clip's new fp never equals its legacy key-less fp,
+            # so stale TOC sidecars miss and re-merge.
+            legacy = dict(fp)
+            ddma_toc = self._ddma_with_storyboard(td, "toc")
+            fresh = H2._segment_inputs_fingerprint(
+                "250", {"num": 3}, ddma_toc, None, None, None)
+            self.assertNotEqual(fresh, legacy)
+
+    def test_vertical_toc_fingerprint_tracks_template_version(self):
+        import manim_fresh_design as F
+        sb = {"design": {"kind": "toc", "title": "T",
+                         "toc_items": ["a", "b"]},
+              "stages": [{"kind": "toc"}]}
+        before = H2._vertical_toc_design_fingerprint(sb)
+        old = F.TOC_TEMPLATE_VERSION
+        try:
+            F.TOC_TEMPLATE_VERSION = old + 1
+            after = H2._vertical_toc_design_fingerprint(sb)
+        finally:
+            F.TOC_TEMPLATE_VERSION = old
+        self.assertNotEqual(before, after)
+
+    def test_chrome_assets_pure_black(self):
+        # The regenerated chrome_249/chrome_250 carry no rule line or labels.
+        # Binary frame assets live in deepDive only (code-only mirror clones
+        # carry no ddma/assets) — skip where they are absent.
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("PIL required for chrome asset check")
+        for ep in ("249", "250"):
+            p = DDMA_DIR / "assets" / f"chrome_{ep}.png"
+            if not p.exists():
+                self.skipTest(f"chrome assets live in deepDive only (absent: {p})")
+            im = Image.open(str(p)).convert("RGB")
+            self.assertEqual(im.size, (1920, 1080))
+            band = im.crop((100, 900, 1820, 1080))
+            self.assertEqual(band.getextrema(), ((0, 0), (0, 0), (0, 0)))
+
 
 class TestGroundZero(unittest.TestCase):
     def test_duration_from_segments_not_span(self):
@@ -87,23 +160,24 @@ class TestSegmentBuild(unittest.TestCase):
         self.assertIn("[1:v]setsar=1[art]", f)
         self.assertIn("[2:v]scale=740:740,setsar=1[mos]", f)
         self.assertIn("[base][art]overlay=220:130[tl]", f)
-        self.assertIn("[tl][mos]overlay=960:130,", f)
+        self.assertIn("[tl][mos]overlay=960:130", f)
         self.assertNotIn("subtitles=", f)
         self.assertNotIn("caps_", f)
         self.assertIn("format=yuv420p[v]", f)
         self.assertNotIn("crop", f)
+        # Issue 277: no footer anywhere — no drawtext in the filter graph.
+        self.assertNotIn("drawtext", f)
+        self.assertNotIn("fontfile", f)
 
-    def test_filter_graph_center_footer_text(self):
-        # Per-clip center footer: "N/total" with N = the clip's
-        # on-screen part number (249 parts are 0-based); clip 0
-        # (the intro) shows no center text.
-        self.assertIn("text=''", H2.segment_filter(0, 21))
-        self.assertIn("text='1/21'", H2.segment_filter(1, 21))
-        self.assertIn("text='9/21'", H2.segment_filter(9, 21))
-        self.assertIn("text='20/21'", H2.segment_filter(20, 21))
-        self.assertIn("x=(w-text_w)/2", H2.segment_filter(0, 21))
-        self.assertIn("fontsize=14", H2.segment_filter(0, 21))
-        self.assertIn("fontcolor=0x888888", H2.segment_filter(0, 21))
+    def test_filter_graph_no_footer_text(self):
+        # Issue 277: the per-clip center footer ("N/total") is gone — the
+        # filter graph carries no text for any clip, intro or otherwise.
+        # total_clips is still required (caller compatibility) and still
+        # validated.
+        for c in (0, 1, 9, 20):
+            f = H2.segment_filter(c, 21)
+            self.assertNotIn("drawtext", f)
+            self.assertNotIn("text='", f)
         with self.assertRaises(ValueError):
             H2.segment_filter(0, 0)
         with self.assertRaises(ValueError):
@@ -745,12 +819,13 @@ for (const fn of [
             code = F.render_stage_manim_code(st_copy, f"PedagogicalScene{idx}", 20.0)
             self.assertNotIn("rings[{i}]", code)
             self.assertNotIn("sqs[{i}]", code)
-            self.assertIn('"DIAGRAM"', code)
-            self.assertIn('"deepDive podcast \\u00b7 Ep 250"' if "\\u00b7" in code else "deepDive podcast · Ep 250", code)
+            # Issue 277: no footer anywhere in the rendered code.
+            self.assertNotIn("deepDive podcast", code)
+            self.assertNotIn("_chrome_bottom", code)
             if st["kind"] == "diagram":
                 self.assertIn("rings[i]", code)
 
-        # 2. Reversibility: re-designing with directive="anchor" switches design and footer archetype back to ANCHOR.
+        # 2. Reversibility: re-designing with directive="anchor" switches design back to ANCHOR.
         art_an, _ = F.design_clip_artifact(
             self.TR, "Ultimate Anchor", 134.65, self.CATALOG,
             genai_mod=None, clip_num=1, directive="anchor", kind="diagram", diagram="groundzero")
@@ -761,7 +836,9 @@ for (const fn of [
             st_copy["_render_title"] = "Ultimate Anchor"
             st_copy["_render_ep"] = "250"
             code = F.render_stage_manim_code(st_copy, f"PedagogicalScene{idx}", 20.0)
-            self.assertIn('"ANCHOR"', code)
+            # Issue 277: no footer archetype label in the rendered code.
+            self.assertNotIn("deepDive podcast", code)
+            self.assertNotIn("_chrome_bottom", code)
 
         # 3. Verify find_manim_clip_media prefers fresher local clips over stale hub files
         # and prefers the newest mtime between -manim.mp4 and -infographic.mp4.
@@ -812,10 +889,12 @@ for (const fn of [
             st_copy["_render_title"] = "Ultimate Anchor"
             st_copy["_render_ep"] = "250"
             code = F.render_stage_manim_code(st_copy, f"PedagogicalScene{idx}", 20.0)
-            self.assertIn('"DIAGRAM"', code)
+            # Issue 277: no footer archetype label or credit in the code.
+            self.assertNotIn("deepDive podcast", code)
+            self.assertNotIn("_chrome_bottom", code)
             if st["kind"] == "diagram":
                 # Spec H2 XXIX (Issue 163): spoken stage sentences (_sent) are omitted from the 740x740 infographic;
-                # only the Ground zero rings + core dot and bottom footer chrome are rendered.
+                # only the Ground zero rings + core dot are rendered.
                 self.assertNotIn("_sent", code)
                 self.assertIn("gz = VGroup(*rings).move_to([0, 0.0, 0])", code)
                 self.assertIn("core = Dot(color=\"#FFFFFF\").scale(1.4).move_to([0, 0.0, 0])", code)
@@ -1099,7 +1178,7 @@ for (const fn of [
         self.assertEqual(out["progAfter"], "")
         self.assertEqual(out["btnLabel"], "&#9654; Design + Render + Merge both formats")
 
-    def test_v1_v2_v3_single_footer_all_kinds_and_design_artifacts_preserves_stored_design(self):
+    def test_v1_v2_v3_no_footer_all_kinds_and_design_artifacts_preserves_stored_design(self):
         import io
         import json
         import tempfile
@@ -1108,8 +1187,10 @@ for (const fn of [
         import ddma as D
         import manim_fresh_design as F
 
-        # V1 & V2: Single footer for DIAGRAM, FORMULA, and ANCHOR in both the 740x740 Manim chrome
-        # and the 1080x1920 compiled vertical ASS file (ddma.write_ass_file).
+        # Issue 277: NO footer for DIAGRAM, FORMULA, or ANCHOR in the
+        # 740x740 Manim code (no title bar, divider, archetype label, or
+        # credit). The vertical ASS checks below are unchanged (shorts
+        # keep their own captions/footer — out of scope).
         with tempfile.TemporaryDirectory() as td:
             ass_manim = Path(td) / "manim.ass"
             ass_mosaic = Path(td) / "mosaic.ass"
@@ -1126,7 +1207,7 @@ for (const fn of [
             self.assertIn("deepDive podcast", mosaic_ass_txt)
 
             # Check generated Manim code for DIAGRAM, FORMULA, and ANCHOR:
-            # cover rectangle covers the base scene's y=-3.35..-3.65 sub-row, and only one canonical footer is drawn
+            # no footer chrome of any kind is drawn (Issue 277).
             for kind_name, arch_label, extra in (
                 ("diagram", "DIAGRAM", {"diagram": "groundzero", "diagram_text": "Is infinity a boundless horizon or a terminal wall?"}),
                 ("formula", "FORMULA", {"equation_ref": 0}),
@@ -1141,9 +1222,12 @@ for (const fn of [
                     st_c["_render_title"] = "Ultimate Anchor"
                     st_c["_render_ep"] = "250"
                     code = F.render_stage_manim_code(st_c, f"PedagogicalScene{idx}", 10.0)
-                    self.assertIn("_cover = Rectangle(width=8.0, height=0.85", code)
-                    self.assertIn(f'"{arch_label}"', code)
-                    self.assertIn("Ep 250", code)
+                    compile(code, "probe", "exec")
+                    self.assertNotIn("_cover", code)
+                    self.assertNotIn("_chrome_bottom", code)
+                    self.assertNotIn(f'"{arch_label}"', code)
+                    self.assertNotIn("Ep 250", code)
+                    self.assertNotIn("deepDive podcast", code)
                     self.assertNotIn("KineticVector", code)
 
         # V3 (updated for Spec H2 XXVII Part C / V5):
@@ -1352,7 +1436,8 @@ class TestSpecH2XxviiPerClipMergeAndAssembleMaster(unittest.TestCase):
                 BS.DD_HUB_ROOT = fake_hub
                 _, _, clips_dir, sb_dir, runs_dir, _ = self._make_test_media(fake_ddma, fake_hub, "250")
 
-                # 14-clip plan for ep 250 so clip 5 footer center is "5/14"
+                # 14-clip plan for ep 250 (Issue 277: segments carry no
+                # per-clip footer text, so no "5/14" anywhere)
                 plan_clips = []
                 for idx in range(1, 15):
                     entry = {
@@ -1410,12 +1495,14 @@ class TestSpecH2XxviiPerClipMergeAndAssembleMaster(unittest.TestCase):
                 self.assertTrue(seg_5_probe["has_audio"])
                 self.assertAlmostEqual(seg_5_probe["duration"], run_5_probe["duration"], delta=0.12)
 
-                # Check filter sidecar vf_5.txt for footer "5/14", Manim (220,130), Mosaic (960,130), no subtitles
+                # Check filter sidecar vf_5.txt for Manim (220,130), Mosaic (960,130),
+                # no subtitles, and no footer text (Issue 277)
                 vf_5_txt = (fake_ddma / "scratch" / "250-merge" / "vf_5.txt").read_text(encoding="utf-8")
                 self.assertIn("overlay=220:130", vf_5_txt)
                 self.assertIn("overlay=960:130", vf_5_txt)
                 self.assertNotIn("subtitles=", vf_5_txt)
-                self.assertIn("text='5/14'", vf_5_txt)
+                self.assertNotIn("drawtext", vf_5_txt)
+                self.assertNotIn("text='", vf_5_txt)
 
                 # Player fallback (find_clip_media) serves the 1920x1080 merged segment,
                 # while find_manim_clip_media continues to serve ONLY the 740x740 Manim video.
@@ -1784,7 +1871,7 @@ console.log(JSON.stringify({
             stale_caps = merge_work / "caps_0.ass"
             stale_caps.write_text("STALE ASS", encoding="utf-8")
 
-            for c_num, exp_center in ((0, "text=''"), (1, "text='1/14'")):
+            for c_num in (0, 1):
                 clip_dict = {
                     "num": c_num,
                     "title": f"Part {c_num}",
@@ -1802,8 +1889,10 @@ console.log(JSON.stringify({
                 self.assertNotIn("subtitles=", vf_txt)
                 self.assertNotIn(".ass", vf_txt)
                 self.assertIn("[base][art]overlay=220:130[tl]", vf_txt)
-                self.assertIn("[tl][mos]overlay=960:130,", vf_txt)
-                self.assertIn(exp_center, vf_txt)
+                self.assertIn("[tl][mos]overlay=960:130", vf_txt)
+                # Issue 277: no per-clip footer text in the filter graph.
+                self.assertNotIn("drawtext", vf_txt)
+                self.assertNotIn("text='", vf_txt)
 
             # Vertical short ASS writer (ddma.write_ass_file) still produces Dialogue captions for shorts
             short_ass = Path(td) / "short_250_0.ass"
