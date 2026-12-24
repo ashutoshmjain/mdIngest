@@ -1976,7 +1976,10 @@ def _vertical_toc_design_fingerprint(storyboard):
 
     Issue 271: the renderer layout (row geometry + font size) is part of
     the key, so a template change invalidates stale TOC renders instead
-    of reusing them forever.
+    of reusing them forever. Issue 276: the stack geometry (top safe
+    zone) and sidecar version are part of the key too, so a geometry
+    bump invalidates the TOC/stack cache instead of reusing a stale
+    layout (253-2 re-render reused the v1 file).
     """
     import hashlib as _hl
     try:
@@ -1985,12 +1988,31 @@ def _vertical_toc_design_fingerprint(storyboard):
                   _fresh.VERT_TOC_FONT_SIZE, _fresh.VERT_TOC_MAX_ROWS]
     except Exception:
         layout = None
+    try:
+        stack = {"version": VERTICAL_SIDECAR_VERSION,
+                 "strip_y0": VERT_STRIP_Y0, "strip_h": VERT_STRIP_H,
+                 "mos_y": VERT_MOS_Y, "mos_h": VERT_MOS_H,
+                 "manim_y": VERT_MANIM_Y, "manim_h": VERT_MANIM_H}
+    except Exception:
+        stack = None
     d = (storyboard or {}).get("design") or {}
     payload = {"kind": d.get("kind"), "title": d.get("title"),
                "toc_items": d.get("toc_items"), "toc_layout": layout,
+               "stack_geometry": stack,
                "stages": (storyboard or {}).get("stages")}
     return _hl.sha256(json.dumps(payload, sort_keys=True,
                                  default=str).encode("utf-8")).hexdigest()
+
+
+def _vertical_geometry_note(toc_rendered):
+    """Short cache/geometry state for the vertical outcome message.
+
+    Issue 276: the message states whether the TOC was re-rendered or
+    reused from cache, and at which stack-geometry version — so a
+    stale-layout reuse is visible instead of silent.
+    """
+    word = "re-rendered" if toc_rendered else "cached"
+    return f"geometry v{VERTICAL_SIDECAR_VERSION}, TOC {word}"
 
 
 def resolve_vertical_toc_paths(ddma_dir, ep, clip_num, dd_hub_root=None):
@@ -2149,6 +2171,7 @@ def ensure_vertical_toc(ep, clip, storyboard, duration_s, ddma_dir,
     render_vertical_toc_mp4(stages, str(local), duration=duration_s,
                             on_scene=_toc_prog if on_progress else None)
     sidecar.write_text(json.dumps({"version": 1, "design_fingerprint": want_fp,
+                                   "geometry_version": VERTICAL_SIDECAR_VERSION,
                                    "duration": duration_s,
                                    "stages": len(stages)}, indent=2),
                        encoding="utf-8")
@@ -2261,7 +2284,9 @@ def merge_clip_vertical(ep, clip, total_clips, ddma_dir, dd_hub_root,
             "vertical_path": str(out_path),
             "duration": round(seg_target, 3),
             "toc_rendered": toc["rendered"],
-            "message": f"clip {c_num}: vertical 1080x1920 ready at {out_path.name}"}
+            "geometry_note": _vertical_geometry_note(toc["rendered"]),
+            "message": (f"clip {c_num}: vertical 1080x1920 ready at {out_path.name} "
+                        f"({_vertical_geometry_note(toc['rendered'])})")}
 
 
 def _write_vertical_sidecar(ddma_dir, ep, c_num, vertical_path, duration,

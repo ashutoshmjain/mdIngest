@@ -1211,7 +1211,11 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                     const dd = (typeof j.duration === 'number') ? j.duration.toFixed(2) + 's' : '';
                     const res = (j.format === 'vertical') ? '1080x1920' : '1920x1080';
                     const mb = fmtBytesMB(j.bytes);
-                    return j.format + ' ' + nm + ' (' + [res, dd, mb].filter(function (x) { return !!x; }).join(', ') + ')';
+                    let line = j.format + ' ' + nm + ' (' + [res, dd, mb].filter(function (x) { return !!x; }).join(', ') + ')';
+                    // Issue 276: the vertical line names the cached vs
+                    // re-rendered geometry state (persistent + Copy).
+                    if (j.format === 'vertical' && j.note) line += ' [' + j.note + ']';
+                    return line;
                 });
                 setOneButtonProgress(cNum, null);
                 showDrmMessage(true, 'Part ' + cNum + ' done: ' + lines.join(' + '));

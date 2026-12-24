@@ -644,6 +644,7 @@ def _h2_merge_clip_vertical_after_design(ep, clip_num, job=None):
                 vertical_duration=vert_res.get("duration"),
                 vertical_bytes=_h2_file_bytes(vert_res.get("vertical_path")),
                 vertical_toc_rendered=bool(vert_res.get("toc_rendered")),
+                vertical_geometry_note=str(vert_res.get("geometry_note") or ""),
                 vertical_message=vert_res.get("message", "vertical ready"),
                 vertical_error="",
             )
@@ -725,6 +726,9 @@ def _h2_run_render_both(group_id):
                     j["bytes"] = _h2_file_bytes(v_info.get("vertical_path"))
                     j["message"] = str(
                         v_info.get("message") or "vertical ready")
+                    # Issue 276: cached vs re-rendered geometry state rides
+                    # the job so the copyable message can name it.
+                    j["note"] = str(v_info.get("geometry_note") or "")
             else:
                 raise RuntimeError(f"unknown render format {fmt!r}")
         except Exception as exc:
