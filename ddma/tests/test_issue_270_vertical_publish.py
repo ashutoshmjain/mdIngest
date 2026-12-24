@@ -208,11 +208,14 @@ function extractFn(name) {
     }
     throw new Error('Unclosed ' + name);
 }
-function mkEl() { return { textContent: '', innerHTML: '', disabled: false, title: '', style: {}, _attrs: {}, getAttribute(k){ return (k in this._attrs) ? this._attrs[k] : null; }, setAttribute(k,v){ this._attrs[k]=v; }, removeAttribute(k){ delete this._attrs[k]; }, load(){} }; }
+function mkEl() { return { textContent: '', innerHTML: '', disabled: false, title: '', style: {}, _attrs: {}, getAttribute(k){ return (k in this._attrs) ? this._attrs[k] : null; }, setAttribute(k,v){ this._attrs[k]=v; }, removeAttribute(k){ delete this._attrs[k]; }, load(){}, pause(){} }; }
 const els = {};
 function getEl(id) { if (!els[id]) els[id] = mkEl(); return els[id]; }
 const document = { getElementById: (id) => getEl(id), fullscreenElement: null, exitFullscreen(){} };
 const window = { lfPubVert: {}, lfLastMergeStatus: {} };
+// Issue 273: refreshVerticalPlayer is per-clip isolated (reads the active clip).
+let lfActiveClipNum = 1;
+function normClipNum(v) { return Number(v); }
 function escapeHtml(s) { return String(s || ''); }
 function showToast(s) {}
 eval(extractFn('fmtBytesMB'));

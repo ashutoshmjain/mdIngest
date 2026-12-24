@@ -43,12 +43,16 @@ class TestIssue272SinglePipelineButton(unittest.TestCase):
         self.assertLess(i_render, i_await_merge)
 
     def test_pipeline_never_casts_fresh(self):
-        # The design step is the deterministic rerender path only:
-        # rerender true, force_regen false. No fresh cast anywhere in flow.
+        # Issue 273: the design step is the deterministic path only.
+        # force_regen is conditional — false when a stored design exists
+        # (consume it), true only for a fresh cast from the configurator
+        # when none exists. No unconditional fresh cast anywhere in flow.
         flow = PAGE_SRC.split("async function designRenderMerge", 1)[1].split(
             "async function renderClipManimPanel", 1)[0]
         self.assertIn("force_regen", flow)
         self.assertIn("rerender", flow)
+        self.assertIn("force_regen: freshCast", flow)
+        self.assertIn("has_storyboard", flow)
         self.assertNotIn("force_regen: true", flow)
         self.assertNotIn("force_regen:true", flow.replace(" ", ""))
 

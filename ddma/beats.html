@@ -164,7 +164,7 @@ a { color: var(--accent-indigo); }
                             </div>
                             <div id="lf-vertical-card" style="background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px;">
                                 <div style="font-size:0.68rem;font-weight:800;letter-spacing:0.5px;text-transform:uppercase;color:var(--text-dark-secondary);">Vertical 9:16</div>
-                                <div style="position:relative;width:100%;max-width:270px;margin:0 auto;background:#000;border-radius:8px;overflow:hidden;">
+                                <div id="lf-vertical-video-wrap" style="position:relative;width:100%;max-width:270px;margin:0 auto;background:#000;border-radius:8px;overflow:hidden;">
                                     <video id="lf-studio-vertical-player" style="width:100%;aspect-ratio:9/16;display:block;background:#000;" controls preload="metadata"></video>
                                     <button type="button" onclick="toggleVerticalFullscreen()" title="Full screen" style="position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.55);color:#fff;border:1px dotted #fff;border-radius:4px;padding:3px 7px;font-size:0.8rem;cursor:pointer;">&#x26F6;</button>
                                 </div>
@@ -696,6 +696,10 @@ a { color: var(--accent-indigo); }
             if (pBox && !lfConfigState.prompt_dirty) {
                 pBox.value = composed;
             }
+            // Issue 273: every kind/field change recomputes the one-button
+            // gate (covers kind select, equation picker, link select, TOC /
+            // anchor / diagram / directive edits — they all funnel here).
+            try { refreshOneButtonGate(); } catch (eRg) {}
         }
 
         function prefillTocFromSuggestion() {
@@ -1139,16 +1143,20 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
         async function designRenderMerge() {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
-            if (!lfConfigState || !lfConfigState.has_storyboard) {
-                showToast('No stored design for Part ' + cNum + ' — nothing to render.');
+            // Issue 273: the gate decides — a submittable configurator (e.g.
+            // TOC with items) runs even with no stored storyboard.
+            const gateNow = computeOneButtonGate();
+            if (!gateNow.enabled) {
+                showToast(gateNow.reason || ('No stored design for Part ' + cNum));
                 return;
             }
-            if (!confirm('Design + Render + Merge both formats for Part ' + cNum + '?\nThe Manim renders deterministically from the stored design + this configurator (no fresh cast), then horizontal 1920x1080 AND vertical 1080x1920 merge on parallel threads.\nVertical 1080x1920 takes minutes when the TOC must render (cached when the design is unchanged). Test only after the merge.')) return;
+            const freshCast = !(lfConfigState && lfConfigState.has_storyboard);
+            if (!confirm('Design + Render + Merge both formats for Part ' + cNum + '?\nThe Manim renders deterministically from the stored design' + (freshCast ? ' (none yet — casting a fresh design from this configurator)' : ' + this configurator') + ', then horizontal 1920x1080 AND vertical 1080x1920 merge on parallel threads.\nVertical 1080x1920 takes minutes when the TOC must render (cached when the design is unchanged). Test only after the merge.')) return;
             if (lfOneButtonBusy[cNum]) return;
             lfOneButtonBusy[cNum] = true;
             setOneButtonProgress(cNum, 2, 'design');
             try {
-                const body = Object.assign({ ep: cleanId, clip_num: cNum, rerender: true, force_regen: false }, collectConfiguratorPayload());
+                const body = Object.assign({ ep: cleanId, clip_num: cNum, rerender: true, force_regen: freshCast }, collectConfiguratorPayload());
                 const res1 = await fetch('/api/beats/design_artifacts', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body)
@@ -1163,6 +1171,9 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 pollDesignStatus(data1.group);
                 setOneButtonProgress(cNum, 8, 'rendering Manim');
                 await awaitDesignGroup(data1.group, cNum);
+                // Issue 273: the design landed (stored storyboard now
+                // exists), so the gate recomputes from the new state.
+                if (lfConfigState) lfConfigState.has_storyboard = true;
                 setOneButtonProgress(cNum, 60, 'merging');
                 const group = await triggerRenderBoth(cNum, ['horizontal', 'vertical']);
                 const rdata = await awaitRenderBothGroup(group, cNum);
@@ -1190,6 +1201,9 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
         async function renderClipManimPanel(cNum, chInfo) {
             const container = document.getElementById('beats-below-player');
             if (!container) return;
+            // Issue 273: instant per-clip vertical reset — the previous
+            // clip's frame must not linger while this clip's state loads.
+            try { resetVerticalPanel(cNum); } catch (eRv) {}
             const ep = beatsEpisode();
             const title = (chInfo && chInfo.title) ? chInfo.title : ('Part ' + cNum);
             let focusHtml = '';
@@ -1285,6 +1299,10 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             } catch (e) {
                 designMissing = hasManim;
             }
+            // Issue 273: stale-fetch guard — if the user moved to another
+            // clip while this fetch was in flight, the newer clip's own fetch
+            // renders; never paint this clip's state over it.
+            if (normClipNum(lfActiveClipNum) !== normClipNum(cNum)) return;
             if (hasManim) {
                 const mediaSrc = '/api/beats/clip_media?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum + '&source=manim' + (artMtime != null ? ('&t=' + Math.floor(artMtime)) : '');
                 previewVideoHtml = '<div style="margin-top:6px;margin-bottom:10px;"><video id="lf-manim-infographic-video" src="' + escapeHtml(mediaSrc) + '" controls preload="metadata" style="max-width:360px;width:100%;max-height:240px;background:#000;border-radius:6px;border:1px solid var(--border-color);display:block;"></video></div>';
@@ -1386,9 +1404,10 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 await renderManimConfigurator(cNum, loadedStoryboard, outcomeHtml, renderBothMsgHtml);
             }
             try {
-                // Issue 272: gate the ONE pipeline button on stored-design presence.
-                lfOneButtonGate[cNum] = Boolean(loadedStoryboard);
-                applyOneButtonGate();
+                // Issue 273: gate the ONE pipeline button on stored design
+                // OR a submittable configurator (recomputed from lfConfigState,
+                // which renderManimConfigurator just populated).
+                refreshOneButtonGate();
             } catch (eGate) {}
             try { refreshVerticalPlayer(ep, cNum, mergeStatus); } catch (eVp) {}
             if (activeDesignGroup && !lfDesignPolls[activeDesignGroup]) {
@@ -1434,11 +1453,32 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             const html = escapeHtml(text) + ' <button type="button" onclick="copyRenderBothMessage()" style="background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-color);border-radius:6px;padding:2px 10px;font-size:0.74rem;font-weight:800;cursor:pointer;" title="Copy the Render Both message">Copy</button>';
             return { html: html, text: text };
         }
+        function resetVerticalPanel(cNum) {
+            // Issue 273: instant per-clip reset on clip switch — the previous
+            // clip's frame must never linger while the new clip loads.
+            const vid = document.getElementById('lf-studio-vertical-player');
+            const wrap = document.getElementById('lf-vertical-video-wrap');
+            const st = document.getElementById('lf-vertical-state');
+            const note = document.getElementById('lf-vertical-note');
+            if (vid) {
+                try { vid.pause(); } catch (eP) {}
+                if (vid.getAttribute('src')) vid.removeAttribute('src');
+                try { vid.load(); } catch (eL) {}
+                vid.style.display = 'none';
+            }
+            if (wrap) wrap.style.display = 'none';
+            if (st) st.textContent = 'Loading vertical state…';
+            if (note) note.textContent = '';
+        }
         function refreshVerticalPlayer(ep, cNum, mergeStatus) {
             const vid = document.getElementById('lf-studio-vertical-player');
+            const wrap = document.getElementById('lf-vertical-video-wrap');
             const st = document.getElementById('lf-vertical-state');
             const note = document.getElementById('lf-vertical-note');
             if (!vid || !st || !note) return;
+            // Issue 273: per-clip isolation — never paint one clip's vertical
+            // state while another clip is active (stale fetch or wrong clip).
+            if (normClipNum(lfActiveClipNum) !== normClipNum(cNum)) return;
             const ms = (mergeStatus && typeof mergeStatus === 'object') ? mergeStatus : {};
             const vst = ms.vertical_status ? String(ms.vertical_status) : '';
             const vmsg = ms.vertical_message ? String(ms.vertical_message) : '';
@@ -1454,6 +1494,21 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 if (enabled) { pub.disabled = false; pub.style.opacity = ''; pub.style.cursor = 'pointer'; pub.title = 'Publish this clip\u2019s vertical cut to GitHub (on click only)'; }
                 else { pub.disabled = true; pub.style.opacity = '0.45'; pub.style.cursor = 'not-allowed'; pub.title = reason || 'Publish vertical (unavailable)'; }
             };
+            const clearVideo = function () {
+                // Absent state: no player, never a stale file or frame —
+                // removing src alone leaves the last frame painted.
+                try { vid.pause(); } catch (eP) {}
+                if (vid.getAttribute('src')) vid.removeAttribute('src');
+                try { vid.load(); } catch (eL) {}
+                vid.style.display = 'none';
+                if (wrap) wrap.style.display = 'none';
+            };
+            const showVideo = function (buster) {
+                const src = wantSrc + (buster ? '&v=' + encodeURIComponent(buster) : '');
+                if (vid.getAttribute('src') !== src) { vid.setAttribute('src', src); try { vid.load(); } catch (eL2) {} }
+                vid.style.display = 'block';
+                if (wrap) wrap.style.display = 'block';
+            };
             if (vst === 'vertical_done') {
                 const base = function (p) { try { return String(p || '').split('/').pop().split('\\').pop(); } catch (eB) { return String(p || ''); } };
                 const vName = base(ms.vertical_path);
@@ -1462,30 +1517,32 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 st.textContent = 'Vertical 1080x1920 — ' + (vName || 'vertical cut') + ' (' + [vDur, vMB].filter(function (x) { return !!x; }).join(', ') + ')';
                 st.style.color = '';
                 note.textContent = vmsg;
-                if (vid.getAttribute('src') !== wantSrc) { vid.setAttribute('src', wantSrc); try { vid.load(); } catch (eL) {} }
+                showVideo(ms.vertical_bytes || ms.vertical_duration || '');
                 setPub(true, '');
             } else if (vst === 'vertical_failed') {
-                st.textContent = 'Failed: ' + (verr || 'unknown error') + ' — retry renders only the failed format if the design is unchanged.';
+                st.textContent = 'Failed: ' + (verr || 'unknown error') + ' — press Design + Render + Merge to retry.';
                 st.style.color = '#b91c1c';
                 note.textContent = '';
-                if (vid.getAttribute('src')) vid.removeAttribute('src');
+                clearVideo();
                 setPub(false, 'Publish vertical unavailable: vertical render failed (' + (verr || 'unknown error') + ')');
             } else if (vst === 'vertical_rendering') {
                 st.textContent = 'Rendering vertical…' + ((prog != null) ? ' ' + prog + '%' : '');
                 st.style.color = '';
                 note.textContent = vmsg;
+                clearVideo();
                 setPub(false, 'Publish vertical unavailable: vertical still rendering');
             } else if (vst === 'vertical_waiting') {
                 st.textContent = 'Waiting for Mosaic run.';
                 st.style.color = '';
                 note.textContent = vmsg;
+                clearVideo();
                 setPub(false, 'Publish vertical unavailable: waiting for Mosaic run');
             } else {
-                st.textContent = 'No vertical render yet — press Render Both.';
+                st.textContent = 'No vertical render yet — press Design + Render + Merge.';
                 st.style.color = '';
                 note.textContent = '';
-                if (vid.getAttribute('src')) vid.removeAttribute('src');
-                setPub(false, 'Publish vertical unavailable: no vertical render yet — press Render Both');
+                clearVideo();
+                setPub(false, 'Publish vertical unavailable: no vertical render yet — run Design + Render + Merge first');
             }
         }
         function toggleVerticalFullscreen() {
@@ -1592,6 +1649,37 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             }
             try { selectLfChapter(c, false, true); } catch (e2) {}
         }
+        function computeOneButtonGate() {
+            // Issue 273: the ONE button enables from a stored design OR from
+            // a submittable configurator (e.g. TOC with items), even with no
+            // stored storyboard. Returns {enabled, reason}; the reason is
+            // shown persistently by applyOneButtonGate when disabled.
+            const cNum = normClipNum(lfActiveClipNum);
+            if (!lfConfigState) return { enabled: false, reason: 'Manim configurator not loaded yet' };
+            if (lfConfigState.has_storyboard) return { enabled: true, reason: '' };
+            let payload = null;
+            try { payload = collectConfiguratorPayload(); } catch (eP) { payload = null; }
+            const kind = String((payload && payload.kind) || lfConfigState.kind || '').toLowerCase();
+            if (!kind) return { enabled: false, reason: 'No stored design for Part ' + cNum + ' — select a Manim kind above' };
+            if (kind === 'toc') {
+                const items = (payload && payload.toc_items) || lfConfigState.toc_items || [];
+                if (!items.length) return { enabled: false, reason: 'No stored design for Part ' + cNum + ' — add at least one TOC item above' };
+            }
+            if (kind === 'formula') {
+                const cat = lfConfigState.catalog || [];
+                const ref = (payload && payload.equation_ref != null) ? payload.equation_ref : lfConfigState.equation_ref;
+                if ((ref == null || ref === '') && !cat.length) return { enabled: false, reason: 'No stored design for Part ' + cNum + ' — no equation available for formula' };
+            }
+            return { enabled: true, reason: 'No stored design — will cast a fresh ' + kind + ' design from this configurator (deterministic)' };
+        }
+        function refreshOneButtonGate() {
+            // Issue 273: recompute enablement from the current configurator
+            // (called on every kind/field change via
+            // updateConfiguratorPromptIfClean, and on chapter select).
+            const cNum = normClipNum(lfActiveClipNum);
+            lfOneButtonGate[cNum] = computeOneButtonGate();
+            applyOneButtonGate();
+        }
         function applyOneButtonGate() {
             const card = document.getElementById('lf-one-button-card');
             if (card) card.style.display = 'block';
@@ -1600,16 +1688,22 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             const cNum = normClipNum(lfActiveClipNum);
             if (lfOneButtonBusy[cNum]) return;
             const gate = lfOneButtonGate[cNum] || null;
+            const st = document.getElementById('lf-drm-progress');
             if (gate && gate.enabled) {
                 btn.disabled = false;
                 btn.style.opacity = '';
                 btn.style.cursor = 'pointer';
-                btn.title = 'Design + Render + Merge both formats for the active clip (deterministic, no fresh cast)';
+                btn.title = gate.reason || 'Design + Render + Merge both formats for the active clip (deterministic)';
+                if (st && !lfOneButtonBusy[cNum]) { st.style.display = 'none'; st.innerHTML = ''; }
             } else {
                 btn.disabled = true;
                 btn.style.opacity = '0.45';
                 btn.style.cursor = 'not-allowed';
-                btn.title = (gate && gate.reason) || 'One-button pipeline unavailable';
+                const reason = (gate && gate.reason) || 'One-button pipeline unavailable';
+                btn.title = reason;
+                // Issue 273: the disabled reason stays visible under the
+                // button (persistent), not just in the hover title.
+                if (st) { st.style.display = 'block'; st.textContent = reason; }
             }
         }
         async function triggerRenderBoth(clipNum, formats) {

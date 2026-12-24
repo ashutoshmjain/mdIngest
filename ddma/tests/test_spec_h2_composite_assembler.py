@@ -336,6 +336,13 @@ const document = {{
 }};
 const lfTimelineIndex = {{ has_video: false }};
 function beatsEpisode() {{ return '250'; }}
+// Issue 273: renderClipManimPanel resets the vertical panel per clip,
+// guards stale fetches, and recomputes the one-button gate.
+let lfActiveClipNum = 1;
+let lfConfigState = null;
+let lfOneButtonBusy = {{}};
+let lfOneButtonGate = {{}};
+function normClipNum(v) {{ return Number(v); }}
 async function fetch(url) {{
     return {{
         ok: true, status: 200,

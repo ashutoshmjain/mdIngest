@@ -1575,7 +1575,7 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             if vert:
                 self.serve_media_file(vert)
             else:
-                self.send_error(404, f"Vertical composite not found for episode {ep} clip {clip_num} (render it with Render Both first)")
+                self.send_error(404, f"Vertical composite not found for episode {ep} clip {clip_num} (run Design + Render + Merge first)")
             return
 
         if path == "/api/beats/clip_media":
@@ -2434,9 +2434,14 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
             if _is_rerender:
                 _sb_check = (DDMA_DIR / "projects" / ("episode_" + str(ep)) / "storyboards"
                              / f"clip_{target_clip_num}_storyboard.json")
-                if not _sb_check.exists():
+                # Issue 273: a configurator design (kind) or an explicit
+                # fresh cast may run with no stored storyboard; refuse only
+                # when there is truly nothing to design from.
+                _has_configurator_design = bool(str(data.get("kind") or "").strip())
+                if (not _sb_check.exists() and not _has_configurator_design
+                        and not bool(data.get("force_regen"))):
                     self.send_json({"success": False,
-                                    "error": f"no stored design for clip {target_clip_num} (run Design this clip first)"},
+                                    "error": f"no stored design for clip {target_clip_num} (select a Manim kind in Beats Studio first)"},
                                    status=400)
                     return
             if not targets:

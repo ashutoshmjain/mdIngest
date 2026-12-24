@@ -6824,7 +6824,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     import manim_fresh_design as _fresh
                     _sb_file = get_storyboard_filepath(project_id, clip_num)
                     if not os.path.exists(_sb_file):
-                        raise Exception(f"No stored design for clip {clip_num} (run Design this clip first)")
+                        raise Exception(f"No stored design for clip {clip_num} (select a Manim kind in Beats Studio first)")
                     with open(_sb_file, "r", encoding="utf-8") as _fhr:
                         storyboard = json.load(_fhr)
                     import spec_h2_composite_assembler as _h2a2
