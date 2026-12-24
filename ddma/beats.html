@@ -446,7 +446,15 @@ a { color: var(--accent-indigo); }
                 if (gridEl) gridEl.style.display = 'grid';
                 if (emptyEl) emptyEl.style.display = 'none';
                 renderLfChapterStrip();
-                const targetCh = openables.find(c => c.clip_num === lfActiveClipNum) || openables[0];
+                // Issue 275: a plain refresh keeps the last active clip for
+                // this episode (validated against the fresh openables).
+                let storedClip = null;
+                try {
+                    const v = beatsStoredClipMap()[String(cleanId)];
+                    if (v !== undefined && v !== null) storedClip = normClipNum(v);
+                } catch (eSc) { storedClip = null; }
+                const targetCh = (storedClip !== null && openables.find(c => c.clip_num === storedClip))
+                    || openables.find(c => c.clip_num === lfActiveClipNum) || openables[0];
                 lfPlaybackMode = 'clip';
                 await loadCompositeTimeline();
                 await selectLfChapter(targetCh.clip_num, false);
@@ -1207,6 +1215,10 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 });
                 setOneButtonProgress(cNum, null);
                 showDrmMessage(true, 'Part ' + cNum + ' done: ' + lines.join(' + '));
+                // Issue 275: the merge just landed — refresh the vertical
+                // panel for the still-active clip from the fresh outcome
+                // (no manual reload or clip switch needed).
+                await refreshVerticalPanelFromOutcome(cleanId, cNum);
                 try { showToast('Part ' + cNum + ' merged both formats'); } catch (eT) {}
             } catch (e) {
                 setOneButtonProgress(cNum, null);
@@ -1773,6 +1785,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             const chInfo = lfTimelineIndex?.chapters?.find(c => c.clip_num === cNum);
             if (chInfo && chInfo.openable === false) return;
             lfActiveClipNum = cNum;
+            try { beatsRememberClip(beatsEpisode(), cNum); } catch (eRc) {}
             renderLfChapterStrip();
             applyPlaybackSource();
 
@@ -2322,6 +2335,21 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                     }
                 }
             } catch (e) {}
+            try {
+                // Issue 275: reattach a render_both group still running for
+                // the active clip; when it lands, refresh the panel from
+                // the outcome (reload restores, not just resumes).
+                const activeClip = normClipNum(lfActiveClipNum);
+                const rRes = await fetch(`/api/beats/render_both_status?ep=${encodeURIComponent(cleanId)}&clip_num=${activeClip}`);
+                if (rRes.ok) {
+                    const rData = await rRes.json();
+                    if (rData && rData.active && rData.group) {
+                        awaitRenderBothGroup(rData.group, activeClip).then(
+                            function () { refreshVerticalPanelFromOutcome(cleanId, activeClip); },
+                            function () {});
+                    }
+                }
+            } catch (e) {}
         }
 
 
@@ -2415,6 +2443,34 @@ function beatsEpisode() {
     const inp = document.getElementById('beats-ep');
     if (q && inp && !inp.dataset.touched) inp.value = q;
     return ((inp && inp.value) || q || '248').replace('.md', '').replace(/^_/, '') || '248';
+}
+function beatsStoredClipMap() {
+    // Issue 275: last active clip per episode (a plain refresh keeps the
+    // clip instead of resetting to P1). Guarded — storage may throw.
+    try {
+        const raw = localStorage.getItem('ddma-beats-clip');
+        const obj = raw ? JSON.parse(raw) : {};
+        return (obj && typeof obj === 'object') ? obj : {};
+    } catch (eS) { return {}; }
+}
+function beatsRememberClip(ep, cNum) {
+    try {
+        const m = beatsStoredClipMap();
+        m[String(ep)] = normClipNum(cNum);
+        localStorage.setItem('ddma-beats-clip', JSON.stringify(m));
+    } catch (eS) {}
+}
+async function refreshVerticalPanelFromOutcome(ep, cNum) {
+    // Issue 275: refresh the vertical panel for the still-active clip
+    // from the fresh merge outcome (pipeline finish or reattached group).
+    try {
+        if (normClipNum(lfActiveClipNum) !== normClipNum(cNum)) return;
+        const sres = await fetch('/api/beats/storyboard?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum + '&auto_merge=0');
+        const sdata = await sres.json();
+        if (sres.ok && sdata && sdata.success !== false) {
+            refreshVerticalPlayer(ep, cNum, sdata.merge_status || null);
+        }
+    } catch (eV) {}
 }
 function showToast(msg, durationMs) {
     const c = document.getElementById('beats-toast-container');

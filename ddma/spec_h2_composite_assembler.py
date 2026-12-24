@@ -1909,30 +1909,37 @@ def clip_hidden_from_longform(clip):
 
 # --------------------------------------------------------------------------
 # 6. Vertical longform per-clip composite (Spec H2 XXX, Issue 268).
-# 1080x1920 full-bleed stack, no captions/title/bridge/footer:
-#   y 0-240    host strip: the Cutroom Mosaic HostRibbon/MicShape events,
+# 1080x1920 full-bleed stack, no captions/title/bridge/footer.
+# Issue 275 top safe zone (phone hijack: TikTok search eats ~top 13%,
+# bottom 27% is caption/rail): the host strip sits BELOW the top 13%,
+# the Mosaic/TOC stack is compressed, and the TOC rows end above the
+# bottom 27% (the rows-only box keeps its 271 safe-zone geometry):
+#   y 0-250    black (top safe zone, nothing painted);
+#   y 250-490  host strip: the Cutroom Mosaic HostRibbon/MicShape events,
 #              same styles/assets/animation, recentered in the 240 strip;
-#   y 240-1008 Mosaic 1080x768: center crop of the 1080x1080 run;
-#   y 1008-1920 Manim TOC 1080x912 rows-only (same storyboard stages).
+#   y 490-1008 Mosaic 1080x518: center crop of the 1080x1080 run;
+#   y 1008-1920 Manim TOC 1080x912 rows-only (same storyboard stages,
+#              rows end above y=1402 per Issue 271).
 # Audio is the run audio, same seg target as the horizontal segment.
 # --------------------------------------------------------------------------
 VERT_W, VERT_H = 1080, 1920
+VERT_STRIP_Y0 = 250  # Issue 275: top safe zone (13% of 1920)
 VERT_STRIP_H = 240
-VERT_MOS_H = 768
+VERT_MOS_H = 518
 VERT_MANIM_H = 912
-VERT_MOS_Y = 240
+VERT_MOS_Y = VERT_STRIP_Y0 + VERT_STRIP_H
 VERT_MANIM_Y = 1008
-VERT_STRIP_RIBBON_Y = 118  # ribbon/mic recentered in the 240 strip
+VERT_STRIP_RIBBON_Y = VERT_STRIP_Y0 + 118  # ribbon/mic recentered in the shifted 240 strip
 VERT_MOS_CROP_DY = 156     # center-crop offset for 1080x1080 runs
 VERTICAL_SPEC = {
     "frame": (VERT_W, VERT_H),
-    "strip": {"y": 0, "h": VERT_STRIP_H, "source": "cutroom mosaic ribbon (ditto)"},
+    "strip": {"y": VERT_STRIP_Y0, "h": VERT_STRIP_H, "source": "cutroom mosaic ribbon (ditto)"},
     "mosaic": {"y": VERT_MOS_Y, "w": 1080, "h": VERT_MOS_H, "source": "run center crop"},
     "manim": {"y": VERT_MANIM_Y, "w": 1080, "h": VERT_MANIM_H, "source": "toc rows-only 1080x912"},
     "audio": "run audio, same seg target as horizontal",
     "overlays": "none (no captions, title, bridge, footer)",
 }
-VERTICAL_SIDECAR_VERSION = 1
+VERTICAL_SIDECAR_VERSION = 2  # Issue 275: top-safe-zone geometry (strip shifted below 13%, mosaic compressed)
 
 
 class VerticalUnsupported(Exception):
@@ -2001,7 +2008,8 @@ def vertical_strip_ass_text(duration_s):
     Same source as ddma.write_ass_file: identical HostRibbon/MicShape
     style lines, identical x positions (SATOSHA 420, SATOSHI 660, mic
     540), identical 0.8 s blink (0.48 on / 0.32 off). Only the y is
-    repositioned (ribbon/mic recentered in the 240 strip at frame top).
+    repositioned (ribbon/mic recentered in the 240 strip shifted below
+    the top 13% safe zone, Issue 275).
     Captions/footer deliberately absent: ribbon events only.
     """
     dur = max(0.5, float(duration_s or 0.0))
@@ -2057,11 +2065,13 @@ def vertical_segment_filter(strip_end_s=None):
     """Filter graph for the 1080x1920 vertical stack (Issue 268).
 
     Inputs: [0:v]/[0:a] run, [1:v] vertical TOC 1080x912. Base black
-    canvas; Mosaic center-cropped to 1080x768 at y=240; TOC at y=1008;
-    ribbon ASS (strip file) burned over the full frame. Audio: run audio.
+    canvas; Mosaic center-cropped to 1080x518 at y=490 (Issue 275 top
+    safe zone: strip below 13%, mosaic compressed); TOC at y=1008 with
+    rows above the bottom-27% hijack (Issue 271); ribbon ASS (strip file)
+    burned over the full frame. Audio: run audio.
     """
     return (
-        "[0:v]scale=1080:-2,crop=1080:768:(iw-1080)/2:(ih-768)/2,setsar=1,fps=30[mos];"
+        f"[0:v]scale=1080:-2,crop=1080:{VERT_MOS_H}:(iw-1080)/2:(ih-{VERT_MOS_H})/2,setsar=1,fps=30[mos];"
         "[1:v]setsar=1,fps=30[man];"
         f"color=c=black:s={VERT_W}x{VERT_H}:r=30:d=86400[base];"
         f"[base][mos]overlay=0:{VERT_MOS_Y}[bm];"

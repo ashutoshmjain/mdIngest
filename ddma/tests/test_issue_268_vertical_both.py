@@ -31,18 +31,24 @@ def _toc_stage(items, visible, bright, start=0.0, end=10.0, title="T"):
 
 class TestIssue268VerticalLayout(unittest.TestCase):
     def test_frame_contract_exact_stack(self):
+        # Issue 275 top safe zone: 250px black, strip 250-490, mosaic
+        # 490-1008 compressed, TOC box unchanged (rows end above 1402).
         self.assertEqual((H2.VERT_W, H2.VERT_H), (1080, 1920))
+        self.assertEqual(H2.VERT_STRIP_Y0, 250)
         self.assertEqual(H2.VERT_STRIP_H, 240)
-        self.assertEqual((H2.VERT_MOS_Y, H2.VERT_MOS_H), (240, 768))
+        self.assertEqual((H2.VERT_MOS_Y, H2.VERT_MOS_H), (490, 518))
         self.assertEqual((H2.VERT_MANIM_Y, H2.VERT_MANIM_H), (1008, 912))
-        self.assertEqual(H2.VERT_STRIP_H + H2.VERT_MOS_H + H2.VERT_MANIM_H,
-                         H2.VERT_H)
+        self.assertEqual(H2.VERT_STRIP_Y0 + H2.VERT_STRIP_H + H2.VERT_MOS_H
+                         + H2.VERT_MANIM_H, H2.VERT_H)
+        self.assertEqual(H2.VERT_STRIP_RIBBON_Y, 368)
+        self.assertEqual(H2.VERTICAL_SIDECAR_VERSION, 2)
 
     def test_filter_graph_boxes_and_audio(self):
         filt = H2.vertical_segment_filter()
         self.assertIn("s=1080x1920", filt)
-        self.assertIn("crop=1080:768", filt)
-        self.assertIn("overlay=0:240", filt)
+        self.assertIn("crop=1080:518", filt)
+        self.assertNotIn("crop=1080:768", filt)
+        self.assertIn("overlay=0:490", filt)
         self.assertIn("overlay=0:1008", filt)
         self.assertIn("subtitles=", filt)
         self.assertNotIn("karaoke", filt.lower())
@@ -86,7 +92,7 @@ class TestIssue268StripDitto(unittest.TestCase):
         self.assertIn("PlayResY: 1920", a)
         for x in ("pos(420,", "pos(660,", "pos(540,", "pos(475,", "pos(605,"):
             self.assertIn(x, a)
-        self.assertIn("pos(420,118)", a)
+        self.assertIn("pos(420,368)", a)  # Issue 275: ribbon in the strip below the top 13%
         self.assertIn("SATOSHA", a)
         self.assertIn("SATOSHI", a)
         self.assertNotIn("Style: Caption", a)
