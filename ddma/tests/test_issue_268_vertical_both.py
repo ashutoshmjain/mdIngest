@@ -119,11 +119,17 @@ class TestIssue268VerticalTocCodegen(unittest.TestCase):
         self.assertIn("Beta Row", code)
         self.assertIn("_vtoc_1", code)
         self.assertIn("scale_to_fit_width(7.0)", code)
-        # Issue 277: yellow highlighter on the active row (bright=1).
-        self.assertIn("SurroundingRectangle(_vtoc_1", code)
+        # Issue 278: translucent wash BEHIND the active row's white text.
+        self.assertIn("Rectangle(width=_vtoc_hw", code)
         self.assertIn(F.TOC_HIGHLIGHT_COLOR, code)
+        self.assertIn("fill_opacity=%s" % F.TOC_HIGHLIGHT_OPACITY, code)
+        self.assertLess(F.VERT_TOC_HIGHLIGHT_H, F.VERT_TOC_ROW_STEP)
+        self.assertNotIn('"#000000"', code)
+        self.assertLess(code.index("self.add(_vtoc_hl)"),
+                        code.index("FadeIn(VGroup("))
         for banned in ("_chrome_bottom", "deepDive podcast", "TOC footer",
-                       "_sent", "FadeIn(_sent", "karaoke", '"TOC"'):
+                       "_sent", "FadeIn(_sent", "karaoke", '"TOC"',
+                       "SurroundingRectangle("):
             self.assertNotIn(banned, code)
 
     def test_rows_fixed_positions_in_frame(self):
@@ -137,11 +143,10 @@ class TestIssue268VerticalTocCodegen(unittest.TestCase):
         self.assertEqual(ys, sorted(ys, reverse=True))
         self.assertLess(ys[0] - ys[-1], 2 * half_h)
 
-    def test_all_rows_visible_with_highlighter(self):
-        # Issue 277: every stage scene shows ALL rows from its first frame;
-        # the yellow highlighter marks the stage's active item (bright=0 ->
-        # row 0, bright=1 -> row 1). The old progressive reveal (future rows
-        # absent) is gone.
+    def test_all_rows_visible_with_wash_behind(self):
+        # Issue 278: every stage scene shows ALL rows from its first frame,
+        # ALL in white; the translucent wash sits BEHIND the stage's active
+        # item text (bright=0 -> row 0, bright=1 -> row 1).
         early = F.render_stage_manim_code_vertical_toc(
             _toc_stage(["One", "Two"], 1, 0), "VProbe", 10.0)
         late = F.render_stage_manim_code_vertical_toc(
@@ -152,11 +157,14 @@ class TestIssue268VerticalTocCodegen(unittest.TestCase):
             self.assertIn("One", code)
             self.assertIn("Two", code)
             self.assertIn("_vtoc_hl", code)
-            self.assertIn("SurroundingRectangle", code)
-        self.assertIn("_vtoc_hl = SurroundingRectangle(_vtoc_0", early)
-        self.assertIn("_vtoc_hl = SurroundingRectangle(_vtoc_1", late)
-        # active row black text, past rows dimmed, future rows normal
-        self.assertIn('color="#000000"', early)
+            self.assertIn("Rectangle(width=_vtoc_hw", code)
+            self.assertNotIn('"#000000"', code)
+            self.assertIn('color="#FFFFFF"', code)
+            self.assertLess(code.index("self.add(_vtoc_hl)"),
+                            code.index("FadeIn(VGroup("))
+        self.assertIn(".move_to(_vtoc_0.get_center())", early)
+        self.assertIn(".move_to(_vtoc_1.get_center())", late)
+        # past rows dimmed, future rows normal
         self.assertIn('color="#888888"', late)
         self.assertIn('color="#FFFFFF"', early)
 

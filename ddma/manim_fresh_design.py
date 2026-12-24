@@ -2442,8 +2442,12 @@ def render_tex_rows_svg(tex, out_dir, tag, fontsize=22):
     return out
 
 
-TOC_HIGHLIGHT_COLOR = "#F7D117"  # Issue 277: active TOC item marker (yellow box, black text).
-TOC_TEMPLATE_VERSION = 2  # Issue 277: rows-always-visible + yellow highlighter, no title/divider/footer.
+TOC_HIGHLIGHT_COLOR = "#8C7A2B"  # Issue 278: muted dark-gold wash.
+TOC_HIGHLIGHT_OPACITY = 0.5  # Issue 278: translucent — white text on top always reads.
+TOC_HIGHLIGHT_PAD_X = 0.6  # Issue 278: extra highlight width beyond the active row's text.
+TOC_HIGHLIGHT_H = 0.55  # Issue 278: horizontal wash height < 0.80 row step (bands never touch).
+VERT_TOC_HIGHLIGHT_H = 0.30  # Issue 278: vertical wash height < VERT_TOC_ROW_STEP 0.42.
+TOC_TEMPLATE_VERSION = 3  # Issue 278: highlight behind white text (was: opaque box + black text).
 
 
 def _timings(duration):
@@ -2504,12 +2508,16 @@ def _render_stage_body(stage, cls_name, duration):
         )
         return head_links
     if kind == "toc":
-        # Issue 277: rows-only, no title/divider/footer. ALL items are
-        # visible from the first frame of every stage scene; the yellow
-        # highlighter sits on the stage's active item (past items dimmed
-        # but readable, future items normal). The highlighter moves at
-        # the stage boundaries because each stage draws its own active
-        # item. Timing still follows the stage boundaries.
+        # Issue 278: rows-only, no title/divider/footer. ALL items are
+        # visible from the first frame of every stage scene, ALL in white.
+        # The active item carries a translucent muted-gold wash DRAWN BEHIND
+        # the text (added first, so white text always stays on top — an
+        # opaque bar over text, or black text under a bar, misreads on the
+        # black canvas). Past items are dimmed but readable, future items
+        # normal. The wash height is fixed below the 0.80 row step so bands
+        # never touch neighboring rows. The wash moves at the stage
+        # boundaries because each stage draws its own active item. Timing
+        # still follows the stage boundaries.
         items = [str(x) for x in (visual.get("items") or [])][:6]
         try:
             bright = int(visual.get("toc_bright", -1))
@@ -2522,9 +2530,7 @@ def _render_stage_body(stage, cls_name, duration):
         ]
         _ty = 2.20
         for _i in range(len(items)):
-            if _i == bright:
-                _col = "#000000"
-            elif _i < bright:
+            if bright >= 0 and _i < bright:
                 _col = "#888888"
             else:
                 _col = "#FFFFFF"
@@ -2535,13 +2541,15 @@ def _render_stage_body(stage, cls_name, duration):
         _all_ids = ["_toc_%d" % i for i in range(len(items))]
         if len(items) > 0 and bright >= 0:
             parts.append(
-                f'    _toc_hl = SurroundingRectangle(_toc_{bright}, color="{TOC_HIGHLIGHT_COLOR}", '
-                f'fill_color="{TOC_HIGHLIGHT_COLOR}", fill_opacity=1.0, buff=0.15)\n')
-            _all_ids = _all_ids + ["_toc_hl"]
-            parts.append('    self.add(%s)\n' % ", ".join(["_toc_%d" % i for i in range(len(items))]))
-            parts.append(f'    self.play(FadeIn(_toc_hl), run_time={t_enter})\n')
-            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_build})\n')
-            parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
+                f'    _toc_hw = _toc_{bright}.width + {TOC_HIGHLIGHT_PAD_X}\n'
+                f'    _toc_hl = Rectangle(width=_toc_hw, height={TOC_HIGHLIGHT_H}, color="{TOC_HIGHLIGHT_COLOR}", '
+                f'fill_color="{TOC_HIGHLIGHT_COLOR}", fill_opacity={TOC_HIGHLIGHT_OPACITY}, stroke_width=0)'
+                f'.move_to(_toc_{bright}.get_center())\n')
+            _hl_ids = _all_ids + ["_toc_hl"]
+            parts.append('    self.add(_toc_hl)\n')
+            parts.append(f'    self.play(FadeIn(VGroup({", ".join(_all_ids)})), run_time={t_enter})\n')
+            parts.append(f'    self.play(VGroup({", ".join(_hl_ids)}).animate.scale(1.015), run_time={t_build})\n')
+            parts.append(f'    self.play(VGroup({", ".join(_hl_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
         elif len(items) > 0:
             parts.append('    self.add(%s)\n' % ", ".join(_all_ids))
             parts.append(f'    self.play(VGroup({", ".join(_all_ids)}).animate.scale(1.015), run_time={t_enter + t_build})\n')
@@ -2741,9 +2749,9 @@ def render_stage_manim_code(stage, cls_name, duration):
 # --------------------------------------------------------------------------
 # Issue 268: vertical longform Manim pane (1080x912 TOC rows only).
 # Same storyboard stages drive both formats; this template draws only the
-# TOC rows (no title, no chrome, no footer) in a 1080x912 frame. Issue 277:
-# ALL rows are visible from the first frame; the yellow highlighter marks
-# the stage's active item (past dimmed, future normal).
+# TOC rows (no title, no chrome, no footer) in a 1080x912 frame. Issue 278:
+# ALL rows white from the first frame; a translucent muted-gold wash drawn
+# BEHIND the active row's text (past dimmed, future normal).
 # --------------------------------------------------------------------------
 VERT_TOC_W = 1080
 VERT_TOC_H = 912
@@ -2761,12 +2769,15 @@ VERT_TOC_FONT_SIZE = 20
 def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
     """Deterministic rows-only TOC Manim code for one stage (Issue 268).
 
-    Issue 277: ALL rows are visible from the first frame of every stage
-    scene; the yellow highlighter marks the stage's active item (past
-    items dimmed but readable, future items normal). Row positions are
-    unchanged (vertical safe zone preserved). No title, chrome, footer,
-    or captions. Issue 271: rows are compressed into the safe zone
-    above the bottom-27% platform hijack (see VERT_TOC_* constants).
+    Issue 278: ALL rows are visible from the first frame of every stage
+    scene, ALL in white; the active item carries a translucent muted-gold
+    wash DRAWN BEHIND the text (added first, so white text always stays
+    on top). Past items dimmed but readable, future items normal. The
+    wash height is fixed below VERT_TOC_ROW_STEP so bands never touch
+    neighboring rows. Row positions are unchanged (vertical safe zone
+    preserved). No title, chrome, footer, or captions. Issue 271: rows
+    are compressed into the safe zone above the bottom-27% platform
+    hijack (see VERT_TOC_* constants).
     """
     visual = stage.get("visual") or {}
     items = [str(x) for x in (visual.get("items") or [])][:VERT_TOC_MAX_ROWS]
@@ -2780,9 +2791,7 @@ def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
     parts = [f"class {cls_name}(Scene):\n    def construct(self):\n"]
     _vy = VERT_TOC_TOP_Y
     for _i in range(len(items)):
-        if _i == bright:
-            _col = "#000000"
-        elif bright >= 0 and _i < bright:
+        if bright >= 0 and _i < bright:
             _col = "#888888"
         else:
             _col = "#FFFFFF"
@@ -2793,11 +2802,13 @@ def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
     _all_ids = ["_vtoc_%d" % i for i in range(len(items))]
     if len(items) > 0 and bright >= 0:
         parts.append(
-            f'    _vtoc_hl = SurroundingRectangle(_vtoc_{bright}, color="{TOC_HIGHLIGHT_COLOR}", '
-            f'fill_color="{TOC_HIGHLIGHT_COLOR}", fill_opacity=1.0, buff=0.15)\n')
+            f'    _vtoc_hw = _vtoc_{bright}.width + {TOC_HIGHLIGHT_PAD_X}\n'
+            f'    _vtoc_hl = Rectangle(width=_vtoc_hw, height={VERT_TOC_HIGHLIGHT_H}, color="{TOC_HIGHLIGHT_COLOR}", '
+            f'fill_color="{TOC_HIGHLIGHT_COLOR}", fill_opacity={TOC_HIGHLIGHT_OPACITY}, stroke_width=0)'
+            f'.move_to(_vtoc_{bright}.get_center())\n')
         _hl_ids = _all_ids + ["_vtoc_hl"]
-        parts.append('    self.add(%s)\n' % ", ".join(_all_ids))
-        parts.append(f'    self.play(FadeIn(_vtoc_hl), run_time={t_enter})\n')
+        parts.append('    self.add(_vtoc_hl)\n')
+        parts.append(f'    self.play(FadeIn(VGroup({", ".join(_all_ids)})), run_time={t_enter})\n')
         parts.append(f'    self.play(VGroup({", ".join(_hl_ids)}).animate.scale(1.015), run_time={t_build})\n')
         parts.append(f'    self.play(VGroup({", ".join(_hl_ids)}).animate.scale(1 / 1.015), run_time={t_hold})\n')
     elif len(items) > 0:

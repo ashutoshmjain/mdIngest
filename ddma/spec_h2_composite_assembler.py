@@ -1192,7 +1192,9 @@ def _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
                 import manim_fresh_design as _fresh277
                 fp["toc_template"] = int(_fresh277.TOC_TEMPLATE_VERSION)
             except Exception:
-                fp["toc_template"] = 2
+                # No version available: leave the key off rather than stamp
+                # a hardcoded stale one.
+                pass
     except Exception:
         pass
     try:

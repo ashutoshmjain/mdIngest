@@ -30,23 +30,31 @@ config.frame_rate = 30
 class PedagogicalBaseScene(Scene):
     archetype_label = ""
     credits_label = "DEEP DIVE PODCAST"
+    # Issue 278: fresh-kind scenes (H2 fresh-cast) never draw the footer —
+    # the render wrapper sets draw_footer = False for them (the wrapper
+    # re-adds this base at render time, which is how the 277 removal was
+    # missed). Retired archetype scenes keep the legacy footer.
+    draw_footer = True
 
     def setup(self):
         super().setup()
         self.camera.background_color = "#000000"
-        
+
+        if not self.draw_footer:
+            return
+
         # Bottom footer bar with archetype and podcast credits
         footer_line = Line(LEFT * 3.5, RIGHT * 3.5, color="#FFFFFF", stroke_width=1.5).move_to(DOWN * 3.35)
         footer_line.set_opacity(0.4)
-        
+
         left_text = Text(self.archetype_label, font="Arial", weight=BOLD, font_size=11, color="#FFFFFF")
         left_text.set_opacity(0.65)
         left_text.next_to(footer_line, DOWN, buff=0.12).to_edge(LEFT, buff=0.55)
-        
+
         right_text = Text(self.credits_label, font="Arial", weight=NORMAL, font_size=11, color="#FFFFFF")
         right_text.set_opacity(0.65)
         right_text.next_to(footer_line, DOWN, buff=0.12).to_edge(RIGHT, buff=0.55)
-        
+
         self.add(footer_line, left_text, right_text)
 """
 
@@ -720,6 +728,25 @@ class {scene_class_name}(Scene):
     return normalize_bottom_title(code)
 
 
+def _wrap_scene_with_base(code, cls_name, sc, ep_label):
+    """Rebase a scene class onto PedagogicalBaseScene with its labels.
+
+    Issue 278: fresh-kind (H2 fresh-cast) scenes get draw_footer = False —
+    the base-class wrapper re-adds the footer at render time, which is
+    where the 277 fresh-template removal was missed. Retired archetype
+    scenes keep the legacy footer (Cutroom baseline path untouched).
+    """
+    arch_clean = str((sc or {}).get("footer_label") or (sc or {}).get("archetype", "")).replace("_", " ").upper()
+    if f"class {cls_name}(Scene):" in code:
+        _fresh_kind = str((sc or {}).get("kind") or "").lower() in FRESH_STAGE_KINDS
+        _footer_flag = "\n    draw_footer = False" if _fresh_kind else ""
+        code = code.replace(
+            f"class {cls_name}(Scene):",
+            f"class {cls_name}(PedagogicalBaseScene):\n    archetype_label = \"{arch_clean}\"\n    credits_label = \"{ep_label}\"{_footer_flag}"
+        )
+    return code
+
+
 def render_manim_infographic_mp4(
     scenes: List[Dict[str, Any]],
     audio_path: str,
@@ -731,7 +758,8 @@ def render_manim_infographic_mp4(
 ) -> str:
     """
     Compile full Manim educational script, render 740x740 pure white-on-black MP4 scenes, and mux audio.
-    Includes footer bar with archetype name and podcast credits.
+    Retired archetype scenes include the footer bar with archetype name and
+    podcast credits; fresh-kind (H2) scenes set draw_footer = False (Issue 278).
     """
     if not episode_num:
         base = os.path.basename(out_mp4_path)
@@ -770,12 +798,9 @@ def render_manim_infographic_mp4(
         sc_dur = max(1.0, float(sc.get("end", 0.0)) - float(sc.get("start", 0.0)))
         code = generate_manim_scene_python(sc, cls_name, sc_dur)
 
-        arch_clean = str(sc.get("footer_label") or sc.get("archetype", "")).replace("_", " ").upper()
-        if f"class {cls_name}(Scene):" in code:
-            code = code.replace(
-                f"class {cls_name}(Scene):",
-                f"class {cls_name}(PedagogicalBaseScene):\n    archetype_label = \"{arch_clean}\"\n    credits_label = \"{ep_label}\""
-            )
+        code = _wrap_scene_with_base(code, cls_name, sc, ep_label)
+        assert "draw_footer = False" in code or str(sc.get("kind") or "").lower() not in FRESH_STAGE_KINDS, \
+            "fresh-kind scene must opt out of the base-class footer"
 
         script_lines.append(code)
 

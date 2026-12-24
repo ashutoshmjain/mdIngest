@@ -1,12 +1,15 @@
-"""Unit tests for Issue 277 (TOC highlighter + remove footers).
+"""Unit tests for Issue 278 (TOC highlight contrast + Manim footer remains).
 
 Pins: NO footer anywhere in the fresh Manim templates (no title bar,
 no divider, no archetype label, no ``deepDive podcast`` credit) for
-every kind; the TOC pane is rows-only with ALL items visible from the
-first frame and a yellow highlighter (SurroundingRectangle) on the
-active item; the longform filter graph carries no drawtext; every
-stage still shows its content as before (sentences stay absent per
-Issue 163 except the diagram artifact text per Issue 266).
+every kind — AND no footer re-added by the render wrapper
+(PedagogicalBaseScene draws it only for retired archetype scenes);
+the TOC pane is rows-only with ALL items visible from the first frame,
+ALL in white, the active item carrying a translucent muted-gold wash
+(Rectangle, fixed height below the row step) DRAWN BEHIND the text;
+the longform filter graph carries no drawtext; every stage still
+shows its content as before (sentences stay absent per Issue 163
+except the diagram artifact text per Issue 266).
 """
 import os
 import sys
@@ -55,20 +58,30 @@ class TestNoManimFooter(unittest.TestCase):
             compile(code, "probe", "exec")
             for banned in ("deepDive podcast", "_chrome_bottom", "_arch_l",
                            "_arch_r", "_btm", "TOC footer", "LINKS |",
-                           "SurroundingRectangle(_bt"):
+                           "SurroundingRectangle("):
                 self.assertNotIn(banned, code, kind)
 
-    def test_toc_rows_all_visible_with_highlighter(self):
+    def test_toc_rows_all_visible_with_wash_behind(self):
+        # Issue 278: all rows white; translucent wash BEHIND the active
+        # row's text (added before the rows fade in); fixed height below
+        # the 0.80 row step so bands never touch.
         code = F.render_stage_manim_code(
             toc_stage(["one", "two", "three"], 1), "ProbeT", 10.0)
         compile(code, "probe", "exec")
         for row in ("one", "two", "three"):
             self.assertIn(row, code)
-        self.assertIn("SurroundingRectangle(_toc_1", code)
+        self.assertIn("Rectangle(width=_toc_hw", code)
+        self.assertIn("height=%s" % F.TOC_HIGHLIGHT_H, code)
+        self.assertLess(F.TOC_HIGHLIGHT_H, 0.80)
+        self.assertIn('fill_opacity=%s' % F.TOC_HIGHLIGHT_OPACITY, code)
+        self.assertLess(F.TOC_HIGHLIGHT_OPACITY, 1.0)
         self.assertIn(F.TOC_HIGHLIGHT_COLOR, code)
-        self.assertIn('"#000000"', code)  # active row: black on yellow
+        self.assertNotIn('"#000000"', code)  # no black text anywhere
         self.assertIn('"#888888"', code)  # past row: dimmed
-        self.assertIn('"#FFFFFF"', code)  # future row: normal
+        self.assertIn('"#FFFFFF"', code)  # active + future rows: white
+        # Text on top: the wash is added BEFORE the rows fade in.
+        self.assertLess(code.index("self.add(_toc_hl)"),
+                        code.index("FadeIn(VGroup("))
 
     def test_toc_hold_stage_no_highlighter(self):
         code = F.render_stage_manim_code(
@@ -76,10 +89,31 @@ class TestNoManimFooter(unittest.TestCase):
         compile(code, "probe", "exec")
         self.assertIn("one", code)
         self.assertIn("two", code)
-        self.assertNotIn("SurroundingRectangle", code)
+        self.assertNotIn("_toc_hl", code)
+        self.assertNotIn("Rectangle(", code)
 
     def test_toc_template_version_bumped(self):
-        self.assertEqual(F.TOC_TEMPLATE_VERSION, 2)
+        self.assertEqual(F.TOC_TEMPLATE_VERSION, 3)
+
+    def test_render_wrapper_omits_footer_for_fresh_kinds(self):
+        # Issue 278: the render wrapper rebases every scene onto
+        # PedagogicalBaseScene — fresh-kind scenes must opt out of its
+        # footer (that wrapper is where the 277 removal was missed).
+        import manim_infographic_engine as E
+        base = "class ProbeScene(Scene):\n    def construct(self):\n        pass\n"
+        for kind in ("title", "formula", "diagram", "anchor", "links",
+                     "toc", "TOC"):
+            out = E._wrap_scene_with_base(
+                base, "ProbeScene", {"kind": kind}, "DEEP DIVE PODCAST")
+            self.assertIn("draw_footer = False", out, kind)
+            compile(out, "wrap", "exec")
+        # Retired archetype scenes keep the legacy footer.
+        out = E._wrap_scene_with_base(
+            base, "ProbeScene", {"kind": "balance_scale",
+                                 "archetype": "balance_scale"},
+            "DEEP DIVE PODCAST")
+        self.assertNotIn("draw_footer", out)
+        compile(out, "wrap", "exec")
 
     def test_sentence_on_pane_all_kinds(self):
         # Spec H2 XXIX (Issue 163): No spoken stage sentences (_sent) are
