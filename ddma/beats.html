@@ -1140,6 +1140,24 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 }
             }
         }
+        async function designPostError(res) {
+            // Issue 274: name the server's reason (persistent + copyable
+            // downstream via showDrmMessage) instead of a bare HTTP status.
+            const ctype = (res && res.headers && res.headers.get('content-type')) || '';
+            let reason = '';
+            try {
+                if (String(ctype).indexOf('application/json') >= 0) {
+                    const data = await res.json();
+                    reason = String((data && (data.error || data.message)) || '');
+                } else {
+                    reason = (await res.text()).slice(0, 300);
+                }
+            } catch (eB) { reason = ''; }
+            const msg = 'design refused (HTTP ' + (res ? res.status : '?') + ')' +
+                (reason ? ': ' + reason
+                        : ' — no reason returned; restart the Beats server from the current tree, then retry');
+            return new Error(msg);
+        }
         async function designRenderMerge() {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
@@ -1161,10 +1179,12 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body)
                 });
+                // Issue 274: any non-OK design POST surfaces the server's
+                // reason (pre-check refusal, formula preflight, or HTML from
+                // a proxy) — never a bare status.
+                if (!res1.ok) throw await designPostError(res1);
                 const ctype1 = res1.headers.get('content-type') || '';
-                if (!res1.ok || ctype1.indexOf('application/json') < 0) {
-                    throw new Error('design HTTP ' + res1.status);
-                }
+                if (ctype1.indexOf('application/json') < 0) throw await designPostError(res1);
                 const data1 = await res1.json();
                 if (!data1.success) throw new Error(data1.error || 'design refused');
                 showToast('Pipeline started for Part ' + cNum + ': design, then render, then merge.');
