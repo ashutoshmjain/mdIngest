@@ -5863,8 +5863,21 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     # (precision, disk-cached — fast when unchanged) and the
                     # real intro offset, so the persisted excision removes
                     # what the user heard. Nothing maps silently.
+                    # Issue 279: transcript words bound the tail walk (tail
+                    # bleed); missing transcript keeps pre-279 behavior.
+                    _ep_acc_279 = str(project_id).replace("episode_", "")
+                    try:
+                        _hub_acc_279 = resolve_dd_hub_root()
+                    except Exception:
+                        _hub_acc_279 = None
+                    try:
+                        _fw_acc_279, _ = _dw.load_episode_transcript_words(
+                            _ep_acc_279, ddma_dir=str(DDMA_DIR), dd_hub_root=_hub_acc_279)
+                    except Exception:
+                        _fw_acc_279 = []
                     wf_map = _dw.build_mux_timeline_and_waveforms(
-                        audio_file, target_clip, pad_s=0.5, num_bins=16, run_precision=True
+                        audio_file, target_clip, pad_s=0.5, num_bins=16, run_precision=True,
+                        following_words=_fw_acc_279 or None,
                     )
                     out_segs = wf_map.get("segments") or []
                     intro_d = float(wf_map.get("intro_duration") or 1.7)
@@ -7202,9 +7215,25 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if not clip:
                     raise ValueError(f"Clip {clip_num} not found in canonical plan.")
                 import draft_waveform as _dw
+                # Issue 279: episode transcript words for the transcript-guard
+                # clamp (tail bleed) and the tail-context preview extension.
+                # A missing/unreadable transcript keeps pre-279 behavior —
+                # never a substituted source, never a failure.
+                _ep_num_279 = str(project_id).replace("episode_", "")
+                try:
+                    _hub_root_279 = resolve_dd_hub_root()
+                except Exception:
+                    _hub_root_279 = None
+                try:
+                    _transcript_words_279, _transcript_src_279 = _dw.load_episode_transcript_words(
+                        _ep_num_279, ddma_dir=str(DDMA_DIR), dd_hub_root=_hub_root_279)
+                except Exception:
+                    _transcript_words_279, _transcript_src_279 = [], "loader error"
                 payload = _dw.build_mux_timeline_and_waveforms(
-                    audio_file, clip, pad_s=2.5, num_bins=480, run_precision=run_prec
+                    audio_file, clip, pad_s=2.5, num_bins=480, run_precision=run_prec,
+                    following_words=_transcript_words_279 or None,
                 )
+                payload["transcript_source"] = _transcript_src_279
                 # Issue 265: precision guard summary (per-segment cut vs
                 # stored + warnings) rides the payload — persistent
                 # (re-fetchable on dialog open) and copyable, never log-only.
@@ -7231,7 +7260,33 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                                 "start": round(float(_w["start"]) + _ioff, 3),
                                 "end": round(float(_w.get("end", _w["start"])) + _ioff, 3),
                             })
-                payload["caption_words"] = _cap_words
+                # Issue 279: tail-context preview words — episode transcript
+                # words after the last captioned word ("realities." -> "clip",
+                # "4", ...), mapped to clip coordinates with the full trace.
+                # Without them a tail selection over voiced audio reports
+                # "no words - sound only". Never raises; unavailable pieces
+                # keep the pre-279 caption_words exactly.
+                _tail_words_279, _tail_trace_279 = [], {"available": False, "reason": "not attempted"}
+                try:
+                    _audio_segs_279 = [s for s in (payload.get("segments") or [])
+                                       if isinstance(s, dict) and s.get("type") == "audio"]
+                    if _audio_segs_279 and _cap_words and _transcript_words_279:
+                        _last_seg_279 = _audio_segs_279[-1]
+                        _guard_w_279 = ""
+                        try:
+                            _guard_w_279 = str((_last_seg_279.get("precision") or {}).get("guard_after") or "")
+                        except Exception:
+                            _guard_w_279 = ""
+                        _tail_words_279, _tail_trace_279 = _dw.build_tail_context_words(
+                            _cap_words, _transcript_words_279,
+                            _last_seg_279.get("stored_start"), _last_seg_279.get("stored_end"),
+                            guard_word=_guard_w_279)
+                except Exception as _e279:
+                    _tail_words_279, _tail_trace_279 = [], {
+                        "available": False, "reason": "tail build failed: %s" % str(_e279)[:120]}
+                _tail_trace_279["transcript_source"] = _transcript_src_279
+                payload["caption_words"] = _cap_words + _tail_words_279
+                payload["tail_context"] = _tail_trace_279
                 _persisted_exc = list(clip.get("excisions") or [])
                 payload["persisted_excisions"] = _persisted_exc
                 payload["persisted_removed_s"] = round(

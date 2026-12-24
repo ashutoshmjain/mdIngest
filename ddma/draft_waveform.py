@@ -8,6 +8,7 @@ whisper_precision (zero mhWaveEdit dependency).
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import subprocess
@@ -255,6 +256,191 @@ def _resolve_intro_duration_s(intro_duration_s, clip):
     return float(PACKAGING_BODY_OFFSET_S)
 
 
+def _norm_word_token(text):
+    return "".join(str(text or "").lower().split())
+
+
+def load_episode_transcript_words(ep, ddma_dir=None, dd_hub_root=None):
+    """Issue 279: episode-transcript [{word, start, end}] (episode time).
+
+    Hub-first candidate order (same as resolve_clip_caption_words): hub
+    episodes/<ep>/transcription.json, local projects/episode_<ep>/, local
+    docs/episodes/<ep>/. Parses faster-whisper JSON (segments[].words[]).
+    Returns (words, source_desc); ([], reason) on any failure — the caller
+    keeps the pre-279 behavior, never a substituted source.
+    """
+    ep_s = str(ep or "").strip()
+    cands = []
+    if dd_hub_root and ep_s:
+        cands.append(os.path.join(str(dd_hub_root), "episodes", ep_s, "transcription.json"))
+    if ddma_dir and ep_s:
+        cands.append(os.path.join(str(ddma_dir), "projects", "episode_%s" % ep_s, "transcription.json"))
+        cands.append(os.path.join(str(ddma_dir), "docs", "episodes", ep_s, "transcription.json"))
+    trans_path = next((p for p in cands if p and os.path.exists(p) and os.path.getsize(p) > 0), None)
+    if trans_path is None:
+        return [], "missing (no transcription.json at %d hub/local candidates)" % len(cands)
+    try:
+        with open(trans_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        return [], "unreadable (%s)" % str(e)[:80]
+    words = []
+    try:
+        for seg in (data.get("segments") if isinstance(data, dict) else []) or []:
+            for w in (seg.get("words") if isinstance(seg, dict) else []) or []:
+                if not isinstance(w, dict):
+                    continue
+                try:
+                    ws, we = float(w.get("start")), float(w.get("end"))
+                except (TypeError, ValueError):
+                    continue
+                wt = str(w.get("word") or w.get("text") or "").strip()
+                if wt:
+                    words.append({"word": wt, "start": ws, "end": we})
+    except Exception as e:
+        return [], "unparseable (%s)" % str(e)[:80]
+    if not words:
+        return [], "empty (no word timings in %s)" % os.path.basename(trans_path)
+    return words, "transcription.json:%s" % trans_path
+
+
+def select_following_words(transcript_words, seg_ep_start, seg_ep_end, last_token,
+                           limit_n=20, limit_s=6.0):
+    """Issue 279: words after the segment's last selected word (pure).
+
+    Anchors on the LAST transcript word matching last_token inside
+    [seg_ep_start-2, seg_ep_end+2], then returns up to limit_n following
+    words starting within limit_s of the anchor. Returns
+    (following, anchor) where anchor is {word, start, end, index} or None.
+    """
+    anchor = None
+    try:
+        lo = float(seg_ep_start) - 2.0
+        hi = float(seg_ep_end) + 2.0
+    except (TypeError, ValueError):
+        return [], None
+    want = _norm_word_token(last_token)
+    if not want:
+        return [], None
+    words = list(transcript_words or [])
+    for i, w in enumerate(words):
+        if not isinstance(w, dict):
+            continue
+        try:
+            ws = float(w.get("start"))
+        except (TypeError, ValueError):
+            continue
+        if lo <= ws <= hi and _norm_word_token(w.get("word")) == want:
+            try:
+                we = float(w.get("end"))
+            except (TypeError, ValueError):
+                we = ws
+            anchor = {"word": str(w.get("word") or ""), "start": ws, "end": we, "index": i}
+    if anchor is None:
+        return [], None
+    following = []
+    try:
+        cap = float(anchor["start"]) + float(limit_s)
+    except (TypeError, ValueError):
+        cap = None
+    for w in words[anchor["index"] + 1: anchor["index"] + 1 + int(limit_n)]:
+        if not isinstance(w, dict):
+            continue
+        try:
+            ws, we = float(w.get("start")), float(w.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if cap is not None and ws > cap + 0.001:
+            break
+        wt = str(w.get("word") or "").strip()
+        if wt:
+            following.append({"word": wt, "start": ws, "end": we})
+    return following, anchor
+
+
+def map_tail_words_to_clip(following, anchor_ep_end, anchor_clip_end, guard_word=""):
+    """Issue 279: episode-time tail words -> clip-video coordinates (pure).
+
+    clip_t = anchor_clip_end + (ep_t - anchor_ep_end): the tail extends the
+    compiled timeline linearly past the last captioned word. Rounds to ms.
+    The first word matching guard_word is flagged origin "guard", the rest
+    "tail".
+    """
+    try:
+        a_ep = float(anchor_ep_end)
+        a_cl = float(anchor_clip_end)
+    except (TypeError, ValueError):
+        return []
+    gw = _norm_word_token(guard_word)
+    out = []
+    for w in following or []:
+        try:
+            ws, we = float(w["start"]), float(w["end"])
+        except (TypeError, ValueError):
+            continue
+        wt = str(w.get("word") or "").strip()
+        if not wt:
+            continue
+        origin = "guard" if (gw and not out and _norm_word_token(wt) == gw) else "tail"
+        out.append({
+            "word": wt,
+            "ep_start": round(ws, 3), "ep_end": round(we, 3),
+            "start": round(a_cl + (ws - a_ep), 3),
+            "end": round(a_cl + (we - a_ep), 3),
+            "origin": origin,
+        })
+    return out
+
+
+def build_tail_context_words(caption_chunk_words, transcript_words, seg_ep_start,
+                             seg_ep_end, guard_word="", limit_n=20, limit_s=6.0):
+    """Issue 279: preview words past the last captioned word (pure composer).
+
+    caption_chunk_words: flat [{word, start, end}] in clip-video coords.
+    Returns (tail_words, trace) where tail_words carry clip start/end +
+    ep_start/ep_end + origin guard/tail, and trace records the full mapping
+    (clip timeline -> episode transcript) for Req 2. Unavailable pieces
+    return ([], {available: False, reason}) — never a substitution.
+    """
+    trace = {"available": False, "reason": "", "anchor_word": None,
+             "anchor_ep_end": None, "anchor_clip_end": None,
+             "seg_ep_span": None, "guard_word": str(guard_word or ""),
+             "count": 0}
+    try:
+        segs, sege = float(seg_ep_start), float(seg_ep_end)
+    except (TypeError, ValueError):
+        trace["reason"] = "unparseable segment span"
+        return [], trace
+    trace["seg_ep_span"] = [round(segs, 3), round(sege, 3)]
+    chunks = [w for w in (caption_chunk_words or [])
+              if isinstance(w, dict) and str(w.get("word") or "").strip()]
+    if not chunks:
+        trace["reason"] = "no captioned words to anchor on"
+        return [], trace
+    if not transcript_words:
+        trace["reason"] = "no transcript words"
+        return [], trace
+    last_cw = chunks[-1]
+    try:
+        anchor_clip_end = float(last_cw.get("end"))
+    except (TypeError, ValueError):
+        trace["reason"] = "unparseable anchor chunk end"
+        return [], trace
+    following, anchor = select_following_words(
+        transcript_words, segs, sege, last_cw.get("word"),
+        limit_n=limit_n, limit_s=limit_s)
+    if anchor is None:
+        trace["reason"] = "anchor word %r not in transcript span" % str(last_cw.get("word") or "")
+        return [], trace
+    trace.update({"available": True, "reason": "",
+                  "anchor_word": anchor["word"], "anchor_ep_end": anchor["end"],
+                  "anchor_clip_end": round(anchor_clip_end, 3)})
+    tail = map_tail_words_to_clip(following, anchor["end"], anchor_clip_end,
+                                  guard_word=guard_word)
+    trace["count"] = len(tail)
+    return tail, trace
+
+
 def build_mux_timeline_and_waveforms(
     audio_path: str,
     clip: Dict[str, Any],
@@ -263,6 +449,7 @@ def build_mux_timeline_and_waveforms(
     num_bins: int = 480,
     run_precision: bool = True,
     intro_duration_s: float = None,
+    following_words: Optional[list] = None,
 ) -> Dict[str, Any]:
     """Build the complete mux timeline + per-speech waveform + Issue 208 alignment.
 
@@ -270,6 +457,8 @@ def build_mux_timeline_and_waveforms(
       - middle 4 items (Audio 1 -> Music -> Audio 2 -> Music sting) = mux
       - all 6 items (Intro + mux + Outro) = Clip
     Speech has NO fades; music preserves segment-defined duration/fade-out/overlap.
+    following_words: optional episode-transcript words for the Issue 279
+    transcript-guard clamp (tail bleed); None keeps pre-279 cuts exactly.
     """
     import whisper_precision as wp  # local ddma module
 
@@ -299,7 +488,8 @@ def build_mux_timeline_and_waveforms(
                 if sel_toks:
                     try:
                         precision_data = wp.precision_bounds_for_segment(
-                            audio_path, s_start, s_end, text, cache=True
+                            audio_path, s_start, s_end, text, cache=True,
+                            following_words=following_words,
                         )
                     except Exception as e:
                         align_error = str(e)

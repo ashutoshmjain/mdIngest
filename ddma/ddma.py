@@ -1351,9 +1351,30 @@ def cut(
             if not skip_precision:
                 try:
                     import whisper_precision as _wp
+                    # Issue 279: episode transcript words bound the tail walk
+                    # so the mux end can never include the next clip's
+                    # announcement (transcript-guard; missing transcript keeps
+                    # pre-279 cuts exactly).
+                    _ep_279 = _episode_from_plan_path(plan_file) or ""
+                    try:
+                        import draft_waveform as _dw_279
+                        _hub_279 = resolve_dd_hub_root()
+                    except Exception:
+                        _dw_279, _hub_279 = None, None
+                    _following_279 = None
+                    if _dw_279 is not None and _ep_279:
+                        try:
+                            _following_279, _src_279 = _dw_279.load_episode_transcript_words(
+                                _ep_279, ddma_dir=os.getcwd(), dd_hub_root=_hub_279)
+                            if not _following_279:
+                                _following_279 = None
+                            else:
+                                print("precision(mux): transcript-guard source %s" % _src_279)
+                        except Exception:
+                            _following_279 = None
                     _adj, _rep, _wrn = _wp.apply_precision_to_segments(
                         segments, audio, progress_prefix=("cut", num),
-                        label="precision(mux)")
+                        label="precision(mux)", following_words=_following_279)
                     for _r in _rep:
                         print(_r)
                         typer.echo(_r)

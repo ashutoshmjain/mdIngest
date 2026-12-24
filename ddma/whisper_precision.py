@@ -231,7 +231,8 @@ def polish_in_gap(audio_path, bound, lo, hi):
 
 
 def polish_end_for_phoneme_tail(audio_path, whisper_end, guard_after_start=None,
-                                max_extend_s=0.30, guard_margin_s=0.020):
+                                max_extend_s=0.30, guard_margin_s=0.020,
+                                next_word_start=None, next_word_text=""):
     """Issue 226: Cheap local RMS energy tail polish strictly inside the post-word
     guard gap [whisper_end .. guard_after_start - guard_margin_s].
 
@@ -241,16 +242,42 @@ def polish_end_for_phoneme_tail(audio_path, whisper_end, guard_after_start=None,
     above noise floor inside the guard gap, then snaps to a nearby zero-crossing.
     Never crosses into guard_after_start. Runs in ~10-15ms (local 0.5s slice).
     Returns (cut_end, moved, note).
+
+    Issue 279: next_word_start/next_word_text carry the episode transcript's
+    next word onset (same time base as whisper_end). When no Whisper guard
+    exists, the transcript word acts as the guard — the walk can no longer
+    extend into the next clip's announcement (tail bleed). When a Whisper
+    guard exists, the tighter of the two bounds wins and the note names it.
     """
     import numpy as np
     f_end = float(whisper_end)
+    _nxt = None
+    if next_word_start is not None:
+        try:
+            _nxt = float(next_word_start)
+        except (TypeError, ValueError):
+            _nxt = None
     if guard_after_start is not None:
         hard_limit = float(guard_after_start) - float(guard_margin_s)
+        _guard_note = "whisper-guard"
+        if _nxt is not None and _nxt - float(guard_margin_s) < hard_limit - 0.001:
+            hard_limit = _nxt - float(guard_margin_s)
+            _guard_note = "transcript-guard %r (tighter than whisper guard)" % str(next_word_text or "")
+    elif _nxt is not None:
+        hard_limit = _nxt - float(guard_margin_s)
+        _guard_note = "transcript-guard %r (no whisper guard)" % str(next_word_text or "")
     else:
         hard_limit = f_end + float(max_extend_s)
+        _guard_note = ""
     search_limit = min(hard_limit, f_end + float(max_extend_s))
+    # Issue 279: name the binding guard explicitly (transcript guard only
+    # counts when it actually binds the walk, not when it sits far away).
+    _guard_binds = bool(_guard_note) and (hard_limit < f_end + float(max_extend_s) - 0.001)
     if search_limit <= f_end + 0.015:
-        return round(f_end, 3), False, "guard gap <= 15ms: kept Whisper end"
+        _note = "guard gap <= 15ms: kept Whisper end"
+        if _guard_binds:
+            _note += " [%s]" % _guard_note
+        return round(f_end, 3), False, _note
 
     sr = 16000
     pre_s = 0.15
@@ -321,20 +348,23 @@ def polish_end_for_phoneme_tail(audio_path, whisper_end, guard_after_start=None,
             audio_path, target_end, target_end, min(search_limit, target_end + 0.025)
         )
         final_end = round(min(search_limit, max(target_end, snapped)), 3)
-        return (
-            final_end,
-            True,
-            f"tail-rms polish +{final_end - f_end:.3f}s (ref={ref_db:.1f}dB, floor={floor_db:.1f}dB, thr={tail_db:.1f}dB)",
+        _tail_note = (
+            f"tail-rms polish +{final_end - f_end:.3f}s (ref={ref_db:.1f}dB, floor={floor_db:.1f}dB, thr={tail_db:.1f}dB)"
         )
+        if _guard_binds:
+            _tail_note += " [%s]" % _guard_note
+        return (final_end, True, _tail_note)
 
     # Even if no energy extended past f_end, polish cleanly in the gap without clipping
     return polish_in_gap(audio_path, f_end, f_end, search_limit)
 
 
-CACHE_VERSION = "v4-guard-wordless-pin"
-# v4 invalidates every v3 entry on purpose (Issue 265): v3 could pin a cut
-# INSIDE episode-wordless audio (guard-touch onset stretch). v3 cache files
-# simply miss the v4 key and are recomputed.
+CACHE_VERSION = "v5-transcript-tail-guard"
+# v5 invalidates every v4 entry on purpose (Issue 279): v4 could extend a
+# cut past the fresh end into the next clip's announcement when the Whisper
+# context missed the guard word (tail bleed). v4 cache files simply miss
+# the v5 key and are recomputed. The Draft clip signature keys on this
+# version, so stale -draft.mp4 caches rebuild too.
 
 def _disk_cache_key(audio_path, start, end, model_name, text):
     try:
@@ -407,9 +437,32 @@ def wordless_gap_has_speech(audio_path, gap_start, gap_end, threshold=0.03):
     return float(np.sqrt(np.mean(pcm * pcm))) >= float(threshold)
 
 
+def select_next_transcript_word(following_words, after_t):
+    """Issue 279: first episode-transcript word starting strictly after
+    after_t (episode time). Pure function over [{word, start, ...}].
+    Returns (word_text, start) or (None, None)."""
+    try:
+        aft = float(after_t)
+    except (TypeError, ValueError):
+        return None, None
+    best = None
+    for w in following_words or []:
+        if not isinstance(w, dict):
+            continue
+        try:
+            ws = float(w.get("start"))
+        except (TypeError, ValueError):
+            continue
+        if ws > aft + 0.001 and (best is None or ws < best[1]):
+            best = (str(w.get("word") or ""), ws)
+    if best is None:
+        return None, None
+    return best
+
+
 def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
                                  model_name=MODEL_DEFAULT, cache=True,
-                                 progress_key=None):
+                                 progress_key=None, following_words=None):
     """Whisper precision bounds for one mux-video speech segment.
 
     text = authoritative selected words (segment text). Returns a dict:
@@ -426,6 +479,10 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
     sel = selected_tokens(text)
     if not sel:
         raise LookupError("empty selected text: nothing to align")
+    # Issue 279: episode-transcript words after the segment, for the
+    # transcript-guard clamp (tail bleed). Pure selection here; the clamp
+    # itself happens in polish_end_for_phoneme_tail per branch below.
+    _following = list(following_words or []) if following_words else []
 
     def _prog(pct, stage):
         if progress_key is not None:
@@ -480,9 +537,19 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
             cut_start, moved, note = polish_in_gap(audio_path, f_start, lo, f_start)
             warnings.append("no guard word before selection (context edge)")
         start_note = note
+        # Issue 279: episode-transcript next word after the fresh end — the
+        # guard against tail bleed when the Whisper context missed the next
+        # word (or as a second opinion when it did not).
+        _nxt_word, _nxt_start = select_next_transcript_word(_following, f_end)
+        _transcript_guard = None
+        if _nxt_start is not None:
+            _transcript_guard = {"word": _nxt_word, "start": round(_nxt_start, 3)}
+        def _polish_end(_guard):
+            return polish_end_for_phoneme_tail(
+                audio_path, f_end, _guard,
+                next_word_start=_nxt_start, next_word_text=_nxt_word or "")
         if g_after_start is not None and f_end < g_after_start:
-            cut_end, moved_e, note_e = polish_end_for_phoneme_tail(
-                audio_path, f_end, g_after_start)
+            cut_end, moved_e, note_e = _polish_end(g_after_start)
         elif g_after_start is not None:
             # Issue 265 symmetric-end analysis: this branch keeps f_end
             # EXACTLY (no movement), so the cut cannot teleport into
@@ -494,10 +561,18 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
                 "no post-gap: kept Whisper end"
             warnings.append("selected end touches guard word %r"
                             % g_after.get("word"))
+            if _transcript_guard is not None and _nxt_start < g_after_start - 0.001:
+                warnings.append(
+                    "transcript next word %r at %.3f precedes whisper guard %r at %.3f "
+                    "(cut kept at fresh end; verify guard order)"
+                    % (_nxt_word, _nxt_start, g_after.get("word"), g_after_start))
         else:
-            cut_end, moved_e, note_e = polish_end_for_phoneme_tail(
-                audio_path, f_end, None)
+            cut_end, moved_e, note_e = _polish_end(None)
             warnings.append("no guard word after selection (context edge)")
+            if _transcript_guard is not None:
+                warnings.append(
+                    "transcript-guard %r at %.3f bounds the tail (no whisper guard)"
+                    % (_nxt_word, _nxt_start))
         end_note = note_e
         out = {
             "stored_start": s_start, "stored_end": s_end,
@@ -506,6 +581,7 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
             "guard_before_end": g_before_end,
             "guard_after": (g_after.get("word") if g_after else None),
             "guard_after_start": g_after_start,
+            "transcript_guard": _transcript_guard,
             "cut_start": cut_start, "cut_end": cut_end,
             "delta_start": round(f_start - s_start, 3),
             "delta_end": round(f_end - s_end, 3),
@@ -526,12 +602,16 @@ def precision_bounds_for_segment(audio_path, stored_start, stored_end, text,
 
 def apply_precision_to_segments(segments, audio_path, texts=None,
                                 model_name=MODEL_DEFAULT, cache=True,
-                                progress_prefix=None, label="precision"):
+                                progress_prefix=None, label="precision",
+                                following_words=None):
     """Apply Whisper precision bounds to every audio segment with text.
 
     segments: plan-style [{"type","start","end","text"...}] (episode time
     base, matching audio_path). texts: optional {seg_index: text} override
     (authoritative selected words) for segments whose own "text" is absent.
+    following_words: optional episode-transcript [{word,start,...}] used as
+    the transcript-guard against tail bleed (Issue 279); each segment picks
+    its own next word. None keeps the pre-279 behavior exactly.
     Returns (adjusted_segments, report_lines, warn_lines). Adjusted segments
     are copies with start/end replaced by gap-polished Whisper bounds.
     Segments without usable text keep stored bounds with a loud warning
@@ -560,7 +640,8 @@ def apply_precision_to_segments(segments, audio_path, texts=None,
         try:
             r = precision_bounds_for_segment(
                 audio_path, s_start, s_end, text,
-                model_name=model_name, cache=cache, progress_key=pkey)
+                model_name=model_name, cache=cache, progress_key=pkey,
+                following_words=following_words)
         except LookupError as e:
             warns.append("%s: seg %d ALIGNMENT FAILED (%s): stored bounds "
                          "kept (%.2f-%.2f)" % (label, i, e, s_start, s_end))
