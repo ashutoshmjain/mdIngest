@@ -44,18 +44,20 @@ class TestIssue275VerticalSafeZone(unittest.TestCase):
         import sys
         sys.path.insert(0, str(REPO_ROOT / "ddma"))
         import spec_h2_composite_assembler as H2
-        # Top safe zone: 250px black; strip 250-490; mosaic 490-1008
-        # compressed; TOC box 1008-1920 unchanged (rows end above 1402).
+        # Issue 281: strip 250-370; square mosaic 390-1110; TOC 1110-1498
+        # (rows end above the 22% notch, not 1402).
         self.assertEqual(H2.VERT_STRIP_Y0, 250)
-        self.assertEqual((H2.VERT_MOS_Y, H2.VERT_MOS_H), (490, 518))
-        self.assertEqual((H2.VERT_MANIM_Y, H2.VERT_MANIM_H), (1008, 912))
-        self.assertEqual(H2.VERT_STRIP_Y0 + H2.VERT_STRIP_H
-                         + H2.VERT_MOS_H + H2.VERT_MANIM_H, H2.VERT_H)
-        self.assertEqual(H2.VERTICAL_SIDECAR_VERSION, 2)
+        self.assertEqual(H2.VERT_STRIP_H, 120)
+        self.assertEqual((H2.VERT_MOS_X, H2.VERT_MOS_Y,
+                          H2.VERT_MOS_W, H2.VERT_MOS_H), (180, 390, 720, 720))
+        self.assertEqual((H2.VERT_MANIM_Y, H2.VERT_MANIM_H), (1110, 388))
+        self.assertEqual(H2.VERT_MANIM_Y + H2.VERT_MANIM_H, 1498)
+        self.assertEqual(H2.VERTICAL_SIDECAR_VERSION, 3)
         filt = H2.vertical_segment_filter()
-        self.assertIn("crop=1080:518", filt)
-        self.assertIn("overlay=0:490", filt)
-        self.assertIn("overlay=0:1008", filt)
+        self.assertIn("scale=720:720", filt)
+        self.assertNotIn("crop=1080:", filt)
+        self.assertIn("overlay=180:390", filt)
+        self.assertIn("overlay=0:1110", filt)
 
     def test_strip_below_top_hijack(self):
         import sys
@@ -71,10 +73,12 @@ class TestIssue275VerticalSafeZone(unittest.TestCase):
         sys.path.insert(0, str(REPO_ROOT / "ddma"))
         import spec_h2_composite_assembler as H2
         import manim_fresh_design as F
-        # Bottom 27% hijack: y >= 1402. Rows unchanged from the 271 proof.
-        self.assertEqual((H2.VERT_MANIM_Y, H2.VERT_MANIM_H), (1008, 912))
-        px_per_unit = H2.VERT_MANIM_H / 6.7556
-        safe_y = 3.3778 - (1920 * 0.73 - H2.VERT_MANIM_Y) / px_per_unit
+        # Issue 281: bottom 22% hijack (y >= 1498). Rows recomputed, still clear.
+        self.assertEqual((H2.VERT_MANIM_Y, H2.VERT_MANIM_H), (1110, 388))
+        frame_h = 8.0 * float(F.VERT_TOC_H) / 1080.0
+        px_per_unit = H2.VERT_MANIM_H / frame_h
+        notch_y = H2.VERT_H * 0.78
+        safe_y = frame_h / 2.0 - (notch_y - H2.VERT_MANIM_Y) / px_per_unit
         bottom_row = F.VERT_TOC_TOP_Y - (F.VERT_TOC_MAX_ROWS - 1) * F.VERT_TOC_ROW_STEP
         self.assertGreater(bottom_row - safe_y, 0.1)
 

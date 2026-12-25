@@ -93,7 +93,7 @@ class TestNoManimFooter(unittest.TestCase):
         self.assertNotIn("Rectangle(", code)
 
     def test_toc_template_version_bumped(self):
-        self.assertEqual(F.TOC_TEMPLATE_VERSION, 3)
+        self.assertEqual(F.TOC_TEMPLATE_VERSION, 4)  # Issue 281: 1080x388 pane + grey canvas
 
     def test_render_wrapper_omits_footer_for_fresh_kinds(self):
         # Issue 278: the render wrapper rebases every scene onto

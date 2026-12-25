@@ -65,7 +65,9 @@ HOST_STRIP_H = 120
 HOST_STRIP_LOOP_S = 3.0
 HOST_NAME_LEFT_X = 590    # SATOSHA center: above left-panel center
 HOST_NAME_RIGHT_X = 1330  # SATOSHI center: above right-panel center
-HOST_BG = (0, 0, 0)       # pure black, same as the rest of the screen
+HOST_BG = (0, 0, 0)       # strip video bg (baked into strip_249/250.mp4, still black;
+                        # Issue 281 notes the strip-vs-grey-chrome edge at y=120 as a known
+                        # remaining boundary — the strip loop has no in-repo generator)
 PANEL_SIZE = 740          # left Manim 740x740 + right Mosaic 740x740
 ART_POS = (220, 130)      # left pane overlay origin in the 1920x1080 frame (10px below host strip, Spec H2 XXIX)
 MOS_POS = (960, 130)      # right pane overlay origin (10px below host strip, Spec H2 XXIX)
@@ -588,17 +590,20 @@ def _is_stale_vertical_sidecar(sidecar, manim_p=None):
 def _verify_composite_segment_geometry(seg_path, seg_dur=None):
     """Read-only geometry verification for a 1920x1080 composite segment.
 
-    Issue 277: the frame carries NO footer — the chrome is pure black and
-    no per-clip center text is drawn. Proves two invariants with zero writes:
+    Issue 277: the frame carries NO footer — the chrome is a solid canvas
+    (Issue 281: MOSAIC_MATCH_BG #040404, was pure black) and no per-clip
+    center text is drawn. Proves two invariants with zero writes:
       1. Exact 1920x1080 dimensions (rejects 1080x1920 reels, 740x740 squares,
          or corrupt/non-video files).
-      2. Clean black lower frame: the former footer band (y=985..1009,
+      2. Clean canvas lower frame: the former footer band (y=985..1009,
          x=260..920) AND the gutter between the 740x740 Manim box (y<=870)
-         and that band (y=935..985, x=220..960) must both read black
-         (mean <= 2.0). A stale segment rendered with the old footer chrome
-         (rule line / labels / center text) fails here and requires a
-         re-merge — it is never adopted as fresh. An uncropped 1080x1920
-         vertical overlay at (220, 130) spills into the gutter, so displaced
+         and that band (y=935..985, x=220..960) must both read canvas grey
+         (mean <= 6.0 — covers both the old black chrome ~0 and the new
+         #040404 chrome ~4, plus encoder noise). A stale segment rendered
+         with the old footer chrome (rule line / labels / center text)
+         pushes the mean far above 6, fails here and requires a re-merge —
+         it is never adopted as fresh. An uncropped 1080x1920 vertical
+         overlay at (220, 130) spills into the gutter, so displaced
          segments are deterministically rejected.
 
     Cached in-process by (path, size, mtime_ns).
@@ -654,12 +659,12 @@ def _verify_composite_segment_geometry(seg_path, seg_dur=None):
             return res
         gutter_mean = sum(raw2) / float(len(raw2))
 
-        if lower_band_mean > 2.0:
-            res = (False, f"lower band non-black (mean={lower_band_mean:.1f} > 2.0 -- stale footer chrome, re-merge required)")
-        elif gutter_mean > 2.0:
-            res = (False, f"lower gutter non-black (mean={gutter_mean:.1f} > 2.0 -- displaced Manim)")
+        if lower_band_mean > 6.0:
+            res = (False, f"lower band off-canvas (mean={lower_band_mean:.1f} > 6.0 -- stale footer chrome, re-merge required)")
+        elif gutter_mean > 6.0:
+            res = (False, f"lower gutter off-canvas (mean={gutter_mean:.1f} > 6.0 -- displaced Manim)")
         else:
-            res = (True, f"1920x1080, lower frame black ({lower_band_mean:.1f}), gutter clean ({gutter_mean:.1f})")
+            res = (True, f"1920x1080, lower frame canvas ({lower_band_mean:.1f}), gutter clean ({gutter_mean:.1f})")
         _GEOMETRY_PROBE_CACHE[cache_key] = res
         return res
     except Exception as e:
@@ -1925,36 +1930,39 @@ def clip_hidden_from_longform(clip):
 # --------------------------------------------------------------------------
 # 6. Vertical longform per-clip composite (Spec H2 XXX, Issue 268).
 # 1080x1920 full-bleed stack, no captions/title/bridge/footer.
-# Issue 275 top safe zone (phone hijack: TikTok search eats ~top 13%,
-# bottom 27% is caption/rail): the host strip sits BELOW the top 13%,
-# the Mosaic/TOC stack is compressed, and the TOC rows end above the
-# bottom 27% (the rows-only box keeps its 271 safe-zone geometry):
-#   y 0-250    black (top safe zone, nothing painted);
-#   y 250-490  host strip: the Cutroom Mosaic HostRibbon/MicShape events,
-#              same styles/assets/animation, recentered in the 240 strip;
-#   y 490-1008 Mosaic 1080x518: center crop of the 1080x1080 run;
-#   y 1008-1920 Manim TOC 1080x912 rows-only (same storyboard stages,
-#              rows end above y=1402 per Issue 271).
+# Issue 275 top safe zone (phone hijack: TikTok search eats ~top 13%).
+# Issue 281: square Mosaic (no crop, full frame), compressed strip/TOC
+# spacing, bottom notch 27%->22% (rows end above y=1498, not y=1402):
+#   y 0-250    MOSAIC_MATCH_BG (top safe zone, nothing painted);
+#   y 250-370  host strip (compressed 240->120; ribbon/mic recentered);
+#   y 370-390  gap (host->Mosaic spacing spent on the square pane);
+#   y 390-1110 Mosaic 720x720: the 1080x1080 run scaled exact (no crop,
+#              no distortion, full frame); pillarbox n/a (exact fit);
+#   y 1110-1498 Manim TOC 1080x388 rows-only (same storyboard stages,
+#              rows end above y=1498 per the 22% notch).
 # Audio is the run audio, same seg target as the horizontal segment.
 # --------------------------------------------------------------------------
 VERT_W, VERT_H = 1080, 1920
 VERT_STRIP_Y0 = 250  # Issue 275: top safe zone (13% of 1920)
-VERT_STRIP_H = 240
-VERT_MOS_H = 518
-VERT_MANIM_H = 912
-VERT_MOS_Y = VERT_STRIP_Y0 + VERT_STRIP_H
-VERT_MANIM_Y = 1008
-VERT_STRIP_RIBBON_Y = VERT_STRIP_Y0 + 118  # ribbon/mic recentered in the shifted 240 strip
-VERT_MOS_CROP_DY = 156     # center-crop offset for 1080x1080 runs
+VERT_STRIP_H = 120  # Issue 281: compressed 240->120 (ribbon/mic recentered)
+VERT_MOS_GAP = 20  # Issue 281: host->Mosaic spacing spent on the square pane
+VERT_MOS_W = 720  # Issue 281: square pane (was 1080x518 center crop)
+VERT_MOS_H = 720
+VERT_MOS_X = (VERT_W - VERT_MOS_W) // 2  # centered (180)
+VERT_MOS_Y = VERT_STRIP_Y0 + VERT_STRIP_H + VERT_MOS_GAP  # 390
+VERT_MANIM_H = 388  # Issue 281: was 912 (TOC template renders 1080x388)
+VERT_MANIM_Y = VERT_MOS_Y + VERT_MOS_H  # 1110; ends 1498 = bottom-22% line
+VERT_STRIP_RIBBON_Y = VERT_STRIP_Y0 + 58  # ribbon/mic recentered in the 120 strip
 VERTICAL_SPEC = {
     "frame": (VERT_W, VERT_H),
     "strip": {"y": VERT_STRIP_Y0, "h": VERT_STRIP_H, "source": "cutroom mosaic ribbon (ditto)"},
-    "mosaic": {"y": VERT_MOS_Y, "w": 1080, "h": VERT_MOS_H, "source": "run center crop"},
-    "manim": {"y": VERT_MANIM_Y, "w": 1080, "h": VERT_MANIM_H, "source": "toc rows-only 1080x912"},
+    "mosaic": {"x": VERT_MOS_X, "y": VERT_MOS_Y, "w": VERT_MOS_W, "h": VERT_MOS_H,
+               "source": "run scaled exact, full frame, no crop"},
+    "manim": {"y": VERT_MANIM_Y, "w": 1080, "h": VERT_MANIM_H, "source": "toc rows-only 1080x388"},
     "audio": "run audio, same seg target as horizontal",
     "overlays": "none (no captions, title, bridge, footer)",
 }
-VERTICAL_SIDECAR_VERSION = 2  # Issue 275: top-safe-zone geometry (strip shifted below 13%, mosaic compressed)
+VERTICAL_SIDECAR_VERSION = 3  # Issue 281: square mosaic + 22% notch (was 2: top-safe-zone geometry)
 
 
 class VerticalUnsupported(Exception):
@@ -1986,7 +1994,7 @@ def resolve_existing_clip_vertical_path(ddma_dir, ep, clip_num, dd_hub_root=None
     return None
 
 
-def _vertical_toc_design_fingerprint(storyboard):
+def _vertical_toc_design_fingerprint(storyboard, canvas_bg=None):
     """Content hash of the TOC design + stages driving the vertical pane.
 
     Issue 271: the renderer layout (row geometry + font size) is part of
@@ -1997,6 +2005,9 @@ def _vertical_toc_design_fingerprint(storyboard):
     layout (253-2 re-render reused the v1 file). Issue 277: the TOC
     template version + highlighter color are part of the key too, so
     the rows-only + highlighter change invalidates cached TOC renders.
+    Issue 281: the Manim/stack canvas color is part of the key too, so a
+    black-canvas TOC render is never reused once the grey canvas lands.
+    canvas_bg overrides the module constant (test seam only).
     """
     import hashlib as _hl
     try:
@@ -2004,19 +2015,21 @@ def _vertical_toc_design_fingerprint(storyboard):
         layout = [_fresh.VERT_TOC_TOP_Y, _fresh.VERT_TOC_ROW_STEP,
                   _fresh.VERT_TOC_FONT_SIZE, _fresh.VERT_TOC_MAX_ROWS,
                   _fresh.TOC_TEMPLATE_VERSION, _fresh.TOC_HIGHLIGHT_COLOR]
+        bg = canvas_bg if canvas_bg is not None else _fresh.MOSAIC_MATCH_BG
     except Exception:
-        layout = None
+        layout, bg = None, canvas_bg
     try:
         stack = {"version": VERTICAL_SIDECAR_VERSION,
                  "strip_y0": VERT_STRIP_Y0, "strip_h": VERT_STRIP_H,
-                 "mos_y": VERT_MOS_Y, "mos_h": VERT_MOS_H,
+                 "mos_x": VERT_MOS_X, "mos_y": VERT_MOS_Y,
+                 "mos_w": VERT_MOS_W, "mos_h": VERT_MOS_H,
                  "manim_y": VERT_MANIM_Y, "manim_h": VERT_MANIM_H}
     except Exception:
         stack = None
     d = (storyboard or {}).get("design") or {}
     payload = {"kind": d.get("kind"), "title": d.get("title"),
                "toc_items": d.get("toc_items"), "toc_layout": layout,
-               "stack_geometry": stack,
+               "stack_geometry": stack, "canvas_bg": bg,
                "stages": (storyboard or {}).get("stages")}
     return _hl.sha256(json.dumps(payload, sort_keys=True,
                                  default=str).encode("utf-8")).hexdigest()
@@ -2048,8 +2061,8 @@ def vertical_strip_ass_text(duration_s):
     Same source as ddma.write_ass_file: identical HostRibbon/MicShape
     style lines, identical x positions (SATOSHA 420, SATOSHI 660, mic
     540), identical 0.8 s blink (0.48 on / 0.32 off). Only the y is
-    repositioned (ribbon/mic recentered in the 240 strip shifted below
-    the top 13% safe zone, Issue 275).
+    repositioned (ribbon/mic recentered in the 120 strip shifted below
+    the top 13% safe zone, Issue 275, compressed Issue 281).
     Captions/footer deliberately absent: ribbon events only.
     """
     dur = max(0.5, float(duration_s or 0.0))
@@ -2104,17 +2117,21 @@ def _ass_ts(t):
 def vertical_segment_filter(strip_end_s=None):
     """Filter graph for the 1080x1920 vertical stack (Issue 268).
 
-    Inputs: [0:v]/[0:a] run, [1:v] vertical TOC 1080x912. Base black
-    canvas; Mosaic center-cropped to 1080x518 at y=490 (Issue 275 top
-    safe zone: strip below 13%, mosaic compressed); TOC at y=1008 with
-    rows above the bottom-27% hijack (Issue 271); ribbon ASS (strip file)
-    burned over the full frame. Audio: run audio.
+    Inputs: [0:v]/[0:a] run, [1:v] vertical TOC 1080x388. Base canvas is
+    MOSAIC_MATCH_BG (Issue 281: sampled Mosaic artwork bg — the stack,
+    the TOC video and the Manim panes all share one grey, no seam);
+    square Mosaic scaled exact to 720x720 at x=180,y=390 (Issue 281: full
+    frame, no crop, no distortion); TOC at y=1110 with rows above the
+    bottom-22% hijack; ribbon ASS (strip file) burned over the full
+    frame. Audio: run audio.
     """
+    import manim_fresh_design as _fresh281
+    _bg = str(_fresh281.MOSAIC_MATCH_BG).replace("#", "0x")
     return (
-        f"[0:v]scale=1080:-2,crop=1080:{VERT_MOS_H}:(iw-1080)/2:(ih-{VERT_MOS_H})/2,setsar=1,fps=30[mos];"
+        f"[0:v]scale={VERT_MOS_W}:{VERT_MOS_H},setsar=1,fps=30[mos];"
         "[1:v]setsar=1,fps=30[man];"
-        f"color=c=black:s={VERT_W}x{VERT_H}:r=30:d=86400[base];"
-        f"[base][mos]overlay=0:{VERT_MOS_Y}[bm];"
+        f"color=c={_bg}:s={VERT_W}x{VERT_H}:r=30:d=86400[base];"
+        f"[base][mos]overlay={VERT_MOS_X}:{VERT_MOS_Y}[bm];"
         f"[bm][man]overlay=0:{VERT_MANIM_Y}[bv];"
         "[bv]subtitles='{strip_ass}'[v]"
     )
@@ -2235,10 +2252,11 @@ def merge_clip_vertical(ep, clip, total_clips, ddma_dir, dd_hub_root,
     except Exception:
         raise VerticalBuildError(
             f"vertical clip {c_num}: cannot probe run dims {_dims}")
-    if _rw != 1080 or _rh < VERT_MOS_H:
+    if _rw != _rh or min(_rw, _rh) < VERT_MOS_W:
         raise VerticalBuildError(
-            f"vertical clip {c_num}: run frame {(_rw, _rh)} cannot fill "
-            f"the 1080x{VERT_MOS_H} mosaic box")
+            f"vertical clip {c_num}: run frame {(_rw, _rh)} is not square "
+            f"(Issue 281: the {VERT_MOS_W}x{VERT_MOS_H} mosaic box shows the "
+            f"full frame with no crop — a non-square run would distort)")
     if storyboard is None:
         storyboard = _load_clip_storyboard(ddma_dir, ep, c_num)
     if not storyboard:

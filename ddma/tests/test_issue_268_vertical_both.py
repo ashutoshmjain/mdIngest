@@ -31,25 +31,28 @@ def _toc_stage(items, visible, bright, start=0.0, end=10.0, title="T"):
 
 class TestIssue268VerticalLayout(unittest.TestCase):
     def test_frame_contract_exact_stack(self):
-        # Issue 275 top safe zone: 250px black, strip 250-490, mosaic
-        # 490-1008 compressed, TOC box unchanged (rows end above 1402).
+        # Issue 281: strip 250-370 compressed, square mosaic 390-1110,
+        # TOC box 1110-1498 (rows end above the 22% notch at y=1498).
         self.assertEqual((H2.VERT_W, H2.VERT_H), (1080, 1920))
         self.assertEqual(H2.VERT_STRIP_Y0, 250)
-        self.assertEqual(H2.VERT_STRIP_H, 240)
-        self.assertEqual((H2.VERT_MOS_Y, H2.VERT_MOS_H), (490, 518))
-        self.assertEqual((H2.VERT_MANIM_Y, H2.VERT_MANIM_H), (1008, 912))
-        self.assertEqual(H2.VERT_STRIP_Y0 + H2.VERT_STRIP_H + H2.VERT_MOS_H
-                         + H2.VERT_MANIM_H, H2.VERT_H)
-        self.assertEqual(H2.VERT_STRIP_RIBBON_Y, 368)
-        self.assertEqual(H2.VERTICAL_SIDECAR_VERSION, 2)
+        self.assertEqual(H2.VERT_STRIP_H, 120)
+        self.assertEqual((H2.VERT_MOS_X, H2.VERT_MOS_Y,
+                          H2.VERT_MOS_W, H2.VERT_MOS_H), (180, 390, 720, 720))
+        self.assertEqual((H2.VERT_MANIM_Y, H2.VERT_MANIM_H), (1110, 388))
+        self.assertEqual(H2.VERT_STRIP_Y0 + H2.VERT_STRIP_H + H2.VERT_MOS_GAP,
+                         H2.VERT_MOS_Y)
+        self.assertEqual(H2.VERT_MOS_Y + H2.VERT_MOS_H, H2.VERT_MANIM_Y)
+        self.assertEqual(H2.VERT_MANIM_Y + H2.VERT_MANIM_H, 1498)
+        self.assertEqual(H2.VERT_STRIP_RIBBON_Y, 308)
+        self.assertEqual(H2.VERTICAL_SIDECAR_VERSION, 3)
 
     def test_filter_graph_boxes_and_audio(self):
         filt = H2.vertical_segment_filter()
         self.assertIn("s=1080x1920", filt)
-        self.assertIn("crop=1080:518", filt)
-        self.assertNotIn("crop=1080:768", filt)
-        self.assertIn("overlay=0:490", filt)
-        self.assertIn("overlay=0:1008", filt)
+        self.assertIn("scale=720:720", filt)
+        self.assertNotIn("crop=1080:", filt)
+        self.assertIn("overlay=180:390", filt)
+        self.assertIn("overlay=0:1110", filt)
         self.assertIn("subtitles=", filt)
         self.assertNotIn("karaoke", filt.lower())
         self.assertNotIn("drawtext", filt)
@@ -65,7 +68,7 @@ class TestIssue268VerticalLayout(unittest.TestCase):
         self.assertIn("0:a?", argv)
         self.assertIn("75.5", argv)
         self.assertTrue(sidecar.exists())
-        self.assertIn("overlay=0:1008", sidecar.read_text(encoding="utf-8"))
+        self.assertIn("overlay=0:1110", sidecar.read_text(encoding="utf-8"))
 
     def test_vertical_paths_never_clobber_horizontal(self):
         v = str(H2.canonical_clip_vertical_path("DD", "252", 10))
@@ -92,7 +95,7 @@ class TestIssue268StripDitto(unittest.TestCase):
         self.assertIn("PlayResY: 1920", a)
         for x in ("pos(420,", "pos(660,", "pos(540,", "pos(475,", "pos(605,"):
             self.assertIn(x, a)
-        self.assertIn("pos(420,368)", a)  # Issue 275: ribbon in the strip below the top 13%
+        self.assertIn("pos(420,308)", a)  # Issue 281: ribbon recentered in the compressed 120 strip
         self.assertIn("SATOSHA", a)
         self.assertIn("SATOSHI", a)
         self.assertNotIn("Style: Caption", a)
@@ -137,7 +140,7 @@ class TestIssue268VerticalTocCodegen(unittest.TestCase):
         code = F.render_stage_manim_code_vertical_toc(st, "VProbe", 10.0)
         ys = [float(y) for y in re.findall(r"move_to\(\[0, (-?\d+\.\d+), 0\]\)", code)]
         self.assertEqual(len(ys), 6)
-        half_h = (912.0 / 1080.0 * 8.0) / 2.0
+        half_h = (float(F.VERT_TOC_H) / 1080.0 * 8.0) / 2.0
         for y in ys:
             self.assertLess(abs(y), half_h)
         self.assertEqual(ys, sorted(ys, reverse=True))
@@ -171,8 +174,9 @@ class TestIssue268VerticalTocCodegen(unittest.TestCase):
     def test_vertical_header_geometry(self):
         import manim_infographic_engine as E
         self.assertIn("config.pixel_width = 1080", E.MANIM_VERTICAL_TOC_HEADER)
-        self.assertIn("config.pixel_height = 912", E.MANIM_VERTICAL_TOC_HEADER)
+        self.assertIn("config.pixel_height = 388", E.MANIM_VERTICAL_TOC_HEADER)
         self.assertIn("config.frame_width = 8.0", E.MANIM_VERTICAL_TOC_HEADER)
+        self.assertIn(F.MOSAIC_MATCH_BG, E.MANIM_VERTICAL_TOC_HEADER)
 
 
 class TestIssue268Refusals(unittest.TestCase):

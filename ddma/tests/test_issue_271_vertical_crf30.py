@@ -53,15 +53,17 @@ class TestIssue271Encode(unittest.TestCase):
 class TestIssue271SafeZone(unittest.TestCase):
     def test_constants(self):
         self.assertEqual(F.VERT_TOC_MAX_ROWS, 6)
-        self.assertEqual(F.VERT_TOC_TOP_Y, 2.75)
+        self.assertEqual(F.VERT_TOC_TOP_Y, 0.81)
         self.assertEqual(F.VERT_TOC_ROW_STEP, 0.42)
         self.assertEqual(F.VERT_TOC_FONT_SIZE, 20)
 
     def test_all_rows_clear_hijack(self):
-        # Manim box: 912px at final-frame y=1008..1920 (VERT_MANIM_Y/H).
-        # Hijack: bottom 27% -> y >= 1402. Manim y-units: frame 6.7556 high.
-        px_per_unit = H2.VERT_MANIM_H / 6.7556
-        safe_y = 3.3778 - (1920 * 0.73 - H2.VERT_MANIM_Y) / px_per_unit
+        # Manim box: VERT_MANIM_H px at final-frame y=VERT_MANIM_Y..
+        # (Issue 281: 388px at y=1110..1498). Hijack: bottom 22%.
+        frame_h = 8.0 * float(F.VERT_TOC_H) / 1080.0
+        px_per_unit = H2.VERT_MANIM_H / frame_h
+        notch_y = H2.VERT_H * 0.78
+        safe_y = frame_h / 2.0 - (notch_y - H2.VERT_MANIM_Y) / px_per_unit
         bottom_row = F.VERT_TOC_TOP_Y - (F.VERT_TOC_MAX_ROWS - 1) * F.VERT_TOC_ROW_STEP
         rows = [F.VERT_TOC_TOP_Y - i * F.VERT_TOC_ROW_STEP
                 for i in range(F.VERT_TOC_MAX_ROWS)]
@@ -82,7 +84,9 @@ class TestIssue271SafeZone(unittest.TestCase):
         self.assertIn("scale_to_fit_width(7.0)", code)
         ys = [float(y) for y in re.findall(r"move_to\(\[0, ([-\d.]+), 0\]\)", code)]
         self.assertEqual(len(ys), 6)
-        self.assertTrue(all(y > 0.46 for y in ys), ys)
+        half_h = (8.0 * float(F.VERT_TOC_H) / 1080.0) / 2.0
+        self.assertTrue(all(abs(y) < half_h for y in ys), ys)
+        self.assertEqual(ys[0], F.VERT_TOC_TOP_Y)
 
 
     def test_toc_fingerprint_covers_layout(self):

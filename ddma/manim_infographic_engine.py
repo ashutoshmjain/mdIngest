@@ -3,7 +3,7 @@ manim_infographic_engine.py - Elegant Manim Pedagogy Engine for DDMA Short Clips
 Renders 1080x1080 pure monochrome white-on-black vector animations based on Richard Feynman
 physical intuitions and Tristan Needham geometric transformations.
 Enforces the 15-second pacing rule, pure shining white vector aesthetics, zero color clutter,
-and seamless relay handoff transitions on a pure glossy black (#000000) canvas.
+and seamless relay handoff transitions on a MOSAIC_MATCH_BG (#040404) canvas (Issue 281).
 """
 
 import os
@@ -14,7 +14,11 @@ import tempfile
 import re
 from typing import List, Dict, Any, Optional
 
-# Manim Configuration for Native 740x740 / 1080x1080 Pure Glossy Black Viewport
+# Manim Configuration for Native 740x740 / 1080x1080 Viewport.
+# Issue 281: canvas is MOSAIC_MATCH_BG (#040404, sampled Mosaic artwork bg),
+# never pure black — the Mosaic pane lifts to dark grey on sparse scenes and
+# a black Manim canvas seamed against it. Same literal as
+# manim_fresh_design.MOSAIC_MATCH_BG (pinned by test_issue_281).
 MANIM_HEADER = """
 from manim import *
 
@@ -24,7 +28,7 @@ config.pixel_width = 740
 config.pixel_height = 740
 config.frame_width = 8.0
 config.frame_height = 8.0
-config.background_color = "#000000"
+config.background_color = "#040404"  # Issue 281: MOSAIC_MATCH_BG
 config.frame_rate = 30
 
 class PedagogicalBaseScene(Scene):
@@ -38,7 +42,7 @@ class PedagogicalBaseScene(Scene):
 
     def setup(self):
         super().setup()
-        self.camera.background_color = "#000000"
+        self.camera.background_color = "#040404"  # Issue 281: MOSAIC_MATCH_BG
 
         if not self.draw_footer:
             return
@@ -59,18 +63,19 @@ class PedagogicalBaseScene(Scene):
 """
 
 # Issue 268: Manim configuration for the vertical longform TOC pane
-# (1080x912 rows only). Same 8-unit frame width as the horizontal path so
-# row sizes match; no footer/chrome (the vertical stack carries none).
+# (1080x388 rows only, Issue 281: was 1080x912). Same 8-unit frame width as
+# the horizontal path so row sizes match; no footer/chrome (the vertical
+# stack carries none). Canvas is MOSAIC_MATCH_BG, same as every Manim pane.
 MANIM_VERTICAL_TOC_HEADER = """
 from manim import *
 
 CENTER = ORIGIN
 
 config.pixel_width = 1080
-config.pixel_height = 912
+config.pixel_height = 388  # Issue 281: TOC pane 1080x388 (square Mosaic takes the middle)
 config.frame_width = 8.0
-config.frame_height = 6.7556
-config.background_color = "#000000"
+config.frame_height = 2.8741  # Issue 281: 8.0 * 388/1080, units stay 135px/u
+config.background_color = "#040404"  # Issue 281: MOSAIC_MATCH_BG
 config.frame_rate = 30
 """
 
@@ -757,7 +762,7 @@ def render_manim_infographic_mp4(
     on_scene=None,
 ) -> str:
     """
-    Compile full Manim educational script, render 740x740 pure white-on-black MP4 scenes, and mux audio.
+    Compile full Manim educational script, render 740x740 white-on-MOSAIC_MATCH_BG MP4 scenes, and mux audio.
     Retired archetype scenes include the footer bar with archetype name and
     podcast credits; fresh-kind (H2) scenes set draw_footer = False (Issue 278).
     """
@@ -807,7 +812,7 @@ def render_manim_infographic_mp4(
     with open(python_script_path, "w", encoding="utf-8") as f:
         f.write("\n".join(script_lines))
 
-    print(f"[Manim Engine] Compiling {len(scenes)} scenes (pure white on #000000 black) via ManimCE...")
+    print(f"[Manim Engine] Compiling {len(scenes)} scenes (white on MOSAIC_MATCH_BG #040404) via ManimCE...")
     
     from venv_python import resolve_python as _resolve_python
     manim_py = _resolve_python(("manim",))
@@ -893,7 +898,7 @@ def render_manim_infographic_mp4(
     if proc_mux.returncode != 0:
         raise Exception(f"Final audio mux failed: {proc_mux.stderr}")
 
-    print(f"[Manim Engine] Successfully generated 1080x1080 pure monochrome infographic: {out_mp4_path}")
+    print(f"[Manim Engine] Successfully generated 740x740 Manim infographic: {out_mp4_path}")
     return out_mp4_path
 
 
@@ -904,12 +909,13 @@ def render_vertical_toc_mp4(
     fps: int = 30,
     on_scene=None,
 ) -> str:
-    """Render TOC stages as a silent 1080x912 rows-only Manim video.
+    """Render TOC stages as a silent 1080x388 rows-only Manim video.
 
     Issue 268: same storyboard stages drive both longform formats. Each
     stage shows its revealed TOC subset (rows add gradually, active row
     bright); no title, chrome, footer, or captions. Silent output — the
-    vertical stack carries the Mosaic run audio.
+    vertical stack carries the Mosaic run audio. Issue 281: pane is
+    1080x388 (was 1080x912); canvas is MOSAIC_MATCH_BG.
     """
     if duration is None or duration <= 0:
         duration = scenes[-1]["end"] if scenes else 60.0
@@ -932,7 +938,7 @@ def render_vertical_toc_mp4(
     with open(python_script_path, "w", encoding="utf-8") as f:
         f.write("\n".join(script_lines))
 
-    print(f"[Manim Engine] Compiling {len(scenes)} vertical TOC scenes (1080x912 rows-only) via ManimCE...")
+    print(f"[Manim Engine] Compiling {len(scenes)} vertical TOC scenes (1080x388 rows-only) via ManimCE...")
 
     from venv_python import resolve_python as _resolve_python
     manim_py = _resolve_python(("manim",))
@@ -996,10 +1002,11 @@ def render_vertical_toc_mp4(
     if proc.returncode != 0:
         raise Exception(f"Vertical TOC stitch failed: {proc.stderr}")
     dims = _vtoc_probe_dims(out_mp4_path)
-    if dims != (1080, 912):
+    want_dims = (_fresh.VERT_TOC_W, _fresh.VERT_TOC_H)  # Issue 281: 1080x388
+    if dims != want_dims:
         raise Exception(
-            f"Vertical TOC render has wrong frame {dims}, expected (1080, 912)")
-    print(f"[Manim Engine] Successfully generated 1080x912 vertical TOC: {out_mp4_path}")
+            f"Vertical TOC render has wrong frame {dims}, expected {want_dims}")
+    print(f"[Manim Engine] Successfully generated {want_dims[0]}x{want_dims[1]} vertical TOC: {out_mp4_path}")
     return out_mp4_path
 
 

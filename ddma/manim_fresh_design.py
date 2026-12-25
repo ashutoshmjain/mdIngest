@@ -2447,7 +2447,13 @@ TOC_HIGHLIGHT_OPACITY = 0.5  # Issue 278: translucent — white text on top alwa
 TOC_HIGHLIGHT_PAD_X = 0.6  # Issue 278: extra highlight width beyond the active row's text.
 TOC_HIGHLIGHT_H = 0.55  # Issue 278: horizontal wash height < 0.80 row step (bands never touch).
 VERT_TOC_HIGHLIGHT_H = 0.30  # Issue 278: vertical wash height < VERT_TOC_ROW_STEP 0.42.
-TOC_TEMPLATE_VERSION = 3  # Issue 278: highlight behind white text (was: opaque box + black text).
+TOC_TEMPLATE_VERSION = 4  # Issue 281: TOC pane 1080x388 (was 1080x912) + canvas MOSAIC_MATCH_BG.
+MOSAIC_MATCH_BG = "#040404"  # Issue 281: sampled Mosaic artwork bg (253-0 run t=60 + both
+# composites' mosaic panes mode #040404; most other scenes read pure black — the lifted value
+# kills the reported grey-rectangle seam; sparse black scenes may show the inverse transiently).
+# Every Manim canvas (horizontal header, vertical TOC header) and every stack base must equal
+# this exactly — no second grey anywhere. Pinned by test_issue_281 (headers hardcode the same
+# literal; the test fails the build if any canvas drifts).
 
 
 def _timings(duration):
@@ -2747,20 +2753,22 @@ def render_stage_manim_code(stage, cls_name, duration):
 
 
 # --------------------------------------------------------------------------
-# Issue 268: vertical longform Manim pane (1080x912 TOC rows only).
+# Issue 268: vertical longform Manim pane (1080x388 TOC rows only).
 # Same storyboard stages drive both formats; this template draws only the
-# TOC rows (no title, no chrome, no footer) in a 1080x912 frame. Issue 278:
+# TOC rows (no title, no chrome, no footer) in a 1080x388 frame. Issue 278:
 # ALL rows white from the first frame; a translucent muted-gold wash drawn
-# BEHIND the active row's text (past dimmed, future normal).
+# BEHIND the active row's text (past dimmed, future normal). Issue 281: the
+# pane shrank (square Mosaic takes the middle) and the bottom notch dropped
+# 27%->22% — the 1080x388 box sits at y=1110..1498 of the 1080x1920 stack.
 # --------------------------------------------------------------------------
 VERT_TOC_W = 1080
-VERT_TOC_H = 912
-# Issue 271 safe zone: the 1080x912 Manim box sits at y=1008..1920 of the
-# 1080x1920 stack, but the bottom 27% of the frame (y>=1402) is the platform
-# hijack zone (caption/search/handle overlays). All rows must end above it:
-# 1402px maps to Manim y ~= +0.46, so 6 rows fit between +2.75 and +0.65
-# (step 0.42, ~25px clear). Smaller text (20 vs 26), tighter spacing.
-VERT_TOC_TOP_Y = 2.75
+VERT_TOC_H = 388
+# Issue 281 safe zone: rows must end above y=1498 (bottom 22% hijack zone).
+# Units stay 135px/u (frame_width 8.0 over 1080px). Top margin kept at ~85px
+# ((1.437-0.81)*135), so 6 rows fit between +0.81 and -1.29 (step 0.42):
+# last row center maps to y~=1484, text ends ~1493 < 1498. Row step, wash
+# height (< step, Issue 278), font size and max rows unchanged.
+VERT_TOC_TOP_Y = 0.81
 VERT_TOC_ROW_STEP = 0.42
 VERT_TOC_MAX_ROWS = 6
 VERT_TOC_FONT_SIZE = 20
@@ -2775,8 +2783,8 @@ def render_stage_manim_code_vertical_toc(stage, cls_name, duration):
     on top). Past items dimmed but readable, future items normal. The
     wash height is fixed below VERT_TOC_ROW_STEP so bands never touch
     neighboring rows. Row positions are unchanged (vertical safe zone
-    preserved). No title, chrome, footer, or captions. Issue 271: rows
-    are compressed into the safe zone above the bottom-27% platform
+    preserved). No title, chrome, footer, or captions. Issue 281: rows
+    sit in the 1080x388 pane ending above the bottom-22% platform
     hijack (see VERT_TOC_* constants).
     """
     visual = stage.get("visual") or {}

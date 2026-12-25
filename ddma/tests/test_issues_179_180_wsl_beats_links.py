@@ -344,7 +344,7 @@ class TestIssue179ProvenanceAdoption(unittest.TestCase):
         self.assertEqual(rd["merge_state"], "needs_merge")
         self.assertFalse(rd["ready"])
         self.assertEqual(rd["provenance"], "stale_legacy_hub")
-        self.assertIn("lower gutter non-black", rd["reason"])
+        self.assertIn("lower gutter off-canvas", rd["reason"])
         self.assertEqual(served, hub_manim, "displaced legacy hub segment must NOT be served")
         self.assertEqual(_snapshot(self.fx), before, "stale check must perform ZERO writes on view")
 

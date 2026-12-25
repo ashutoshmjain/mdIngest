@@ -91,14 +91,19 @@ class TestIssue277CacheInvalidation(unittest.TestCase):
             F.TOC_TEMPLATE_VERSION = old
         self.assertNotEqual(before, after)
 
-    def test_chrome_assets_pure_black(self):
-        # The regenerated chrome_249/chrome_250 carry no rule line or labels.
-        # Binary frame assets live in deepDive only (code-only mirror clones
-        # carry no ddma/assets) — skip where they are absent.
+    def test_chrome_assets_match_mosaic_bg(self):
+        # Issue 281: the regenerated chrome_249/chrome_250 are a solid
+        # MOSAIC_MATCH_BG canvas (no rule line, no labels). Binary frame
+        # assets live in deepDive only (code-only mirror clones carry no
+        # ddma/assets) — skip where they are absent.
         try:
             from PIL import Image
         except ImportError:
             self.skipTest("PIL required for chrome asset check")
+        import manim_fresh_design as F
+        r = int(F.MOSAIC_MATCH_BG[1:3], 16)
+        g = int(F.MOSAIC_MATCH_BG[3:5], 16)
+        b = int(F.MOSAIC_MATCH_BG[5:7], 16)
         for ep in ("249", "250"):
             p = DDMA_DIR / "assets" / f"chrome_{ep}.png"
             if not p.exists():
@@ -106,7 +111,7 @@ class TestIssue277CacheInvalidation(unittest.TestCase):
             im = Image.open(str(p)).convert("RGB")
             self.assertEqual(im.size, (1920, 1080))
             band = im.crop((100, 900, 1820, 1080))
-            self.assertEqual(band.getextrema(), ((0, 0), (0, 0), (0, 0)))
+            self.assertEqual(band.getextrema(), ((r, r), (g, g), (b, b)))
 
 
 class TestGroundZero(unittest.TestCase):
