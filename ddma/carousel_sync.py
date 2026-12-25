@@ -650,6 +650,8 @@ def _sync_player_page(text, repo_root, ep_num, extra_nums=(), hub_root=None, nl=
     titles, plan_path = _plan_title_map(repo_root, ep_num, hub_root=hub_root)
     overrides = {c["num"]: c["src"] for c in manifest["clips"]
                  if c.get("format") == "vertical"}
+    formats = {c["num"]: c.get("format", "horizontal")
+               for c in manifest["clips"]}
     derived = cp.build_derived_clips(ep_num, want, titles,
                                      src_overrides=overrides or None)
 
@@ -673,7 +675,8 @@ def _sync_player_page(text, repo_root, ep_num, extra_nums=(), hub_root=None, nl=
         trailer = cp.EP_SOCIALS_TRAILER
     if nl is None:
         nl = _detect_nl(text)
-    block = cp.render_player_block(int(ep_num), derived, trailer=trailer)
+    block = cp.render_player_block(int(ep_num), derived, trailer=trailer,
+                                     formats=formats or None)
     block = block.replace('\n', nl)
     new_inner = nl + block
     if inner == new_inner:

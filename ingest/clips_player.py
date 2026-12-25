@@ -78,13 +78,30 @@ EP252_TRAILER = EP_SOCIALS_TRAILER
 EP253_TRAILER = EP_SOCIALS_TRAILER
 
 
-def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
+def render_player_block(ep_num: int, clips, trailer: str = "",
+                       formats=None) -> str:
     """Render the full VIDEO_STRIP block (style + list + stage + script).
 
     trailer: page-specific HTML preserved verbatim after the script
     (e.g. social links). Part of the deterministic output.
+    formats: optional {clip_num: "vertical" | "horizontal"} (Issue 284).
+    None (or no vertical entry) reproduces the legacy square-stage output
+    byte for byte — pre-253 pages stay untouched.
     """
     clips = list(clips)
+    formats = {int(k): v for k, v in (formats or {}).items()}
+    vertical = {num for num, _t, _s in clips
+                if formats.get(int(num)) == "vertical"}
+    legacy = not vertical
+    if legacy:
+        stage_css = "width: 100%; aspect-ratio: 1/1; object-fit: contain; background: #000;"
+    else:
+        # Per-clip stage (Issue 284): the video element carries the aspect;
+        # vertical clips play 9:16 full-height, horizontal fallback 16:9.
+        stage_css = ("width: 100%%; aspect-ratio: %s; object-fit: contain; "
+                     "background: #000; max-width: 100%%; height: auto;"
+                     % ("9/16" if formats.get(int(clips[0][0])) == "vertical"
+                        else "16/9"))
     lines = [
         "<style>",
         "  .oph-cliplist-wrap { display: flex; gap: 16px; align-items: stretch; font-family: sans-serif; }",
@@ -116,7 +133,8 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
         "  </div>",
         '  <div class="oph-clipstage">',
         '    <div style="border-radius: 12px; overflow: hidden; background: #000; box-shadow: 0 4px 15px rgba(0,0,0,0.3);">',
-        '      <video id="oph-clip-player" controls playsinline preload="metadata" style="width: 100%; aspect-ratio: 1/1; object-fit: contain; background: #000;">',
+        '      <video id="oph-clip-player" controls playsinline preload="metadata" style="%s">'
+        % stage_css,
         '        <source id="oph-clip-source" src="%s" type="video/mp4">' % first_src,
         "      </video>",
         '      <div id="oph-clip-caption" style="background: #1a1a1a; color: #ccc; display: flex; align-items: center; justify-content: center; font-family: monospace; font-size: 12px; border-top: 1px solid #333; padding: 10px;">%s</div>'
@@ -136,7 +154,10 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
         "  window.OPH_CLIPS_%d = [" % ep_num,
     ]
     for num, title, src in clips:
-        lines.append('    { src: "%s", cap: "%s" },' % (src, title))
+        if not legacy and int(num) in vertical:
+            lines.append('    { src: "%s", cap: "%s", v: 1 },' % (src, title))
+        else:
+            lines.append('    { src: "%s", cap: "%s" },' % (src, title))
     lines += [
         "  ];",
         "  window.oph_clip_select = window.oph_clip_select || function(n) {",
@@ -147,6 +168,14 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
         '    var caption = document.getElementById("oph-clip-caption");',
         "    if (!player || !source) return;",
         '    source.setAttribute("src", clips[n].src);',
+    ]
+    if not legacy:
+        # Issue 284: the stage follows the clip format — 9:16 for vertical
+        # (full height, contain = no squish, no pillarbox), 16:9 fallback.
+        lines += [
+            "    player.style.aspectRatio = clips[n].v ? '9 / 16' : '16 / 9';",
+        ]
+    lines += [
         "    player.load();",
         "    if (caption) caption.textContent = clips[n].cap;",
         '    var btns = document.querySelectorAll(".oph-cliplist .oph-clipbtn");',
@@ -157,6 +186,14 @@ def render_player_block(ep_num: int, clips, trailer: str = "") -> str:
         "    if (btns[n] && btns[n].scrollIntoView) {",
         "      try { btns[n].scrollIntoView({ block: 'nearest' }); } catch (e) {}",
         "    }",
+    ]
+    if not legacy:
+        # Issue 284: the stage height changed with the aspect — re-fit the
+        # list so the full clip index stays beside the taller stage.
+        lines += [
+            "    if (window.oph_clip_fit) window.oph_clip_fit();",
+        ]
+    lines += [
         "  };",
         "  window.oph_clip_fit = window.oph_clip_fit || function() {",
         "    var narrow = window.innerWidth <= 640;",
