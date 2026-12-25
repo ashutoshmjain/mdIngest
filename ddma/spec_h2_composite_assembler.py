@@ -255,6 +255,56 @@ def clip_strip_toggle(clip):
     return bool(v)
 
 
+def _acoustic_speech_tail_end(run_path, caption_end, sting_start):
+    """Acoustic end of the last speech in the run (Issue 282, read-only).
+
+    Caption word timings routinely end early (Whisper marks the last voiced
+    frame; sibilant frication + room decay run on) — cutting at caption end
+    + 0.35s sliced "realities." to "realt" on 253-3 (strong frication was
+    still present 0.35s past the caption end, decay audible for ~1s).
+    Scans the run forward from the caption end for the last above-floor
+    20ms RMS frame, then adds a 0.25s valley guard. The result only ever
+    EXTENDS the caption-based end and never passes sting_start. Returns
+    None on any failure (caller keeps the caption fallback — a merge must
+    never fail because of this probe). Pure stdlib (array module).
+    """
+    try:
+        import array as _arr
+        cap = float(caption_end)
+        st = float(sting_start)
+        if not (st > cap):
+            return None
+        if not run_path or not os.path.exists(str(run_path)):
+            return None
+        if shutil.which("ffmpeg") is None:
+            return None
+        w0 = max(0.0, cap - 0.2)
+        w1 = min(st, cap + 8.0)  # speech never trails the caption by 8s; bounds cost
+        if w1 <= w0 + 0.05:
+            return None
+        p = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", "%.3f" % w0, "-t", "%.3f" % (w1 - w0),
+             "-i", str(run_path), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        if not p.stdout or len(p.stdout) < 640:
+            return None
+        pcm = _arr.array("h", p.stdout)
+        n = len(pcm)
+        step = 320  # 20ms frames at 16kHz
+        floor = 0.010 * 32768.0
+        last_active = None
+        for i in range(0, n - step + 1, step):
+            seg = pcm[i:i + step]
+            mean_sq = sum(x * x for x in seg) / float(len(seg))
+            if mean_sq > floor * floor:
+                last_active = w0 + (i + step) / 16000.0
+        if last_active is None:
+            return None
+        return round(min(st, last_active + 0.25), 3)
+    except Exception:
+        return None
+
+
 def detect_trailing_sting_trim(clip, run_duration=None, run_path=None,
                                probe=None):
     """Decide the longform end for a clip with a trailing music sting.
@@ -328,11 +378,26 @@ def detect_trailing_sting_trim(clip, run_duration=None, run_path=None,
                           % (sting_start, float(last_end)))
         return info
     end = min(sting_start, float(last_end) + STING_STRIP_TAIL_S)
+    # Issue 282: the caption end routinely predates the acoustic word end
+    # (sibilant + decay). Extend to the probed acoustic tail when the run
+    # file is available — only ever later, never past the sting start.
+    acoustic_end = None
+    try:
+        if run_path is not None:
+            acoustic_end = _acoustic_speech_tail_end(run_path, float(last_end),
+                                                     sting_start)
+    except Exception:
+        acoustic_end = None
+    if acoustic_end is not None and acoustic_end > end:
+        end = min(sting_start, acoustic_end)
     info["status"] = "strip"
     info["longform_end"] = round(end, 3)
     info["trim_seconds"] = round(float(run_dur) - end, 3)
-    info["detail"] = ("cut at %.2fs (sting %.2fs, last speech %.2fs), "
+    info["detail"] = ("cut at %.2fs (sting %.2fs, last speech %.2fs%s), "
                       "trimming %.2fs" % (end, sting_start, float(last_end),
+                                         ("; acoustic tail %.2fs" % acoustic_end)
+                                         if acoustic_end is not None
+                                         else "; caption fallback (no acoustic probe)",
                                          float(run_dur) - end))
     return info
 
@@ -1757,7 +1822,8 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
             _strip_clip = dict(clip, _caption_words=_rec_words)
     try:
         strip_info = detect_trailing_sting_trim(
-            _strip_clip, run_duration=float(dur))
+            _strip_clip, run_duration=float(dur),
+            run_path=str(inputs["run"]))
     except Exception as se:
         strip_info = {"status": "unproven", "toggle_on": True,
                       "sting_start": None, "longform_end": None,
@@ -2265,7 +2331,8 @@ def merge_clip_vertical(ep, clip, total_clips, ddma_dir, dd_hub_root,
     # Same seg target as merge_clip_segment (Issue 195 strip honored).
     dur = _run_duration(run_p)
     try:
-        strip_info = detect_trailing_sting_trim(clip or {}, run_duration=float(dur))
+        strip_info = detect_trailing_sting_trim(clip or {}, run_duration=float(dur),
+                                                run_path=str(run_p))
     except Exception as se:
         strip_info = {"status": "unproven", "toggle_on": True,
                       "sting_start": None, "longform_end": None,
