@@ -441,6 +441,257 @@ def build_tail_context_words(caption_chunk_words, transcript_words, seg_ep_start
     return tail, trace
 
 
+def build_spill_trace(segments, transitions, tail_words, tail_trace):
+    """Issue 280 Req 1: root-cause trace for tail spill (pure, read-only).
+
+    Compares the last audio segment's stored end vs the first
+    next-segment word (overshoot verdict), reports the precision cut when
+    the mux ran with precision, and lays out the sting/outro assembly
+    after the speech. Never raises (returns unavailable with a reason).
+    """
+    try:
+        aud = [s for s in (segments or [])
+               if isinstance(s, dict) and s.get("type") == "audio"]
+        if not aud:
+            return {"available": False, "reason": "no audio segments"}
+        last = aud[-1]
+        stored_end = last.get("stored_end")
+        cut_end = (last.get("precision") or {}).get("cut_end") if isinstance(
+            last.get("precision"), dict) else None
+        after = []
+        seen_last = False
+        for s in segments or []:
+            if not isinstance(s, dict):
+                continue
+            if s is last:
+                seen_last = True
+                continue
+            if seen_last and s.get("type") in ("music", "sting"):
+                after.append({"label": str(s.get("label") or ""),
+                              "mux": [s.get("mux_start"), s.get("mux_end")]})
+        outro = any(str(t.get("id") or "").endswith("_to_outro")
+                    for t in (transitions or []) if isinstance(t, dict))
+        tail_reason = ""
+        try:
+            tail_reason = str((tail_trace or {}).get("reason") or "")
+        except Exception:
+            tail_reason = ""
+        if tail_words:
+            fw0 = tail_words[0]
+            try:
+                fep = float(fw0.get("ep_start"))
+                se = float(stored_end)
+                if se > fep + 0.05:
+                    verdict = (
+                        "stored end %.3f overshoots the next word %r at %.3f "
+                        "by %.2fs — the announcement is inside the stored "
+                        "bounds (stale compile or pre-279 cut); trim + "
+                        "recompile excludes it" % (
+                            se, fw0.get("word"), fep, se - fep))
+                else:
+                    verdict = (
+                        "stored end %.3f stops before the next word %r at %.3f; "
+                        "heard bleed predates the guarded cut — recompile "
+                        "applies it" % (se, fw0.get("word"), fep))
+            except (TypeError, ValueError):
+                verdict = "unparseable stored end; no verdict"
+        else:
+            verdict = ("no transcript words past the anchor (%s); "
+                       "nothing audible beyond or transcript missing" % tail_reason)
+        if cut_end is not None:
+            try:
+                verdict += " [precision cut_end=%.3f]" % float(cut_end)
+            except (TypeError, ValueError):
+                pass
+        else:
+            verdict += (" [precision not run in this view; cut_end "
+                        "resolved at Accept/rebuild]")
+        if after or outro:
+            verdict += (" sting/outro assembly after speech: %s%s (the "
+                        "outro card crossfades the final ~1s of body audio, "
+                        "so body-tail bleed plays under the outro)" % (
+                            ", ".join("%s@%s" % (a["label"], a["mux"]) for a in after) or "none",
+                            "; outro card present" if outro else ""))
+        return {"available": True, "reason": "",
+                "last_audio_seg_index": last.get("seg_index"),
+                "stored_end": stored_end,
+                "precision_cut_end": cut_end,
+                "after_layout": after,
+                "outro_present": bool(outro),
+                "verdict": verdict}
+    except Exception as e:
+        return {"available": False, "reason": "spill trace failed: %s" % str(e)[:120]}
+
+
+def build_tail_map(cap_chunk_words, transcript_words, last_audio_seg, guard_word=""):
+    """Issue 280: tail-region mapping for excision (pure composer, no I/O).
+
+    last_audio_seg: plan-style {"start","end"} (episode time) + optional
+    "seg_index". Returns tail_map | None. The map covers clip time past
+    the last captioned word (the 279 tail extension) and attributes it to
+    the last audio segment for trim conversion.
+    """
+    if not isinstance(last_audio_seg, dict):
+        return None
+    try:
+        seg_start = float(last_audio_seg.get("start"))
+        seg_end = float(last_audio_seg.get("end"))
+    except (TypeError, ValueError):
+        return None
+    chunks = [w for w in (cap_chunk_words or [])
+              if isinstance(w, dict) and str(w.get("word") or "").strip()]
+    if not chunks or not transcript_words:
+        return None
+    try:
+        anchor_clip_end = float(chunks[-1].get("end"))
+    except (TypeError, ValueError):
+        return None
+    tail, trace = build_tail_context_words(
+        chunks, transcript_words, seg_start, seg_end, guard_word=guard_word)
+    if not trace.get("available") or not tail:
+        return None
+    try:
+        tail_end_clip = max(float(w.get("end", 0.0)) for w in tail)
+    except (TypeError, ValueError):
+        return None
+    return {
+        "anchor_clip": round(anchor_clip_end, 3),
+        "anchor_ep": round(float(trace["anchor_ep_end"]), 3),
+        "tail_end_clip": round(tail_end_clip, 3),
+        "seg_index": last_audio_seg.get("seg_index"),
+        "seg_src_end": round(seg_end, 3),
+        "words": tail,
+    }
+
+
+def split_selection_speech_tail(clip_start, clip_end, out_segs, intro_duration_s,
+                                tail_map=None):
+    """Issue 280: split a clip-time selection into speech / tail / beyond.
+
+    speech: sub-ranges overlapping audio segments (excisable as today).
+    tail: sub-range inside the tail map coverage (past the last captioned
+    word, voiced next-segment audio — convertible to an end trim).
+    beyond: remainder in music/intro/outro with no audio to remove.
+    Returns {speech: [[a,b],...], tail: [a,b]|None, beyond: [[a,b],...],
+    refused: reason|None} — refused only when neither speech nor tail hit.
+    Pure function; the server stays authoritative at Accept.
+    """
+    try:
+        cs, ce = float(clip_start), float(clip_end)
+    except (TypeError, ValueError):
+        return {"speech": [], "tail": None, "beyond": [],
+                "refused": "unparseable selection bounds"}
+    if ce <= cs + 0.001:
+        return {"speech": [], "tail": None, "beyond": [],
+                "refused": "empty selection"}
+    try:
+        intro = float(intro_duration_s)
+    except (TypeError, ValueError):
+        return {"speech": [], "tail": None, "beyond": [],
+                "refused": "unparseable intro offset"}
+    speech = []
+    for s in out_segs or []:
+        if not isinstance(s, dict) or s.get("type") != "audio":
+            continue
+        try:
+            a = max(cs, intro + float(s.get("mux_start", 0.0)))
+            b = min(ce, intro + float(s.get("mux_end", 0.0)))
+        except (TypeError, ValueError):
+            continue
+        if b > a + 0.005:
+            speech.append([round(a, 3), round(b, 3)])
+    tail = None
+    if isinstance(tail_map, dict):
+        try:
+            t0 = max(cs, float(tail_map.get("anchor_clip")))
+            t1 = min(ce, float(tail_map.get("tail_end_clip")))
+        except (TypeError, ValueError):
+            t0, t1 = 0.0, 0.0
+        # Tail wins only past the speech coverage (no double count).
+        speech_end = max([b for _, b in speech], default=0.0)
+        t0 = max(t0, speech_end)
+        if t1 > t0 + 0.005:
+            tail = [round(t0, 3), round(t1, 3)]
+    covered = [[a, b] for a, b in speech]
+    if tail is not None:
+        covered.append(tail)
+    covered.sort()
+    beyond = []
+    cur = cs
+    for a, b in covered:
+        if a > cur + 0.005:
+            beyond.append([round(cur, 3), round(min(a, ce), 3)])
+        cur = max(cur, b)
+    if ce > cur + 0.005:
+        beyond.append([round(cur, 3), round(ce, 3)])
+    refused = None
+    if not speech and tail is None:
+        refused = ("selection maps to no speech audio%s; nothing persisted" % (
+            " (sting/music/outro region)" if beyond else ""))
+    return {"speech": speech, "tail": tail, "beyond": beyond, "refused": refused}
+
+
+def map_tail_range_to_trim(tail_a, tail_b, tail_map):
+    """Issue 280: tail clip range -> end-trim excision on the last audio seg.
+
+    Snaps the trim point DOWN to a word boundary (the anchor word end or a
+    tail word end at/before the range start) so no word is ever cut
+    mid-way; never below the anchor. Returns {seg_index, start_s, end_s,
+    ...} (a regular excision entry = end trim) or {refused: reason}.
+    Pure function.
+    """
+    if not isinstance(tail_map, dict):
+        return {"refused": "no tail map (transcript unavailable); tail not removable"}
+    try:
+        a_cl = float(tail_map.get("anchor_clip"))
+        a_ep = float(tail_map.get("anchor_ep"))
+        seg_end = float(tail_map.get("seg_src_end"))
+        ta = max(float(tail_a), a_cl)
+    except (TypeError, ValueError):
+        return {"refused": "unparseable tail range or map"}
+    mapped_start_ep = a_ep + (ta - a_cl)
+    bounds = [a_ep]
+    for w in tail_map.get("words") or []:
+        if not isinstance(w, dict):
+            continue
+        try:
+            # Episode coords: trim_to lives in episode time (an excision
+            # start). Tail words carry both (ep_start/ep_end + clip
+            # start/end) — snap on the episode end.
+            _ep = w.get("ep_end", w.get("end"))
+            we = float(_ep)
+        except (TypeError, ValueError):
+            continue
+        if we <= mapped_start_ep + 0.001:
+            bounds.append(we)
+    trim_to = round(max(bounds), 3)
+    if trim_to >= seg_end - 0.02:
+        return {"refused": (
+            "tail maps to %.3f, at/past the stored segment end %.3f; "
+            "nothing to trim" % (trim_to, seg_end))}
+    _bled = []
+    for w in tail_map.get("words") or []:
+        if not isinstance(w, dict):
+            continue
+        try:
+            # Episode coords (same as the snap above).
+            _ep = w.get("ep_start", w.get("start"))
+            _ws = float(_ep)
+        except (TypeError, ValueError):
+            continue
+        if _ws >= trim_to - 0.001:
+            _bled.append(str(w.get("word") or ""))
+    return {
+        "seg_index": tail_map.get("seg_index"),
+        "start_s": trim_to,
+        "end_s": round(seg_end, 3),
+        "duration_s": round(seg_end - trim_to, 3),
+        "kind": "tail-trim",
+        "note": "tail trim: seg end %.3f -> %.3f (removes bleed %s)" % (
+            seg_end, trim_to, ", ".join(_bled) or "?"),
+    }
+
+
 def build_mux_timeline_and_waveforms(
     audio_path: str,
     clip: Dict[str, Any],
@@ -1084,7 +1335,8 @@ def map_clip_excision_to_segments(
     return mapped
 
 
-def apply_clip_excision(clip_start, clip_end, out_segs, intro_duration_s=None):
+def apply_clip_excision(clip_start, clip_end, out_segs, intro_duration_s=None,
+                        tail_map=None):
     """Issue 265: map a clip-time selection with NO silent partial.
 
     Returns {"mapped": [...], "selected_s":, "mapped_s":, "unmapped": [[a,b],...],
@@ -1092,41 +1344,53 @@ def apply_clip_excision(clip_start, clip_end, out_segs, intro_duration_s=None):
     is REFUSED (never persisted); a partial selection persists what maps and
     names the dropped seconds in a copyable warning. Callers persist
     selected_s/note on the excision entry and echo the outcome.
+    Issue 280: tail_map covers the voiced tail past the last captioned
+    word — a tail-only selection converts to an end-trim excision on the
+    last audio segment (subtract handles end trims); a mixed selection
+    excises the speech part and trims the tail part. Pure sting/music/
+    intro/outro selections are still refused, now naming the region.
     """
     intro_duration_s = _require_intro_duration_s(intro_duration_s, "apply_clip_excision")
     a = float(clip_start)
     b = float(clip_end)
     selected_s = round(max(0.0, b - a), 3)
-    mapped = map_clip_excision_to_segments(a, b, out_segs, intro_duration_s=intro_duration_s)
+    # Issue 280: split speech / tail / beyond first; speech maps per
+    # sub-range through the established path, tail converts to a trim.
+    split = split_selection_speech_tail(a, b, out_segs, intro_duration_s, tail_map)
+    mapped = []
+    for sa, sb in split["speech"]:
+        mapped.extend(map_clip_excision_to_segments(
+            sa, sb, out_segs, intro_duration_s=intro_duration_s))
+    trim_notes = []
+    if split["tail"] is not None:
+        _trim = map_tail_range_to_trim(split["tail"][0], split["tail"][1], tail_map)
+        if _trim.get("refused"):
+            split["beyond"].append(split["tail"])
+            split["beyond"].sort()
+            trim_notes.append("tail not trimmable: %s" % _trim["refused"])
+        else:
+            mapped.append(_trim)
+            trim_notes.append(_trim["note"])
     mapped_s = round(sum(float(m.get("duration_s") or 0.0) for m in mapped), 3)
-    covered = []
-    for seg in out_segs:
-        if seg.get("type") != "audio":
-            continue
-        seg_clip_s = float(intro_duration_s) + float(seg.get("mux_start") or 0.0)
-        seg_clip_e = float(intro_duration_s) + float(seg.get("mux_end") or seg_clip_s)
-        ov_a = max(a, seg_clip_s)
-        ov_b = min(b, seg_clip_e)
-        if ov_b > ov_a + 0.005:
-            covered.append([round(ov_a, 3), round(ov_b, 3)])
-    covered.sort()
-    unmapped = []
-    cursor = a
-    for ov_a, ov_b in covered:
-        if ov_a > cursor + 0.005:
-            unmapped.append([round(cursor, 3), round(ov_a, 3)])
-        cursor = max(cursor, ov_b)
-    if b > cursor + 0.005:
-        unmapped.append([round(cursor, 3), round(b, 3)])
+    unmapped = split["beyond"]
     refused = (not mapped) and selected_s > 0.005
     warning = None
     if refused:
         warning = ("selection [%.2f, %.2f]s maps to no speech audio; "
                    "nothing persisted" % (a, b))
-    elif unmapped:
-        warning = ("selection [%.2f, %.2f]s persists %.3fs of %.3fs; "
-                   "dropped clip ranges %s (intro/music/silence, no source)" % (
-                       a, b, mapped_s, selected_s,
-                       ", ".join("[%.2f, %.2f]" % (u[0], u[1]) for u in unmapped)))
+        if trim_notes:
+            warning += " (%s)" % " | ".join(trim_notes)
+        if unmapped:
+            warning += (" (sting/music/outro region %s)" % (
+                ", ".join("[%.2f, %.2f]" % (u[0], u[1]) for u in unmapped)))
+    else:
+        parts = []
+        if unmapped:
+            parts.append("dropped clip ranges %s (sting/music/outro region, no speech source)" % (
+                ", ".join("[%.2f, %.2f]" % (u[0], u[1]) for u in unmapped)))
+        parts.extend(trim_notes)
+        if parts:
+            warning = ("selection [%.2f, %.2f]s persists %.3fs of %.3fs; %s" % (
+                a, b, mapped_s, selected_s, " | ".join(parts)))
     return {"mapped": mapped, "selected_s": selected_s, "mapped_s": mapped_s,
             "unmapped": unmapped, "refused": refused, "warning": warning}

@@ -6606,6 +6606,47 @@
             }
         }
 
+        // Issue 280: client-side mirror of the server split (speech / tail /
+        // beyond) so refusal happens BEFORE Remove pushes anything — never
+        // "Removed Xs" followed by "nothing persisted" at Accept. The
+        // server stays authoritative and re-validates at Accept.
+        function _draftSplitSpeechTail(clipStart, clipEnd) {
+            const d = draftStudioState.data || {};
+            const intro = Number(d.intro_duration ?? 1.7);
+            const aud = ((d.segments || []).filter(s => s && s.type === 'audio'));
+            let speech = 0;
+            for (const s of aud) {
+                const a = Math.max(clipStart, intro + Number(s.mux_start || 0));
+                const b = Math.min(clipEnd, intro + Number(s.mux_end || 0));
+                if (b > a + 0.005) speech += b - a;
+            }
+            let tail = 0;
+            const tc = d.tail_context || {};
+            if (tc.available && Array.isArray(d.caption_words)) {
+                const tw = d.caption_words.filter(w => w && (w.origin === 'guard' || w.origin === 'tail'));
+                if (tw.length) {
+                    const t1 = Math.min(clipEnd, Math.max(...tw.map(w => Number(w.end) || 0)));
+                    const t0 = Math.max(clipStart, Number(tc.anchor_clip_end) || 0);
+                    if (t1 > t0 + 0.005) tail = t1 - t0;
+                }
+            }
+            return { speech: roundMs(speech), tail: roundMs(tail) };
+        }
+
+        function _draftRefusalRegion(clipStart, clipEnd) {
+            const d = draftStudioState.data || {};
+            const intro = Number(d.intro_duration ?? 1.7);
+            const mid = (clipStart + clipEnd) / 2;
+            if (mid < intro) return 'intro card';
+            for (const s of (d.segments || [])) {
+                if (!s || s.type === 'audio') continue;
+                const a = intro + Number(s.mux_start || 0);
+                const b = intro + Number(s.mux_end || 0);
+                if (mid >= a && mid < b) return 'sting/music (' + (s.label || s.type) + ')';
+            }
+            return 'outro card region';
+        }
+
         async function _draftExecuteRemoveSelection(forceConfirmed = false) {
             if (!_draftHasSelection()) return;
             const tr = _draftActiveTransition();
@@ -6618,6 +6659,32 @@
             const clipStart = _draftRepairedRelToClipTime(draftStudioState.selStartRel);
             const clipEnd = _draftRepairedRelToClipTime(draftStudioState.selEndRel);
             if (clipEnd <= clipStart + 0.01) return;
+
+            // Issue 280: refuse up front when nothing maps (tail selections
+            // map to an end trim; speech maps to an excision). Pushing a
+            // doomed entry is what produced "Removed Xs" + "nothing persisted".
+            // Scope (Req 2: tail/sting/outro): selections starting inside the
+            // intro card keep the pre-280 behavior (allowed locally; Accept
+            // warns exactly as before). The committed transition-scrub flow
+            // (Issue 219/220, smoke check 12) removes intro-region sound and
+            // must keep working — refusal fires only at/past first speech.
+            const split = _draftSplitSpeechTail(clipStart, clipEnd);
+            const mappable = roundMs(split.speech + split.tail);
+            let firstAudioClipStart = Infinity;
+            try {
+                const _d = draftStudioState.data || {};
+                const _intro = Number(_d.intro_duration ?? 1.7);
+                for (const s of (_d.segments || [])) {
+                    if (!s || s.type !== 'audio') continue;
+                    const _ms = Number(s.mux_start);
+                    if (!isNaN(_ms)) firstAudioClipStart = Math.min(firstAudioClipStart, _intro + _ms);
+                }
+            } catch (_e) { firstAudioClipStart = Infinity; }
+            if (mappable <= 0.01 && !(clipStart < firstAudioClipStart - 0.005)) {
+                _draftShowWarn(`Remove refused: selection [${clipStart.toFixed(2)}, ${clipEnd.toFixed(2)}] maps to no speech audio (${_draftRefusalRegion(clipStart, clipEnd)}); nothing pushed.`);
+                updateStateBar(`Remove refused Part ${draftStudioState.clipNum}: [${clipStart.toFixed(2)}, ${clipEnd.toFixed(2)}] unmappable (${_draftRefusalRegion(clipStart, clipEnd)})`);
+                return;
+            }
 
             _draftStopScrubPlayback();
             draftStudioState.excisions.push({

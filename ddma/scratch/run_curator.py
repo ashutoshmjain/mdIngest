@@ -5881,6 +5881,40 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     )
                     out_segs = wf_map.get("segments") or []
                     intro_d = float(wf_map.get("intro_duration") or 1.7)
+                    # Issue 280: tail-region mapping for excision — voiced
+                    # audio past the last captioned word converts to an end
+                    # trim instead of erroring "maps to no speech audio".
+                    _tail_map_acc = None
+                    try:
+                        _chunks_acc = target_clip.get("caption_chunks") or []
+                        _flat_acc = []
+                        for _ch in _chunks_acc:
+                            for _w in (_ch.get("words") if isinstance(_ch, dict) else []) or []:
+                                if isinstance(_w, dict) and str(_w.get("word") or "").strip():
+                                    _flat_acc.append(_w)
+                        _aud_acc = [s for s in out_segs
+                                    if isinstance(s, dict) and s.get("type") == "audio"]
+                        if _aud_acc and _flat_acc and _fw_acc_279:
+                            _last_acc = _aud_acc[-1]
+                            _si_acc = _last_acc.get("seg_index")
+                            _plan_last_acc = None
+                            try:
+                                _plan_last_acc = segs[int(_si_acc)] if _si_acc is not None else None
+                            except Exception:
+                                _plan_last_acc = None
+                            if not isinstance(_plan_last_acc, dict):
+                                _plan_last_acc = {"start": _last_acc.get("stored_start"),
+                                                  "end": _last_acc.get("stored_end"),
+                                                  "seg_index": _si_acc}
+                            _gw_acc = ""
+                            try:
+                                _gw_acc = str((_last_acc.get("precision") or {}).get("guard_after") or "")
+                            except Exception:
+                                _gw_acc = ""
+                            _tail_map_acc = _dw.build_tail_map(
+                                _flat_acc, _fw_acc_279, _plan_last_acc, guard_word=_gw_acc)
+                    except Exception:
+                        _tail_map_acc = None
                     for ex in excisions_in:
                         if ex.get("seg_index") is not None and ex.get("start_s") is not None and ex.get("end_s") is not None:
                             _dur = round(float(ex["end_s"]) - float(ex["start_s"]), 3)
@@ -5896,7 +5930,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                             })
                         elif ex.get("clip_start") is not None and ex.get("clip_end") is not None:
                             res = _dw.apply_clip_excision(
-                                float(ex["clip_start"]), float(ex["clip_end"]), out_segs, intro_duration_s=intro_d
+                                float(ex["clip_start"]), float(ex["clip_end"]), out_segs, intro_duration_s=intro_d,
+                                tail_map=_tail_map_acc,
                             )
                             accept_selected_s += res["selected_s"]
                             accept_persisted_s += res["mapped_s"]
@@ -7287,6 +7322,17 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 _tail_trace_279["transcript_source"] = _transcript_src_279
                 payload["caption_words"] = _cap_words + _tail_words_279
                 payload["tail_context"] = _tail_trace_279
+                # Issue 280 Req 1: root-cause trace — segment end vs
+                # precision end vs sting/outro assembly, why audio past the
+                # last selected word is in the tail. Read-only diagnosis.
+                try:
+                    _spill_279 = _dw.build_spill_trace(
+                        payload.get("segments"), payload.get("transitions"),
+                        _tail_words_279, _tail_trace_279)
+                except Exception as _e_sp:
+                    _spill_279 = {"available": False,
+                                  "reason": "spill trace failed: %s" % str(_e_sp)[:120]}
+                payload["spill_trace"] = _spill_279
                 _persisted_exc = list(clip.get("excisions") or [])
                 payload["persisted_excisions"] = _persisted_exc
                 payload["persisted_removed_s"] = round(
