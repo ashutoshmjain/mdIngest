@@ -50,18 +50,23 @@ def clip_label(ep_num, clip_num, plan_title):
     return "%s-%s %s" % (ep_num, clip_num, title)
 
 
-def build_derived_clips(ep_num, nums, plan_titles):
+def build_derived_clips(ep_num, nums, plan_titles, src_overrides=None):
     """Build the player clip list from data: [(num, label, src)] in number order.
 
     nums: GitHub-tracked clip numbers (website set). plan_titles: {num: title}
     from the episode plan. A clip with no plan title gets "Clip <n>".
+    src_overrides: optional {num: src} (Issue 283: vertical-priority src
+    per clip). Default None reproduces the horizontal-only output exactly.
     """
     ep_num = str(ep_num)
+    overrides = src_overrides or {}
     out = []
     for n in sorted(set(int(x) for x in nums)):
         title = plan_titles.get(n, "Clip %d" % n)
-        out.append((n, clip_label(ep_num, n, title),
-                    "ddma/docs/episodes/%s/clips/%s-%d.mp4" % (ep_num, ep_num, n)))
+        src = overrides.get(n)
+        if not src:
+            src = "ddma/docs/episodes/%s/clips/%s-%d.mp4" % (ep_num, ep_num, n)
+        out.append((n, clip_label(ep_num, n, title), src))
     return out
 
 

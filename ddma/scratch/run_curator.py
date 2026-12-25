@@ -6220,7 +6220,11 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 rel_manifests = ["ddma/docs/episodes.json",
                                  "src/ddma/docs/episodes.json"]
                 rel_page = "src/%s.md" % ep_num
-                rel_scope = [rel_clip, rel_plancopy] + rel_manifests + [rel_page]
+                # Issue 283: the player.json manifest rides every publish
+                # (written by sync_carousel_card above; git add is a no-op
+                # when the publish changed nothing).
+                rel_playermanifest = "src/ddma/docs/episodes/%s/player.json" % ep_num
+                rel_scope = [rel_clip, rel_plancopy] + rel_manifests + [rel_page, rel_playermanifest]
                 already = False
                 try:
                     subprocess.run(["git", "add"] + rel_scope, cwd=repo_root, check=True,
@@ -6281,8 +6285,10 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             # semantics scoped to the vertical file: locked-gated, hub-first
             # resolve, copy into the repo website tree, scoped git
             # add/commit/push ON CLICK ONLY (never auto, never re-render).
-            # No draft gate (no vertical baseline exists); no manifest or
-            # carousel changes (the horizontal listing stays untouched). The
+            # No draft gate (no vertical baseline exists). Issue 283: the
+            # player.json manifest is rewritten and the episode page player
+            # block rebuilt in place (vertical-first pickup) — all riding
+            # the SAME publish commit (atomic, no manual src edit). The
             # plan records vertical_published + vertical_published_url.
             project_id = params.get('id', [None])[0]
             clip_num = params.get('num', [None])[0]
@@ -6344,9 +6350,28 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 target_clip["vertical_published_url"] = clip_url
                 target_clip["vertical_published_duration"] = vertical_dur
                 save_plan(project_id, plan_data, writer="curator")
+                # Issue 283: rewrite the player manifest and rebuild the
+                # episode page player block (vertical-first pickup) BEFORE
+                # the scoped commit so all ride atomically. Non-fatal: a
+                # sync refusal is reported, never breaks the publish.
+                sync_detail = 'manifest+page unchanged'
+                try:
+                    import carousel_sync as _csync
+                    _mchanged, _mpath, _mfest = _csync.write_player_manifest(
+                        repo_root, ep_num)
+                    _sync_res = _csync.sync_episode_carousel(repo_root, ep_num)
+                    sync_detail = ('manifest %s, page %s' % (
+                        'updated' if _mchanged else 'unchanged',
+                        'rebuilt' if _sync_res.get('changed') else 'unchanged'))
+                    print(f"[publish-vertical] {project_id} clip {clip_num}: {sync_detail}")
+                except Exception as ce:
+                    sync_detail = 'sync skipped (%s)' % ce
+                    print(f"[publish-vertical] {project_id} clip {clip_num}: {sync_detail}")
                 rel_vert = "src/ddma/docs/episodes/%s/clips/%s" % (ep_num, vert_name)
                 rel_plancopy = "src/ddma/docs/episodes/%s/plan.json" % ep_num
-                rel_scope = [rel_vert, rel_plancopy]
+                rel_manifest = "src/ddma/docs/episodes/%s/player.json" % ep_num
+                rel_page = "src/%s.md" % ep_num
+                rel_scope = [rel_vert, rel_plancopy, rel_manifest, rel_page]
                 already = False
                 try:
                     subprocess.run(["git", "add"] + rel_scope, cwd=repo_root, check=True,
@@ -6383,7 +6408,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
-                self.wfile.write(json.dumps({"success": True, "url": clip_url, "clip": vert_name, "commit": commit_sha, "already_published": already, "persisted": True}).encode('utf-8'))
+                self.wfile.write(json.dumps({"success": True, "url": clip_url, "clip": vert_name, "commit": commit_sha, "already_published": already, "persisted": True, "sync": sync_detail}).encode('utf-8'))
                 return
             except Exception as e:
                 print(f"[publish-vertical] {project_id} clip {clip_num}: {e}")

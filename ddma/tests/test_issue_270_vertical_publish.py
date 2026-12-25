@@ -60,10 +60,17 @@ class TestIssue270CuratorEndpoint(unittest.TestCase):
         self.assertIn("publish never renders", block)
 
     def test_horizontal_listing_untouched(self):
+        # Issue 283: publish-vertical now rebuilds the player manifest +
+        # episode page block (vertical-first pickup) in the same commit, but
+        # the HORIZONTAL carousel regen stays out of the vertical path.
         block = _curator_publish_vertical_block()
         self.assertNotIn("availableClips", block)
-        self.assertNotIn("carousel_sync", block)
         self.assertNotIn("regenerate_episodes_manifest", block)
+        self.assertIn("carousel_sync", block)
+        self.assertIn("write_player_manifest", block)
+        self.assertIn("sync_episode_carousel", block)
+        self.assertIn("rel_manifest", block)
+        self.assertIn("rel_page", block)
         self.assertIn("vertical_published", block)
         self.assertIn("vertical_published_url", block)
 

@@ -361,9 +361,13 @@ def sync_carousel_card(repo_root, ep_num, clip_num, hub_root=None):
     text = _read(page)
     nl = _detect_nl(text)
     if _page_has_player(text, ep_num):
-        # Player page: rebuild the block in place from the website set plus
-        # this clip (its MP4 rides the same publish commit — GitHub presence
-        # is atomic). Never bootstraps an old carousel.
+        # Player page: rebuild the block in place from the manifest website
+        # set plus this clip (its MP4 rides the same publish commit — GitHub
+        # presence is atomic). The player.json manifest rides along (Issue
+        # 283: same source for the page and Shutri Infographics). Never
+        # bootstraps an old carousel.
+        mchanged, _mpath, _manifest = write_player_manifest(
+            repo_root, ep_num, hub_root=hub_root)
         new_text, changed, meta = _sync_player_page(text, repo_root, ep_num,
                                                     extra_nums=(int(clip_num),),
                                                     hub_root=hub_root, nl=nl)
@@ -372,7 +376,12 @@ def sync_carousel_card(repo_root, ep_num, clip_num, hub_root=None):
             return 'not added (%s)' % reason, reason
         if changed:
             _write(page, new_text, nl)
-            return 'card added', '%s-%s %s (player block rebuilt)' % (ep_num, clip_num, title)
+            return 'card added', '%s-%s %s (player block rebuilt%s)' % (
+                ep_num, clip_num, title,
+                ' + manifest' if mchanged else '')
+        if mchanged:
+            return 'card added', '%s-%s %s (manifest updated)' % (
+                ep_num, clip_num, title)
         return 'already present', '%s-%s card present' % (ep_num, clip_num)
     new_text, status, detail = _insert_card_into_text(text, ep_num, clip_num, title, nl)
     if status == 'card added' and new_text != text:
@@ -426,6 +435,164 @@ def website_clip_nums(repo_root, ep_num):
     return sorted(set(nums)), 'disk'
 
 
+# --------------------------------------------------------------------------
+# Issue 283 — vertical-first player pickup (episode 253 onward).
+#
+# Priority per clip (ep >= VERTICAL_EPISODE_MIN): the published vertical
+# (<ep>-<n>-vertical.mp4) when the plan flags it published AND the file is
+# website-present, else the Cutroom horizontal (<ep>-<n>.mp4) fallback,
+# else absent. "Published" for verticals is the explicit Publish-vertical
+# plan flag — a re-render alone never flips the web pickup (last published
+# vertical only). Episodes below the floor keep the horizontal-only rule
+# byte-for-byte (pre-253 migration is out of scope).
+# The episode page player block AND the player.json manifest are both
+# derived from player_manifest() — one source for the page and for
+# Shutri Infographics. No manual src edit: both publish paths rewrite
+# the manifest + rebuild the page in the same commit.
+# --------------------------------------------------------------------------
+VERTICAL_EPISODE_MIN = 253
+
+MANIFEST_RELPATH = 'src/ddma/docs/episodes/%s/player.json'
+
+VERT_SRC_RE = r'<video src="ddma/docs/episodes/%s/clips/%s-(\d+)-vertical\.mp4"'
+
+
+def _website_vertical_candidates(repo_root, ep_num):
+    """Git-tracked non-empty <ep>-<n>-vertical.mp4 numbers (disk fallback).
+
+    Mirrors website_clip_nums() (git-tracked authoritative, disk fallback,
+    zero-size excluded) for the vertical names only.
+    """
+    import subprocess
+    ep_num = str(ep_num)
+    clips_rel = os.path.join('src', 'ddma', 'docs', 'episodes', ep_num, 'clips')
+    pat = re.compile(r'^src/ddma/docs/episodes/%s/clips/%s-(\d+)-vertical\.mp4$'
+                     % (re.escape(ep_num), re.escape(ep_num)))
+    try:
+        r = subprocess.run(['git', 'ls-files', clips_rel], cwd=str(repo_root),
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            nums = []
+            for line in r.stdout.splitlines():
+                m = pat.match(line.strip())
+                if not m:
+                    continue
+                full = os.path.join(str(repo_root), 'src', 'ddma', 'docs',
+                                    'episodes', ep_num, 'clips',
+                                    '%s-%s-vertical.mp4' % (ep_num, m.group(1)))
+                if os.path.isfile(full) and os.path.getsize(full) == 0:
+                    continue
+                nums.append(int(m.group(1)))
+            return sorted(set(nums)), 'git-tracked'
+    except Exception:
+        pass
+    clips_dir = os.path.join(str(repo_root), 'src', 'ddma', 'docs',
+                             'episodes', ep_num, 'clips')
+    if not os.path.isdir(clips_dir):
+        return [], 'disk'
+    dpat = re.compile(r'^%s-(\d+)-vertical\.mp4$' % re.escape(ep_num))
+    nums = []
+    for name in os.listdir(clips_dir):
+        m = dpat.match(name)
+        if not m:
+            continue
+        full = os.path.join(clips_dir, name)
+        if os.path.isfile(full) and os.path.getsize(full) > 0:
+            nums.append(int(m.group(1)))
+    return sorted(set(nums)), 'disk'
+
+
+def website_vertical_nums(repo_root, ep_num):
+    """Vertical-published clip numbers for the web player (Issue 283).
+
+    Episodes below VERTICAL_EPISODE_MIN always return []. Otherwise the
+    set is plan-flagged (vertical_published) AND website-present
+    (git-tracked, non-empty) — the flag is set only by explicit Publish
+    vertical, so a re-render alone never picks up.
+    Returns (sorted_nums, source).
+    """
+    ep_num = str(ep_num)
+    try:
+        if int(ep_num) < VERTICAL_EPISODE_MIN:
+            return [], 'below-vertical-floor'
+    except (TypeError, ValueError):
+        return [], 'below-vertical-floor'
+    flagged = set()
+    try:
+        clips, _pp = _load_plan_clips(repo_root, ep_num)
+        for c in clips or []:
+            n = _clip_number(c)
+            if n is None:
+                continue
+            if not c.get('vertical_published'):
+                continue
+            try:
+                flagged.add(int(n))
+            except (TypeError, ValueError):
+                continue
+    except Exception:
+        pass
+    present, psource = _website_vertical_candidates(repo_root, ep_num)
+    return sorted(flagged.intersection(present)), 'flag+file(%s)' % psource
+
+
+def player_manifest(repo_root, ep_num, hub_root=None):
+    """One player source for the episode page and Shutri Infographics.
+
+    Returns {"episode", "clips": [{"num", "title", "src", "format"}]} with
+    per-clip priority vertical > horizontal > absent (vertical only at/above
+    VERTICAL_EPISODE_MIN). Titles are the plan titles verbatim. Never raises
+    for missing data — missing pieces yield absent clips, never invented srcs.
+    """
+    ep_num = str(ep_num)
+    titles, _plan_path = _plan_title_map(repo_root, ep_num, hub_root=hub_root)
+    hnums, _hsource = website_clip_nums(repo_root, ep_num)
+    vnums, _vsource = website_vertical_nums(repo_root, ep_num)
+    vset = set(vnums)
+    want = sorted(set(int(x) for x in hnums) | vset)
+    clips = []
+    for n in want:
+        title = titles.get(n, "Clip %d" % n)
+        if n in vset:
+            src = ("ddma/docs/episodes/%s/clips/%s-%d-vertical.mp4"
+                   % (ep_num, ep_num, n))
+            fmt = "vertical"
+        else:
+            src = ("ddma/docs/episodes/%s/clips/%s-%d.mp4"
+                   % (ep_num, ep_num, n))
+            fmt = "horizontal"
+        clips.append({"num": n, "title": title, "src": src,
+                      "format": fmt})
+    return {"episode": ep_num, "clips": clips}
+
+
+def manifest_path(repo_root, ep_num):
+    """Repo-absolute path of the episode's player manifest."""
+    return os.path.join(str(repo_root), MANIFEST_RELPATH % str(ep_num))
+
+
+def write_player_manifest(repo_root, ep_num, hub_root=None):
+    """Write src/ddma/docs/episodes/<ep>/player.json from player_manifest().
+
+    Idempotent (byte-identical rerun writes nothing). Returns
+    (changed, path, manifest). Never raises for missing plan/page —
+    an empty-clip manifest still writes so Infographics sees the episode.
+    """
+    ep_num = str(ep_num)
+    manifest = player_manifest(repo_root, ep_num, hub_root=hub_root)
+    text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    path = manifest_path(repo_root, ep_num)
+    old = ""
+    if os.path.isfile(path):
+        old = _read(path)
+    if old == text:
+        return False, path, manifest
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with io.open(path, 'w', encoding='utf-8', newline='') as fh:
+        fh.write(text)
+    return True, path, manifest
+
+
 def _list_page_clip_nums(text, ep_num):
     """Clip numbers shown on the episode page: old carousel AND player format.
 
@@ -458,25 +625,33 @@ def _page_has_player(text, ep_num):
 
 
 def _sync_player_page(text, repo_root, ep_num, extra_nums=(), hub_root=None, nl=None):
-    """Rebuild the player block in place from the derived website set.
+    """Rebuild the player block in place from the player manifest set.
 
-    The set is website_clip_nums() ∪ extra_nums (extra covers the single-clip
-    publish path, whose MP4 rides the same commit). Titles come from the
-    hub-first plan + Issue-262 corrections; the existing trailer (socials) is
-    preserved verbatim. Never bootstraps an old carousel.
+    The set is the manifest website set (vertical-first at/above
+    VERTICAL_EPISODE_MIN, horizontal-only below) ∪ extra_nums (extra covers
+    the single-clip publish path, whose MP4 rides the same commit). Titles
+    come from the hub-first plan + Issue-262 corrections; vertical clips
+    resolve to their -vertical.mp4 src via the manifest (Issue 283); the
+    existing trailer (socials) is preserved verbatim. Never bootstraps an
+    old carousel.
 
     Returns (new_text, changed, meta) where meta carries added/before/after/
     trailer info. Raises nothing for page-shape problems — reports them in meta.
     """
     ep_num = str(ep_num)
     cp = _clips_player(repo_root)
-    wnums, wsource = website_clip_nums(repo_root, ep_num)
+    manifest = player_manifest(repo_root, ep_num, hub_root=hub_root)
+    mset = set(c["num"] for c in manifest["clips"])
+    _hnums, wsource = website_clip_nums(repo_root, ep_num)
     try:
-        want = sorted(set(wnums) | set(int(x) for x in extra_nums))
+        want = sorted(mset | set(int(x) for x in extra_nums))
     except (TypeError, ValueError):
         return text, False, {'ok': False, 'error': 'bad extra clip numbers: %r' % (extra_nums,)}
     titles, plan_path = _plan_title_map(repo_root, ep_num, hub_root=hub_root)
-    derived = cp.build_derived_clips(ep_num, want, titles)
+    overrides = {c["num"]: c["src"] for c in manifest["clips"]
+                 if c.get("format") == "vertical"}
+    derived = cp.build_derived_clips(ep_num, want, titles,
+                                     src_overrides=overrides or None)
 
     m = re.search(r'<!-- VIDEO_STRIP_START -->(.*?)<!-- VIDEO_STRIP_END -->',
                   text, re.DOTALL)
@@ -653,8 +828,11 @@ def sync_episode_carousel(repo_root, ep_num, hub_root=None):
     text = _read(page)
     nl = _detect_nl(text)
     if _page_has_player(text, ep_num):
-        # Player page: rebuild the block in place from the website set
-        # (backfill never checks the publish flag — Option A, no publish gate).
+        # Player page: rebuild the block in place from the manifest website
+        # set (backfill never checks the publish flag — Option A, no publish
+        # gate). The player.json manifest rides along (Issue 283).
+        _mchanged, _mpath, _manifest = write_player_manifest(
+            repo_root, ep_num, hub_root=hub_root)
         new_text, changed, meta = _sync_player_page(text, repo_root, ep_num,
                                                     hub_root=hub_root, nl=nl)
         if not meta.get('ok'):
