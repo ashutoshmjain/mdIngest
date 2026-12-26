@@ -42,13 +42,20 @@ GOLDEN_252 = [
 
 # Issue 265: 253-1 published via Cutroom; 253-6 rode a repo commit and the
 # Issue-263 backfill synced it to the page (Option A: tracked = website).
+# Issue 283/284: clips 0-3 carry published verticals (vertical-first pickup)
+# and clip 0 joined the website set via the player manifest.
 GOLDEN_253 = [
-    (1, "253-1 Reimagining Logic", "ddma/docs/episodes/253/clips/253-1.mp4"),
-    (2, "253-2 Octonions and Alternativity", "ddma/docs/episodes/253/clips/253-2.mp4"),
-    (3, "253-3 4D Bracket", "ddma/docs/episodes/253/clips/253-3.mp4"),
+    (0, "253-0 What exactly is LOGIC", "ddma/docs/episodes/253/clips/253-0-vertical.mp4"),
+    (1, "253-1 Reimagining Logic", "ddma/docs/episodes/253/clips/253-1-vertical.mp4"),
+    (2, "253-2 Octonions and Alternativity", "ddma/docs/episodes/253/clips/253-2-vertical.mp4"),
+    (3, "253-3 4D Bracket", "ddma/docs/episodes/253/clips/253-3-vertical.mp4"),
     (4, "253-4 Catalog Of Realities", "ddma/docs/episodes/253/clips/253-4.mp4"),
     (6, "253-6 Decisional Collapse", "ddma/docs/episodes/253/clips/253-6.mp4"),
 ]
+# Issue 284: per-clip stage formats for the 253 player (vertical 9:16,
+# horizontal 16:9 fallback). Threaded into render_player_block.
+FORMATS_253 = {0: "vertical", 1: "vertical", 2: "vertical", 3: "vertical",
+               4: "horizontal", 6: "horizontal"}
 TITLES = [t for _, t, _ in GOLDEN_252]
 SRCS = [s for _, _, s in GOLDEN_252]
 TITLES_253 = [t for _, t, _ in GOLDEN_253]
@@ -86,7 +93,7 @@ def _run_select_ep(testcase, n, ep_num):
         "  btns[i].classList = { _h: btns[i],\n"
         "    add(c) { this._h._on = true; }, remove(c) { this._h._on = false; } };\n"
         "}\n"
-        "const player = { loads: 0, load() { this.loads++; } };\n"
+        "const player = { loads: 0, style: {}, load() { this.loads++; } };\n"
         "const source = { setAttribute(k, v) { if (k === 'src') store.src = v; } };\n"
         "const caption = { set textContent(v) { store.caption = v; } };\n"
         "const document = { getElementById(id) {\n"
@@ -217,17 +224,18 @@ class TestIssue262ClipsPlayer253(unittest.TestCase):
         btns = re.findall(r'<button class="oph-clipbtn[^"]*" data-clip="(\d+)" '
                           r'onclick="window\.oph_clip_select\((\d+)\)"[^>]*>(.*?)</button>',
                           text)
-        self.assertEqual(len(btns), 5)
-        self.assertEqual([int(n) for n, _, _ in btns], [1, 2, 3, 4, 6])
+        self.assertEqual(len(btns), 6)
+        self.assertEqual([int(n) for n, _, _ in btns], [0, 1, 2, 3, 4, 6])
         # onclick carries the array index, data-clip the episode clip number.
-        self.assertEqual([int(i) for _, i, _ in btns], [0, 1, 2, 3, 4])
+        self.assertEqual([int(i) for _, i, _ in btns], [0, 1, 2, 3, 4, 5])
         self.assertEqual([t for _, _, t in btns], TITLES_253)
         m = re.search(r'<video[^>]*id="oph-clip-player"[^>]*>', text)
         self.assertIsNotNone(m)
         self.assertIn("controls", m.group(0))
         self.assertNotIn("autoplay", m.group(0))
-        self.assertIn("aspect-ratio: 1/1", m.group(0))
-        self.assertIn("253-1 Reimagining Logic</div>", text)
+        # Issue 284: first clip is vertical, so the stage opens 9:16.
+        self.assertIn("aspect-ratio: 9/16", m.group(0))
+        self.assertIn("253-0 What exactly is LOGIC</div>", text)
         self.assertIn("TikTok", text)
 
     def test_all_253_mp4s_exist(self):
@@ -239,7 +247,8 @@ class TestIssue262ClipsPlayer253(unittest.TestCase):
         text = _read_ep(self, 253)
         expected = ("<!-- VIDEO_STRIP_START -->\n"
                     + cp.render_player_block(253, GOLDEN_253,
-                                              trailer=cp.EP253_TRAILER)
+                                              trailer=cp.EP253_TRAILER,
+                                              formats=FORMATS_253)
                     + "<!-- VIDEO_STRIP_END -->")
         self.assertIn(expected, text)
 
@@ -255,12 +264,12 @@ class TestIssue262ClipsPlayer253(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"inline script {i}:\n{r.stderr}")
 
     def test_click_maps_index_to_clip(self):
-        out = _run_select_ep(self, 2, 253)
-        self.assertEqual(out["src"], SRCS_253[2])
-        self.assertEqual(out["caption"], TITLES_253[2])
+        out = _run_select_ep(self, 3, 253)
+        self.assertEqual(out["src"], SRCS_253[3])
+        self.assertEqual(out["caption"], TITLES_253[3])
         self.assertEqual(out["loads"], 1)
-        # 5 clips now (1,2,3,4,6): index 2 is clip 3.
-        self.assertEqual(out["active"], [False, False, True, False, False])
+        # 6 clips now (0,1,2,3,4,6): index 3 is clip 3.
+        self.assertEqual(out["active"], [False, False, False, True, False, False])
         out = _run_select_ep(self, 0, 253)
         self.assertEqual(out["src"], SRCS_253[0])
         self.assertTrue(out["active"][0])

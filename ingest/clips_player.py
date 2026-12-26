@@ -222,15 +222,22 @@ def render_player_block(ep_num: int, clips, trailer: str = "",
     return "\n".join(lines) + "\n"
 
 
-def migrate_episode_page(src_path, ep_num: int, clips, trailer: str = "") -> dict:
-    """Replace the VIDEO_STRIP block with the generator output (pilot: 252)."""
+def migrate_episode_page(src_path, ep_num: int, clips, trailer: str = "",
+                         formats=None) -> dict:
+    """Replace the VIDEO_STRIP block with the generator output (pilot: 252).
+
+    formats threads through to render_player_block (Issue 285: the legacy
+    derive path now resolves verticals itself, so a bare migrate can no
+    longer silently downgrade a vertical page to horizontal).
+    """
     p = Path(src_path)
     text = p.read_text(encoding="utf-8")
     marker = re.compile(r"<!-- VIDEO_STRIP_START -->.*?<!-- VIDEO_STRIP_END -->",
                         flags=re.DOTALL)
     if not marker.search(text):
         return {"ok": False, "reason": "no VIDEO_STRIP markers"}
-    block = render_player_block(ep_num, clips, trailer=trailer)
+    block = render_player_block(ep_num, clips, trailer=trailer,
+                                formats=formats)
     updated = marker.sub("<!-- VIDEO_STRIP_START -->\n" + block + "<!-- VIDEO_STRIP_END -->",
                          text)
     if updated == text:
@@ -309,13 +316,55 @@ def _git_tracked_clip_nums(repo_root, ep_num):
     return sorted(set(nums)), "disk"
 
 
+def _manifest_module():
+    """Lazy import of ddma/carousel_sync.py (Issue 285: vertical-aware derive).
+
+    Module-level import would cycle (carousel_sync lazily imports this
+    module). Returns None outside a full repo checkout.
+    """
+    import sys
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ddma"))
+        import carousel_sync as _cs
+        return _cs
+    except Exception:
+        return None
+    finally:
+        try:
+            sys.path.remove(str(Path(__file__).resolve().parent.parent / "ddma"))
+        except ValueError:
+            pass
+
+
 def derive_episode_clips(repo_root, ep_num):
-    """Issue-263 derived website set: (clips, meta) from GitHub MP4s + plan titles."""
+    """Issue-263 derived website set + Issue-285 vertical awareness.
+
+    Returns (clips, meta); meta gains "formats" ({num: vertical|horizontal}).
+    At/above the vertical floor the set AND srcs come from the player
+    manifest (vertical-first pickup); below it the legacy horizontal-only
+    derivation is kept byte-for-byte.
+    """
+    cs = _manifest_module()
+    if cs is not None:
+        try:
+            manifest = cs.player_manifest(repo_root, ep_num)
+        except Exception:
+            manifest = {"episode": str(ep_num), "clips": []}
+        if any(c.get("format") == "vertical" for c in manifest.get("clips", [])):
+            clips = [(c["num"], clip_label(ep_num, c["num"], c.get("title")),
+                      c["src"]) for c in manifest["clips"]]
+            formats = {c["num"]: c.get("format", "horizontal")
+                       for c in manifest["clips"]}
+            return clips, {"rule": WEBSITE_RULE + " + vertical-first manifest",
+                           "website_source": "player-manifest",
+                           "nums": [n for n, _, _ in clips],
+                           "formats": formats}
     nums, source = _git_tracked_clip_nums(repo_root, ep_num)
     titles = _repo_plan_titles(repo_root, ep_num)
     clips = build_derived_clips(ep_num, nums, titles)
     return clips, {"rule": WEBSITE_RULE, "website_source": source,
-                   "nums": [n for n, _, _ in clips]}
+                   "nums": [n for n, _, _ in clips],
+                   "formats": {n: "horizontal" for n, _, _ in clips}}
 
 
 if __name__ == "__main__":
@@ -327,6 +376,8 @@ if __name__ == "__main__":
     ep = int(sys.argv[1])
     clips, meta = derive_episode_clips(root, ep)
     trailer = EPISODE_TRAILERS[ep]
-    res = migrate_episode_page(root / "src" / ("%d.md" % ep), ep, clips, trailer=trailer)
+    res = migrate_episode_page(root / "src" / ("%d.md" % ep), ep, clips,
+                               trailer=trailer,
+                               formats=meta.get("formats"))
     print({**res, "website_source": meta["website_source"], "clips": len(clips)})
     sys.exit(0 if res.get("ok") else 1)

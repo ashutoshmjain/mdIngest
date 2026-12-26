@@ -78,12 +78,14 @@ class TestIssue263DerivedWebsiteSet(unittest.TestCase):
         self.assertEqual(clips, GOLDEN_252)
 
     def test_derive_253_reproduces_golden(self):
-        from test_issue_260_clips_pill_player import GOLDEN_253
+        from test_issue_260_clips_pill_player import GOLDEN_253, FORMATS_253
         if not self._tracked_media_present(253):
             self.skipTest("no tracked website MP4s in this clone (mdIngest is code-only)")
         clips, meta = cp.derive_episode_clips(REPO_ROOT, 253)
-        self.assertEqual(meta["website_source"], "git-tracked")
+        # Issue 285: derive is vertical-aware via the player manifest.
+        self.assertEqual(meta["website_source"], "player-manifest")
         self.assertEqual(clips, GOLDEN_253)
+        self.assertEqual(meta["formats"], FORMATS_253)
         # 253-5.mp4 exists on disk (user worktree) but is NOT tracked:
         # GitHub-presence excludes it (live proof; 252-13 rotated into the
         # golden when the user published it).
@@ -99,10 +101,13 @@ class TestIssue263DerivedWebsiteSet(unittest.TestCase):
         self.assertIn(expected, text)
 
     def test_253_page_block_golden(self):
+        from test_issue_260_clips_pill_player import FORMATS_253
         text = _skip_no_src(self, 253)
-        clips, _ = cp.derive_episode_clips(REPO_ROOT, 253)
+        clips, meta = cp.derive_episode_clips(REPO_ROOT, 253)
         expected = ("<!-- VIDEO_STRIP_START -->\n"
-                    + cp.render_player_block(253, clips, trailer=cp.EP253_TRAILER)
+                    + cp.render_player_block(253, clips, trailer=cp.EP253_TRAILER,
+                                              formats=meta.get("formats")
+                                              or FORMATS_253)
                     + "<!-- VIDEO_STRIP_END -->")
         self.assertIn(expected, text)
 

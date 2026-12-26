@@ -678,6 +678,23 @@ def _sync_player_page(text, repo_root, ep_num, extra_nums=(), hub_root=None, nl=
     block = cp.render_player_block(int(ep_num), derived, trailer=trailer,
                                      formats=formats or None)
     block = block.replace('\n', nl)
+    # Issue 285 guard: the rebuilt block must carry exactly the manifest's
+    # srcs — a downgrade (vertical src replaced by horizontal) or a drop
+    # (manifest clip missing from the block) fails the sync instead of
+    # silently shipping a regressed page.
+    block_srcs = set(re.findall(
+        r'ddma/docs/episodes/%s/clips/%s-[^"\s]+\.mp4'
+        % (re.escape(ep_num), re.escape(ep_num)), block))
+    manifest_srcs = set(c["src"] for c in manifest["clips"])
+    # extra_nums (single-clip publish path) legitimately add the new clip's
+    # src ahead of the manifest rewrite — allow exactly those.
+    allowed = set(manifest_srcs)
+    for _n, _t, _s in derived:
+        allowed.add(_s)
+    if not block_srcs <= allowed or not manifest_srcs <= block_srcs:
+        return text, False, {'ok': False,
+                             'error': ('page/manifest src mismatch: block=%s manifest=%s'
+                                       % (sorted(block_srcs), sorted(manifest_srcs)))}
     new_inner = nl + block
     if inner == new_inner:
         return text, False, {'ok': True, 'added': [], 'before': _list_page_clip_nums(text, ep_num),
