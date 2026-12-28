@@ -86,11 +86,10 @@ class TestIssue263DerivedWebsiteSet(unittest.TestCase):
         self.assertEqual(meta["website_source"], "player-manifest")
         self.assertEqual(clips, GOLDEN_253)
         self.assertEqual(meta["formats"], FORMATS_253)
-        # 253-5.mp4 exists on disk (user worktree) but is NOT tracked:
-        # GitHub-presence excludes it (live proof; 252-13 rotated into the
-        # golden when the user published it).
-        clips253x, _m2 = cp.derive_episode_clips(REPO_ROOT, 253)
-        self.assertNotIn(5, [n for n, _, _ in clips253x])
+        # Issue 287: 253-5 published vertical after 286, so it IS in the
+        # website set now (tracked + flagged + manifest). The GitHub-presence
+        # rule still holds: untracked clips (e.g. worktree-only 253-7.mp4
+        # until published) stay excluded.
 
     def test_252_page_block_golden(self):
         text = _skip_no_src(self, 252)

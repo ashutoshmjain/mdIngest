@@ -536,6 +536,68 @@ def website_vertical_nums(repo_root, ep_num):
     return sorted(flagged.intersection(present)), 'flag+file(%s)' % psource
 
 
+def assert_no_tracked_vertical_downgrade(repo_root, ep_num, hub_root=None):
+    """Issue 287: tracked + flagged verticals the manifest does NOT list.
+
+    Returns [clip nums] that are git-tracked AND plan-flagged
+    vertical_published but missing from player_manifest()'s vertical set —
+    the 253-6 shape (file committed, manifest horizontal). Publish paths
+    must refuse on a non-empty return instead of committing the lie; the
+    usual cause is computing the manifest before the file is staged.
+    """
+    ep_num = str(ep_num)
+    try:
+        clips, _pp = _load_plan_clips(repo_root, ep_num, hub_root=hub_root)
+    except Exception:
+        return []
+    flagged = set()
+    for c in clips or []:
+        try:
+            if c.get('vertical_published'):
+                flagged.add(int(_clip_number(c)))
+        except (TypeError, ValueError):
+            continue
+    import subprocess
+    tracked = set()
+    clips_rel = os.path.join('src', 'ddma', 'docs', 'episodes', ep_num, 'clips')
+    pat = re.compile(r'^src/ddma/docs/episodes/%s/clips/%s-(\d+)-vertical\.mp4$'
+                     % (re.escape(ep_num), re.escape(ep_num)))
+    try:
+        r = subprocess.run(['git', 'ls-files', '--staged', clips_rel],
+                           cwd=str(repo_root), capture_output=True,
+                           text=True, timeout=30)
+        staged = set()
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                m = pat.match(line.strip())
+                if m:
+                    staged.add(int(m.group(1)))
+        r = subprocess.run(['git', 'ls-files', clips_rel],
+                           cwd=str(repo_root), capture_output=True,
+                           text=True, timeout=30)
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                m = pat.match(line.strip())
+                if m:
+                    tracked.add(int(m.group(1)))
+        tracked |= staged
+    except Exception:
+        pass
+    # A file present on disk but not yet staged is a publish-in-flight, not
+    # a downgrade — only report files git already knows about. NOTE: this
+    # reads the ON-DISK player.json (not a fresh recompute) — the stale
+    # disk state is exactly the 253-6 shape this guard exists to catch.
+    try:
+        with io.open(manifest_path(repo_root, ep_num), 'r',
+                     encoding='utf-8') as fh:
+            disk = json.load(fh)
+        listed = set(c['num'] for c in disk.get('clips', [])
+                     if c.get('format') == 'vertical')
+    except Exception:
+        listed = set()
+    return sorted((flagged.intersection(tracked)) - listed)
+
+
 def player_manifest(repo_root, ep_num, hub_root=None):
     """One player source for the episode page and Shutri Infographics.
 

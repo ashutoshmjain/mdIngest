@@ -85,7 +85,7 @@ class TestIssue264PublishPlayerNoDup(unittest.TestCase):
 
     def test_detector_matches_committed_player_shapes(self):
         # Issue 283: the 253 page picks up published verticals + clip 0.
-        for ep, want in (("252", list(range(15))), ("253", [0, 1, 2, 3, 4, 6])):
+        for ep, want in (("252", list(range(15))), ("253", [0, 1, 2, 3, 4, 5, 6])):
             p = REPO_ROOT / "src" / ("%s.md" % ep)
             if not p.exists():
                 self.skipTest("no src/%s.md in this clone" % ep)

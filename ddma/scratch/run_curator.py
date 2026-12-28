@@ -2617,6 +2617,54 @@ def suggest_toc_keywords(project_id, clip_num):
             "source": kw["source"]}, None
 
 
+BEATS_BASE = os.environ.get("BEATS_BASE", "http://127.0.0.1:8001")
+
+
+def _maybe_parallel_toc_design(project_id, clip_num, target_clip, _post=None):
+    """Issue 287 Req 1: a Cutroom Mosaic trigger also starts Beats TOC work.
+
+    Opt-in per clip via plan flag ``parallel_toc`` (absent/off = "off",
+    zero behavior change — the Mosaic run proceeds exactly as before).
+    When on: fire-and-forget POST to Beats /api/beats/design_artifacts
+    {ep, clip_num, kind toc} (10s timeout, best-effort, never raises) plus
+    the deterministic transcript-only toc_preview computed in-process
+    (Req 2 title-first: titles visible immediately, editable in Beats while
+    Mosaic/Manim run; the render uses the edited titles). Never starts,
+    stops, or otherwise touches Mosaic runs. Returns a short status string
+    for the trigger response.
+    """
+    try:
+        if not (target_clip or {}).get("parallel_toc"):
+            return "off"
+    except Exception:
+        return "off"
+    try:
+        preview, err = suggest_toc_keywords(project_id, clip_num)
+    except Exception as e:
+        return "preview-failed: %s" % e
+    if err or not preview:
+        return "preview-failed: %s" % (err or "no titles")
+    poster = _post or requests.post
+    try:
+        ep_num = str(project_id).replace("episode_", "")
+        r = poster("%s/api/beats/design_artifacts" % BEATS_BASE,
+                   json={"ep": ep_num, "clip_num": int(clip_num),
+                         "kind": "toc"},
+                   timeout=10)
+        detail = {}
+        try:
+            if "application/json" in (r.headers.get("content-type", "")):
+                detail = r.json() or {}
+        except Exception:
+            detail = {}
+        gid = detail.get("group", "")
+        return "started group %s (%d titles: %s)" % (
+            gid, len(preview.get("items", [])),
+            ", ".join(preview.get("items", [])[:6]))
+    except Exception as e:
+        return "design-post failed (Mosaic run unaffected): %s" % e
+
+
 def _resolve_hub_audio_readonly(ep_str, hub_root=None):
     """Issue 213: Locate canonical episode audio on dd_hub without copying/writing.
     Prefers continuous .m4a (GEMINI.md invariant) over .mp3/.wav."""
@@ -5424,7 +5472,17 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     daemon=True
                 )
                 t.start()
-                
+
+                # Issue 287 Req 1: opt-in parallel Beats TOC design for the
+                # same clip (plan flag parallel_toc, off by default). When
+                # off the Mosaic run proceeds exactly as before. Best-effort,
+                # never raises, never touches the Mosaic run.
+                try:
+                    _parallel = _maybe_parallel_toc_design(
+                        project_id, clip_num, target_clip)
+                except Exception as _pe:
+                    _parallel = "hook-error (Mosaic run unaffected): %s" % _pe
+
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
@@ -5433,7 +5491,8 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "success": True,
                     "job_id": f"{project_id}_{clip_num}",
                     "status_url": f"/get-mosaic-status?id={project_id}&num={clip_num}",
-                    "message": "Mosaic run started."
+                    "message": "Mosaic run started.",
+                    "parallel_toc": _parallel
                 }).encode('utf-8'))
                 return
             except Exception as e:
@@ -6350,23 +6409,51 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 target_clip["vertical_published_url"] = clip_url
                 target_clip["vertical_published_duration"] = vertical_dur
                 save_plan(project_id, plan_data, writer="curator")
+                # Issue 287: stage the vertical file BEFORE the manifest is
+                # computed — the website set is git-tracked, so computing
+                # the manifest first ships a horizontal manifest next to a
+                # vertical file (the 253-6 shape). Staging is not committing.
+                try:
+                    subprocess.run(["git", "add", "--", os.path.join(
+                        "src", "ddma", "docs", "episodes", ep_num, "clips",
+                        vert_name)], cwd=repo_root, check=True,
+                        capture_output=True, text=True)
+                except Exception as _ae:
+                    raise Exception(f"could not stage published {vert_name}: {_ae}")
                 # Issue 283: rewrite the player manifest and rebuild the
                 # episode page player block (vertical-first pickup) BEFORE
-                # the scoped commit so all ride atomically. Non-fatal: a
-                # sync refusal is reported, never breaks the publish.
+                # the scoped commit so all ride atomically. Issue 287: a
+                # sync refusal is FATAL — committing a refused page ships
+                # the lie the guard exists to prevent.
                 sync_detail = 'manifest+page unchanged'
                 try:
                     import carousel_sync as _csync
                     _mchanged, _mpath, _mfest = _csync.write_player_manifest(
                         repo_root, ep_num)
                     _sync_res = _csync.sync_episode_carousel(repo_root, ep_num)
+                    if not _sync_res.get("success", True):
+                        raise Exception("page sync refused: %s" % (
+                            _sync_res.get("error", "unknown")))
                     sync_detail = ('manifest %s, page %s' % (
                         'updated' if _mchanged else 'unchanged',
                         'rebuilt' if _sync_res.get('changed') else 'unchanged'))
                     print(f"[publish-vertical] {project_id} clip {clip_num}: {sync_detail}")
                 except Exception as ce:
-                    sync_detail = 'sync skipped (%s)' % ce
-                    print(f"[publish-vertical] {project_id} clip {clip_num}: {sync_detail}")
+                    raise Exception("manifest/page sync refused: %s" % ce)
+                # Issue 287: never commit a lie — a tracked + flagged
+                # vertical missing from the fresh manifest refuses the
+                # publish instead of shipping horizontal next to vertical.
+                try:
+                    import carousel_sync as _csync2
+                    _downgraded = _csync2.assert_no_tracked_vertical_downgrade(
+                        repo_root, ep_num)
+                except Exception:
+                    _downgraded = []
+                if _downgraded:
+                    raise Exception(
+                        f"manifest downgrade refused: tracked+published vertical "
+                        f"clip(s) {_downgraded} missing from player.json — "
+                        f"not calling clip {clip_num} published")
                 rel_vert = "src/ddma/docs/episodes/%s/clips/%s" % (ep_num, vert_name)
                 rel_plancopy = "src/ddma/docs/episodes/%s/plan.json" % ep_num
                 rel_manifest = "src/ddma/docs/episodes/%s/player.json" % ep_num

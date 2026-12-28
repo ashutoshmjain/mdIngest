@@ -305,6 +305,67 @@ def _acoustic_speech_tail_end(run_path, caption_end, sting_start):
         return None
 
 
+def design_title_signature(design):
+    """Issue 287 Req 3: the title-relevant slice of a clip design.
+
+    (kind, titles, item count + texts, reveal timings rounded, stage
+    count). Two designs with equal structural keys but different title
+    text are a "title-only" change; anything else structural is
+    "structural".
+    """
+    if not isinstance(design, dict):
+        return ["unknown"]
+
+    def _rt(v):
+        try:
+            return round(float(v), 3)
+        except Exception:
+            return 0.0
+
+    items = design.get("toc_items") or []
+    times = design.get("toc_reveal_times") or []
+    stages = design.get("stages") or []
+    # JSON-native (lists, not tuples): title_sig is stamped into merge
+    # sidecars, and a tuple would never equal its JSON round-trip.
+    return [str(design.get("kind") or ""),
+            str(design.get("title") or ""),
+            str(design.get("toc_title") or ""),
+            [str(t) for t in items],
+            [_rt(t) for t in times],
+            len(stages)]
+
+
+def design_change_scope(old_design, new_design):
+    """Issue 287 Req 3: "identical" | "title-only" | "structural".
+
+    old_design may be a design dict or a stored title-signature
+    tuple/list (as stamped in merge sidecars); a missing/unknown old
+    design cannot be proven title-only, so "structural".
+    """
+    try:
+        new_sig = design_title_signature(new_design)
+    except Exception:
+        return "structural"
+    try:
+        if isinstance(old_design, (list, tuple)):
+            old_sig = tuple(old_design)
+        else:
+            old_sig = design_title_signature(old_design)
+    except Exception:
+        return "structural"
+    if not old_sig or old_sig == ["unknown"]:
+        return "structural"
+    if list(old_sig) == list(new_sig):
+        return "identical"
+    if (len(old_sig) == len(new_sig) == 6
+            and old_sig[0] == new_sig[0]
+            and len(old_sig[3]) == len(new_sig[3])
+            and list(old_sig[4]) == list(new_sig[4])
+            and old_sig[5] == new_sig[5]):
+        return "title-only"
+    return "structural"
+
+
 def detect_trailing_sting_trim(clip, run_duration=None, run_path=None,
                                probe=None):
     """Decide the longform end for a clip with a trailing music sting.
@@ -1235,9 +1296,20 @@ def _segment_inputs_fingerprint(ep, clip, ddma_dir, dd_hub_root, manim_p, run_p)
         sb_path = Path(ddma_dir) / "projects" / f"episode_{ep}" / "storyboards" / f"clip_{c_num}_storyboard.json"
         if sb_path.exists():
             design_sha = _hl.sha256(sb_path.read_bytes()).hexdigest()
+            try:
+                fp["title_sig"] = list(design_title_signature(
+                    json.loads(sb_path.read_bytes()).get("design") or {}))
+            except Exception:
+                fp["title_sig"] = ["unknown"]
         else:
             scenes = (clip or {}).get("infographic_scenes") or []
             design_sha = "scenes:" + _hl.sha256(json.dumps(scenes, sort_keys=True).encode("utf-8")).hexdigest()
+            try:
+                fp["title_sig"] = list(design_title_signature(
+                    {"stages": scenes,
+                     "kind": (scenes[0].get("kind") if scenes else "")}))
+            except Exception:
+                fp["title_sig"] = ["unknown"]
     except Exception:
         design_sha = ""
     fp["design_sha"] = design_sha
@@ -1844,6 +1916,28 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
             seg_target = float(dur)
             strip_end = None
 
+    # Issue 287 Req 3/4: report the design-change scope of this merge —
+    # title-only changes reuse the Mosaic run + geometry cache and re-render
+    # text/TOC layers only; structural changes re-render fully. Scope comes
+    # from the last stamped sidecar title_sig vs the current design; the
+    # merge itself always rebuilds explicitly (no silent reuse).
+    _scope = "structural"
+    try:
+        _sb_now = Path(ddma_dir) / "projects" / f"episode_{ep}" / "storyboards" / f"clip_{c_num}_storyboard.json"
+        _des_now = {}
+        if _sb_now.exists():
+            _des_now = json.loads(_sb_now.read_bytes()).get("design") or {}
+        else:
+            _des_now = {"stages": (clip or {}).get("infographic_scenes") or []}
+        _last_sc = _read_segment_sidecar(ddma_dir, ep, c_num, eff_hub_root)
+        _last_sig = ((_last_sc or {}).get("inputs") or {}).get("title_sig")
+        if _last_sig:
+            _scope = design_change_scope(_last_sig, _des_now)
+        else:
+            _scope = "structural"
+    except Exception:
+        _scope = "structural"
+
     # Hub-first Phase 0: adopt, don't re-render. A local segment of the
     # expected duration with no fingerprint yet gets stamped and treated as
     # merged. Explicit merge path only -- viewing never adopts (read-only).
@@ -1866,7 +1960,7 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
                 return {"status": "merged", "clip_num": c_num, "segment_path": str(_adopt_seg),
                         "duration": round(float(_adopt_dur), 3), "run_duration": round(float(_adopt_exp), 3),
                         "run_id": run_id, "manim_path": str(manim_p), "adopted": True,
-                        "sting_strip": strip_info}
+                        "sting_strip": strip_info, "design_scope": _scope}
         except Exception:
             pass
 
@@ -1962,6 +2056,7 @@ def merge_clip_segment(ep, clip, total_clips, ddma_dir, dd_hub_root,
         "run_id": run_id,
         "manim_path": str(manim_p),
         "sting_strip": strip_info,
+        "design_scope": _scope,
     }
 
 
@@ -2248,6 +2343,18 @@ def ensure_vertical_toc(ep, clip, storyboard, duration_s, ddma_dir,
         raise VerticalBuildError(
             f"vertical: clip {clip.get('num')} TOC design has no toc stages")
     want_fp = _vertical_toc_design_fingerprint(storyboard)
+    # Issue 287: the cached TOC is rendered FOR a seg target — a sting
+    # toggle flip (or acoustic-tail change) keeps the design but moves the
+    # target, so the cache key includes duration + strip state. Without
+    # this, unchecking "strip" reuses the stripped-length TOC and the sting
+    # stays absent. duration_s is rounded at every producer; compare exact.
+    try:
+        _tog = clip_strip_toggle(clip)
+        _on = _tog[0] if isinstance(_tog, (list, tuple)) else _tog
+        want_strip = "on" if _on else "off"
+    except Exception:
+        want_strip = "on"
+    want_dur = round(float(duration_s), 3)
     local, hub = resolve_vertical_toc_paths(ddma_dir, ep, int(clip.get("num", 0)),
                                             dd_hub_root)
     sidecar = local.with_suffix(".json")
@@ -2255,7 +2362,14 @@ def ensure_vertical_toc(ep, clip, storyboard, duration_s, ddma_dir,
         try:
             if local.exists() and local.stat().st_size > 0 and sidecar.exists():
                 have = json.loads(sidecar.read_text(encoding="utf-8"))
-                if have.get("design_fingerprint") == want_fp:
+                have_dur = None
+                try:
+                    have_dur = round(float(have.get("duration")), 3)
+                except Exception:
+                    have_dur = None
+                if (have.get("design_fingerprint") == want_fp
+                        and have_dur == want_dur
+                        and str(have.get("strip") or "on") == want_strip):
                     if on_progress:
                         on_progress(60, "vertical toc cached")
                     return {"path": str(local), "rendered": False,
@@ -2273,7 +2387,8 @@ def ensure_vertical_toc(ep, clip, storyboard, duration_s, ddma_dir,
                             on_scene=_toc_prog if on_progress else None)
     sidecar.write_text(json.dumps({"version": 1, "design_fingerprint": want_fp,
                                    "geometry_version": VERTICAL_SIDECAR_VERSION,
-                                   "duration": duration_s,
+                                   "duration": want_dur,
+                                   "strip": want_strip,
                                    "stages": len(stages)}, indent=2),
                        encoding="utf-8")
     if hub is not None:

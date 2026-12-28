@@ -1162,6 +1162,40 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                         : ' — no reason returned; restart the Beats server from the current tree, then retry');
             return new Error(msg);
         }
+        async function remergeOnly() {
+            // Issue 287 (mock): Re-merge only — merge-stage changes (sting
+            // toggle, retimed titles already rendered) with NO design and
+            // NO Manim re-render. Reuses the stored Manim + Mosaic run via
+            // the existing render_both merge path for both formats.
+            const cleanId = beatsEpisode();
+            const cNum = normClipNum(lfActiveClipNum);
+            if (!confirm('Re-merge Part ' + cNum + ' (both formats) from the STORED Manim + Mosaic run?\nNo design, no Manim re-render — merge-stage only (sting on/off, already-rendered titles).')) return;
+            if (lfOneButtonBusy[cNum]) return;
+            lfOneButtonBusy[cNum] = true;
+            setOneButtonProgress(cNum, 60, 're-merging');
+            try {
+                const group = await triggerRenderBoth(cNum, ['horizontal', 'vertical']);
+                const rdata = await awaitRenderBothGroup(group, cNum);
+                const jobs = rdata.jobs || [];
+                const lines = jobs.map(function (j) {
+                    const dd = (typeof j.duration === 'number') ? j.duration.toFixed(2) + 's' : '';
+                    const res = (j.format === 'vertical') ? '1080x1920' : '1920x1080';
+                    let line = j.format + ' ' + res + (dd ? ' ' + dd : '') + (j.note ? ' [' + j.note + ']' : '');
+                    return line;
+                });
+                setOneButtonProgress(cNum, null);
+                showDrmMessage(true, 'Part ' + cNum + ' re-merged: ' + lines.join(' + '));
+                await refreshVerticalPanelFromOutcome(cleanId, cNum);
+                try { showToast('Part ' + cNum + ' re-merged both formats'); } catch (eT) {}
+            } catch (e) {
+                setOneButtonProgress(cNum, null);
+                showDrmMessage(false, 'Part ' + cNum + ' re-merge failed: ' + e.message);
+                showToast('Re-merge failed: ' + e.message);
+            } finally {
+                lfOneButtonBusy[cNum] = false;
+                try { applyOneButtonGate(); } catch (eG) {}
+            }
+        }
         async function designRenderMerge() {
             const cleanId = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
@@ -1408,6 +1442,17 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 '<button type="button" id="btn-patch-lf-chapter" onclick="patchActiveLongformChapter()" title="' + escapeHtml(patchTitle) + '" style="background:var(--accent-indigo);color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' +
                 (patchEnabled ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
                 (patchEnabled ? '' : ' disabled') + '>⚡ Patch (~30s)</button>';
+            // Issue 287 (mock): Re-merge only — merge-stage changes with no
+            // design/Manim re-render. Enabled when a Manim artifact exists
+            // (merge needs the stored Manim); the server refuses otherwise
+            // with a reported reason.
+            const remergeTitle = hasManim
+                ? 'Re-merge both formats from the STORED Manim + Mosaic run — no design, no Manim re-render. Use after a sting-toggle flip or when merge-stage inputs changed.'
+                : 'Re-merge needs a Manim artifact first — run Design + Render + Merge first.';
+            const remergeBtnHtml =
+                '<button type="button" id="btn-remerge-only" onclick="remergeOnly()" title="' + escapeHtml(remergeTitle) + '" style="background:#059669;color:#fff;border:3px solid yellow;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' +
+                (hasManim ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
+                (hasManim ? '' : ' disabled') + '>↻ Re-merge only (sting on/off)</button>';
             container.innerHTML =
                 '<div id="lf-manim-panel" style="padding:16px 20px;background:var(--bg-color);display:flex;flex-direction:column;gap:12px;">' +
                 '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:12px 16px;">' +
@@ -1425,6 +1470,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 '</div></div>' +
                 '<div id="lf-manim-patch-bar" style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
                 patchBtnHtml +
+                remergeBtnHtml +
                 (patchHintHtml ? '<span style="font-size:0.76rem;color:var(--text-dark-secondary);">' + patchHintHtml + '</span>' : '') +
                 '</div></div>';
             let renderBothMsgHtml = '';
