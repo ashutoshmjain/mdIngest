@@ -11,6 +11,8 @@ except the 285-guarded page sync paths which are not touched here):
 - Req 3: design_change_scope identical / title-only / structural.
 - Req 1: _maybe_parallel_toc_design is a no-op without the plan flag and
   posts Beats design_artifacts with an injected poster when flagged.
+  (Issue 292 supersedes the default: absent flag = ON, explicit
+  parallel_toc False = off, stored storyboard wins over the auto cast.)
 - Req 2: suggest_toc_keywords is deterministic for the same plan.
 - Req 6: _segment_inputs_fingerprint is stable for identical inputs
   (merge reuse path), and design_scope reporting keys off title_sig.
@@ -211,24 +213,45 @@ class TestIssue287DesignScope(unittest.TestCase):
 
 
 class TestIssue287ParallelTrigger(unittest.TestCase):
-    def test_flag_off_is_noop(self):
+    # Issue 292 supersedes the 287 opt-in default: parallel is ON unless
+    # the clip explicitly opts out (parallel_toc False), and a stored
+    # storyboard wins over the auto cast (never replaced).
+    def _stub_auto(self, RC):
+        real_suggest = RC.suggest_toc_keywords
+        RC.suggest_toc_keywords = lambda _p, _c: (
+            {"title": "T", "items": ["A", "B"], "times": [1.0, 2.0],
+             "source": "keywords"}, None)
+        self.addCleanup(setattr, RC, "suggest_toc_keywords", real_suggest)
+        real_sb = RC.get_storyboard_filepath
+        RC.get_storyboard_filepath = lambda _p, _c: "/nonexistent/sb.json"
+        self.addCleanup(setattr, RC, "get_storyboard_filepath", real_sb)
+        persisted = []
+        real_persist = RC._persist_parallel_design
+        RC._persist_parallel_design = lambda p, c, g, s: persisted.append(
+            (p, c, g, s))
+        self.addCleanup(setattr, RC, "_persist_parallel_design",
+                        real_persist)
+        return persisted
+
+    def test_explicit_false_is_noop(self):
         import run_curator as RC
+        persisted = self._stub_auto(RC)
         calls = []
 
         def nop_post(*a, **k):
             calls.append((a, k))
-            raise AssertionError("must not post when flag is off")
+            raise AssertionError("must not post when explicitly off")
         self.assertEqual(
-            RC._maybe_parallel_toc_design("episode_253", 7, {}, _post=nop_post),
-            "off")
-        self.assertEqual(calls, [])
-        self.assertEqual(
-            RC._maybe_parallel_toc_design("episode_253", 7, None,
+            RC._maybe_parallel_toc_design("episode_253", 7,
+                                          {"parallel_toc": False},
                                           _post=nop_post),
-            "off")
+            "off (toggle)")
+        self.assertEqual(calls, [])
+        self.assertEqual(persisted, [("episode_253", 7, "", "off (toggle)")])
 
-    def test_flag_on_posts_beats(self):
+    def test_absent_flag_defaults_on(self):
         import run_curator as RC
+        persisted = self._stub_auto(RC)
         seen = []
 
         class Resp:
@@ -241,11 +264,47 @@ class TestIssue287ParallelTrigger(unittest.TestCase):
             seen.append((url, json, timeout))
             return Resp()
 
-        real_suggest = RC.suggest_toc_keywords
-        RC.suggest_toc_keywords = lambda _p, _c: (
-            {"title": "T", "items": ["A", "B"], "times": [1.0, 2.0],
-             "source": "keywords"}, None)
-        self.addCleanup(setattr, RC, "suggest_toc_keywords", real_suggest)
+        for clip in ({}, None, {"parallel_toc": True}):
+            out = RC._maybe_parallel_toc_design("episode_253", 7, clip,
+                                                _post=fake_post)
+            self.assertIn("h2-253-7", out)
+        self.assertEqual(len(seen), 3)
+        url, payload, timeout = seen[0]
+        self.assertTrue(url.endswith("/api/beats/design_artifacts"))
+        self.assertEqual(payload, {"ep": "253", "clip_num": 7, "kind": "toc"})
+        self.assertTrue(all(g == "h2-253-7" for _, _, g, _ in persisted))
+
+    def test_stored_design_wins_over_auto(self):
+        import run_curator as RC
+        self._stub_auto(RC)
+        real_sb = RC.get_storyboard_filepath
+        RC.get_storyboard_filepath = lambda _p, _c: __file__
+        calls = []
+
+        def nop_post(*a, **k):
+            calls.append((a, k))
+            raise AssertionError("must not post over a stored design")
+        self.assertEqual(
+            RC._maybe_parallel_toc_design("episode_253", 7, {},
+                                          _post=nop_post),
+            "skipped (stored design present)")
+        self.assertEqual(calls, [])
+
+    def test_flag_on_posts_beats(self):
+        import run_curator as RC
+        self._stub_auto(RC)
+        seen = []
+
+        class Resp:
+            headers = {"content-type": "application/json"}
+
+            def json(self):
+                return {"success": True, "group": "h2-253-7"}
+
+        def fake_post(url, json=None, timeout=None):
+            seen.append((url, json, timeout))
+            return Resp()
+
         out = RC._maybe_parallel_toc_design(
             "episode_253", 7, {"parallel_toc": True}, _post=fake_post)
         self.assertIn("h2-253-7", out)

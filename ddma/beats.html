@@ -946,6 +946,27 @@ function hsRefreshBeats() {
             if (partBadge) partBadge.innerText = 'Part ' + cNum;
             if (!cfgContainer) return;
             const ep = beatsEpisode();
+            // Issue 292 Req 3: snapshot unsubmitted TOC edits before the
+            // rebuild below replaces lfConfigState (a finishing parallel
+            // design re-renders the panel). Restored after the rebuild.
+            let _keepTocEdits = null;
+            try {
+                const _same = lfConfigState && String(lfConfigState.ep) === String(ep) && String(lfConfigState.clip_num) === String(cNum);
+                const _ta = document.getElementById('lf-cfg-toc-items');
+                const _ti = document.getElementById('lf-cfg-toc-title');
+                const _db = document.getElementById('lf-manim-directive');
+                if (_same && _ta && _ti) {
+                    const _domItems = String(_ta.value || '').split('\n').map(s => s.trim()).filter(Boolean).slice(0, 6);
+                    const _domTitle = String(_ti.value || '');
+                    const _domDir = _db ? String(_db.value || '') : null;
+                    const _oldItems = Array.isArray(lfConfigState.toc_items) ? lfConfigState.toc_items.slice(0, 6) : [];
+                    _keepTocEdits = {
+                        items: (_domItems.join('\n') !== _oldItems.join('\n')) ? _domItems : null,
+                        title: (_domTitle !== String(lfConfigState.toc_title || '')) ? _domTitle : null,
+                        directive: (_domDir !== null && _domDir !== String(lfConfigState.directive || '')) ? _domDir : null
+                    };
+                }
+            } catch (eKeep) { _keepTocEdits = null; }
             let pData = null;
             try {
                 const res = await fetch('/api/beats/design_prompt?ep=' + encodeURIComponent(ep) + '&clip_num=' + cNum);
@@ -1007,6 +1028,13 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 composed_prompt: ''
             };
             lfConfigState.composed_prompt = (pData && pData.composed_prompt) || composeClientEffectivePrompt(lfConfigState);
+            // Issue 292 Req 3: restore unsubmitted TOC edits the rebuild
+            // would otherwise wipe (never revert to stored/proposal text).
+            if (_keepTocEdits) {
+                if (_keepTocEdits.items !== null) lfConfigState.toc_items = _keepTocEdits.items;
+                if (_keepTocEdits.title !== null) lfConfigState.toc_title = _keepTocEdits.title;
+                if (_keepTocEdits.directive !== null) lfConfigState.directive = _keepTocEdits.directive;
+            }
             const shownPrompt = lfConfigState.prompt_dirty ? lfConfigState.prompt_override : lfConfigState.composed_prompt;
             const rerenderEnabled = hasStoredDesign;
             const rerenderTitle = rerenderEnabled
@@ -1507,6 +1535,27 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 '<button type="button" id="btn-remerge-only" onclick="remergeOnly()" title="' + escapeHtml(remergeTitle) + '" style="background:#059669;color:#fff;border:3px solid yellow;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' +
                 (hasManim ? '' : 'opacity:0.45;cursor:not-allowed;') + '"' +
                 (hasManim ? '' : ' disabled') + '>↻ Re-merge only (sting on/off)</button>';
+            // Issue 292 Req 4 (mock): Merge Mosaic one-click — disabled
+            // "waiting…" while the run is absent, one click (stored Manim +
+            // landed run, same remerge path) when the run has landed.
+            const _mmState = (mergeStatus && typeof mergeStatus.state === 'string') ? mergeStatus.state : '';
+            const _mmHasRun = Boolean(mergeStatus && mergeStatus.has_mosaic_run);
+            let mergeMosaicBtnHtml = '';
+            {
+                const _dis = 'opacity:0.45;cursor:not-allowed;';
+                if (!hasManim) {
+                    mergeMosaicBtnHtml = '<button type="button" id="btn-merge-mosaic" disabled title="Merge needs a Manim artifact first — run Design + Render + Merge first." style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' + _dis + '">Merge Mosaic (needs Manim)</button>';
+                } else if (_mmState === 'merged') {
+                    mergeMosaicBtnHtml = '<button type="button" id="btn-merge-mosaic" disabled title="Segment merged — Play Clip above." style="background:#16a34a;color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' + _dis + '">Merged ✓</button>';
+                } else if (_mmState === 'merging') {
+                    mergeMosaicBtnHtml = '<button type="button" id="btn-merge-mosaic" disabled title="Merge running…" style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' + _dis + '">Merging…</button>';
+                } else if (_mmHasRun && (_mmState === 'needs_merge' || _mmState === 'failed' || _mmState === '')) {
+                    const _lbl = (_mmState === 'failed') ? 'Retry merge' : 'Merge Mosaic';
+                    mergeMosaicBtnHtml = '<button type="button" id="btn-merge-mosaic" onclick="remergeOnly()" title="Merge the STORED Manim with the landed Mosaic run — one click, no re-render." style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;">' + _lbl + '</button>';
+                } else {
+                    mergeMosaicBtnHtml = '<button type="button" id="btn-merge-mosaic" disabled title="Manim ready — merge unlocks when the Mosaic run lands. (Mosaic runs in Cutroom.)" style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:8px 14px;font-size:0.8rem;font-weight:800;cursor:pointer;' + _dis + '">Merge Mosaic (waiting…)</button>';
+                }
+            }
             container.innerHTML =
                 '<div id="lf-manim-panel" style="padding:16px 20px;background:var(--bg-color);display:flex;flex-direction:column;gap:12px;">' +
                 '<div style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:12px 16px;">' +
@@ -1524,6 +1573,7 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 '</div></div>' +
                 '<div id="lf-manim-patch-bar" style="background:var(--card-bg);border:1px solid var(--border-color);border-radius:10px;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
                 patchBtnHtml +
+                mergeMosaicBtnHtml +
                 remergeBtnHtml +
                 (patchHintHtml ? '<span style="font-size:0.76rem;color:var(--text-dark-secondary);">' + patchHintHtml + '</span>' : '') +
                 '</div></div>';

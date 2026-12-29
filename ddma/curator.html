@@ -7470,6 +7470,59 @@ async function hsRefreshStrip(url, elId) {
             });
         }
 
+        // Issue 292: reattachable parallel-Manim/design status line per card.
+        // Reads server truth (/parallel-design-status, plan-stored group id
+        // + live Beats group, artifact fallback). Never touches Mosaic.
+        async function pollParallelDesignStatus(idx) {
+            const line = document.getElementById(`parallelDesignLine_${idx}`);
+            if (!line || !clips[idx]) return;
+            const clip = clips[idx];
+            const setLine = (text, color, title) => {
+                if (!text) { line.style.display = 'none'; line.textContent = ''; line.removeAttribute('title'); return; }
+                line.style.display = 'block';
+                line.style.color = color || '';
+                line.textContent = text;
+                if (title) line.title = title; else line.removeAttribute('title');
+            };
+            if (clip.parallel_toc === false) { setLine(''); return; }
+            // The client plan copy lags the server persist after a trigger,
+            // so fetch whenever a Mosaic run is active too (server truth).
+            let mosaicActive = false;
+            try {
+                mosaicActive = (typeof clipStatuses !== 'undefined') &&
+                    clipStatuses[clip.num] && clipStatuses[clip.num].mosaic_state === 'processing';
+            } catch (eM) {}
+            if (!clip.parallel_design_group && !mosaicActive) {
+                setLine('Parallel Manim: starts with Mosaic (default on)', 'var(--text-muted)');
+                return;
+            }
+            try {
+                const res = await fetch(`/parallel-design-status?id=${activeProjectId}&num=${clip.num}`);
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok || !d.success) throw new Error((d && d.error) || ('http ' + res.status));
+                if (d.state === 'running') {
+                    const pct = (d.progress == null ? '' : ' ' + d.progress + '%');
+                    setLine(`Parallel Manim: ${d.stage || 'working'}${pct}… — Mosaic unaffected`, '');
+                    setTimeout(() => { if (document.getElementById(`parallelDesignLine_${idx}`)) pollParallelDesignStatus(idx); }, 4000);
+                } else if (d.state === 'done') {
+                    setLine('Parallel Manim done — merge in Beats Studio', 'green');
+                } else if (d.state === 'designed') {
+                    setLine(`Parallel Manim designed${d.stage ? ' (' + d.stage + ')' : ''} — render in Beats Studio`, '');
+                } else if (d.state === 'failed') {
+                    const err = d.error || d.memo || 'see Beats Studio';
+                    setLine(`Manim failed: ${err} — Mosaic unaffected`, 'red', err);
+                } else if (d.state === 'beats-unreachable') {
+                    setLine(`Beats unreachable (${d.error || ''}) — Mosaic unaffected`, 'var(--text-muted)', d.error || '');
+                } else if (d.state === 'off') {
+                    setLine('');
+                } else {
+                    setLine(`Parallel Manim: ${d.memo || d.state || 'idle'} — Mosaic unaffected`, 'var(--text-muted)', d.memo || '');
+                }
+            } catch (err) {
+                setLine('Parallel Manim status unavailable — Mosaic unaffected', 'var(--text-muted)', String((err && err.message) || err));
+            }
+        }
+
         function exportToMosaic(clipIdx, btnEl, force = false) {
             const clip = clips[clipIdx];
             if (!clip || !clip.locked) {
@@ -7524,6 +7577,7 @@ async function hsRefreshStrip(url, elId) {
                 })
                 .then(data => {
                     fetchCompiledVideos();
+                    try { pollParallelDesignStatus(clipIdx); } catch (eP) {}
                 })
                 .catch(err => {
                     btnEl.disabled = false;
@@ -8395,6 +8449,13 @@ async function hsRefreshStrip(url, elId) {
                     mosaicBtnHtml = `<button class="btn btn-mini btn-card-mosaic btn-status-gray" style="font-weight: 600; opacity: 0.4; cursor: not-allowed;" disabled title="Lock clip first to enable Mosaic">🌌 Mosaic</button>`;
                 }
 
+                // Issue 292: parallel-Manim toggle (default ON). Same lock
+                // gating as Mosaic; unchecking writes parallel_toc=false.
+                const parallelOn = clip.parallel_toc !== false;
+                const parallelToggleHtml = isLocked
+                    ? `<label class="btn btn-secondary btn-mini" style="font-weight:600; display:inline-flex; align-items:center; gap:0.3rem; cursor:pointer;" title="Mosaic click also starts Manim/TOC design+render in Beats Studio in parallel (default on). Uncheck to disable for this clip."><input type="checkbox" id="parallelManimToggle_${index}" data-index="${index}" ${parallelOn ? 'checked' : ''} style="cursor:pointer;"> Parallel Manim in Beats Studio</label>`
+                    : `<label class="btn btn-secondary btn-mini btn-status-gray" style="font-weight:600; opacity:0.4; cursor:not-allowed;" title="Lock clip first to enable parallel Manim"><input type="checkbox" disabled style="cursor:not-allowed;"> Parallel Manim in Beats Studio</label>`;
+
                 // Issue 80: per-clip Publish -- same lock gating as the Mosaic button.
                 let publishBtnHtml = "";
                 if (isLocked) {
@@ -8438,11 +8499,13 @@ async function hsRefreshStrip(url, elId) {
                                 
                                 <button class="btn btn-secondary btn-mini btn-card-text" id="textCardBtn_${index}" data-index="${index}" style="font-weight:600;" title="View, edit, and align 1080×1920 burned ASS captions & spoken transcript">💬 Captions</button>
                                 ${infographicBtnHtml}
+                                ${parallelToggleHtml}
                                 ${mosaicBtnHtml}
                                 ${publishBtnHtml}
                             </div>
                         </div>
                         <div class="infographic-progress-line" id="infographicProgress_${index}" data-clip-num="${clip.num}" style="font-size:0.72rem;color:var(--text-muted);padding:0.2rem 0.6rem;display:${infoMsg ? 'block' : 'none'};">${escapeHtml(infoMsg)}</div>
+                        <div class="parallel-design-line" id="parallelDesignLine_${index}" data-clip-num="${clip.num}" style="font-size:0.72rem;color:var(--text-muted);padding:0.2rem 0.6rem;display:none;user-select:text;"></div>
                     </div>
                     
                     <div class="segments-container">
@@ -8498,6 +8561,28 @@ async function hsRefreshStrip(url, elId) {
                 card.querySelector(`#textCardBtn_${index}`)?.addEventListener('click', function(e) {
                     e.stopPropagation();
                     openClipTextModal(index);
+                });
+
+                card.querySelector(`#parallelManimToggle_${index}`)?.addEventListener('change', function(e) {
+                    e.stopPropagation();
+                    const idx = parseInt(this.dataset.index);
+                    const wantOn = this.checked;
+                    const box = this;
+                    fetch(`/clip-parallel-manim?id=${activeProjectId}&num=${clips[idx].num}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ parallel: wantOn })
+                    })
+                    .then(res => res.json().then(d => ({ ok: res.ok, d })))
+                    .then(({ ok, d }) => {
+                        if (!ok || !d.success) throw new Error((d && d.error) || 'toggle failed');
+                        clips[idx].parallel_toc = d.parallel_toc;
+                        pollParallelDesignStatus(idx);
+                    })
+                    .catch(err => {
+                        box.checked = !wantOn;
+                        showDebug('Parallel Manim toggle failed: ' + err.message, true);
+                    });
                 });
 
                 card.querySelector(`#lockCardBtn_${index}`).addEventListener('click', function(e) {
@@ -8996,6 +9081,7 @@ async function hsRefreshStrip(url, elId) {
                 }
 
                 clipListContainer.appendChild(card);
+                try { pollParallelDesignStatus(index); } catch (eP) {}
             });
             
             // Restore scroll position to prevent jumping

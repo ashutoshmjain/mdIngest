@@ -2644,29 +2644,77 @@ def suggest_toc_keywords(project_id, clip_num):
 BEATS_BASE = os.environ.get("BEATS_BASE", "http://127.0.0.1:8001")
 
 
-def _maybe_parallel_toc_design(project_id, clip_num, target_clip, _post=None):
-    """Issue 287 Req 1: a Cutroom Mosaic trigger also starts Beats TOC work.
+def _parallel_toc_enabled(target_clip):
+    """Issue 292: parallel Manim defaults ON.
 
-    Opt-in per clip via plan flag ``parallel_toc`` (absent/off = "off",
-    zero behavior change — the Mosaic run proceeds exactly as before).
-    When on: fire-and-forget POST to Beats /api/beats/design_artifacts
-    {ep, clip_num, kind toc} (10s timeout, best-effort, never raises) plus
-    the deterministic transcript-only toc_preview computed in-process
-    (Req 2 title-first: titles visible immediately, editable in Beats while
-    Mosaic/Manim run; the render uses the edited titles). Never starts,
-    stops, or otherwise touches Mosaic runs. Returns a short status string
-    for the trigger response.
+    Only an explicit ``parallel_toc: false`` plan flag opts out (the
+    Cutroom toggle writes it). Absent/True/any other value = on.
     """
     try:
-        if not (target_clip or {}).get("parallel_toc"):
-            return "off"
+        return (target_clip or {}).get("parallel_toc", True) is not False
     except Exception:
-        return "off"
+        return True
+
+
+def _persist_parallel_design(project_id, clip_num, group, status):
+    """Best-effort plan persist of the parallel-design state (reattachable).
+
+    Load-fresh + save with retries; never raises (a persist failure must
+    not touch the Mosaic run or the design post).
+    """
+    try:
+        for _ in range(3):
+            try:
+                plan = load_plan(project_id, writer="curator") or []
+                tc = next((c for c in plan
+                           if str(c.get("num")) == str(clip_num)), None)
+                if tc is None:
+                    return
+                tc["parallel_design_group"] = group or ""
+                tc["parallel_design_status"] = str(status or "")[:500]
+                save_plan(project_id, plan, writer="curator")
+                return
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+
+def _maybe_parallel_toc_design(project_id, clip_num, target_clip, _post=None):
+    """Issue 287 Req 1 / Issue 292 default-on: a Cutroom Mosaic trigger also
+    starts Beats TOC work.
+
+    On unless the clip explicitly opts out (plan flag ``parallel_toc:
+    false`` from the Cutroom toggle). Skipped when a stored storyboard
+    already exists — the user's design wins, never replaced by the auto
+    cast. When on: fire-and-forget POST to Beats /api/beats/design_artifacts
+    {ep, clip_num, kind toc} (10s timeout, best-effort, never raises) plus
+    the deterministic transcript-only toc_preview computed in-process.
+    The group id + status persist to the plan (reattachable after
+    navigation or a Beats restart). Never starts, stops, or otherwise
+    touches Mosaic runs. Returns a short status string for the trigger
+    response.
+    """
+    if not _parallel_toc_enabled(target_clip):
+        _persist_parallel_design(project_id, clip_num, "", "off (toggle)")
+        return "off (toggle)"
+    try:
+        _sb = get_storyboard_filepath(project_id, clip_num)
+        if _sb and os.path.exists(_sb):
+            _persist_parallel_design(project_id, clip_num, "",
+                                     "skipped (stored design present)")
+            return "skipped (stored design present)"
+    except Exception:
+        pass
     try:
         preview, err = suggest_toc_keywords(project_id, clip_num)
     except Exception as e:
+        _persist_parallel_design(project_id, clip_num, "",
+                                 "preview-failed: %s" % e)
         return "preview-failed: %s" % e
     if err or not preview:
+        _persist_parallel_design(project_id, clip_num, "",
+                                 "preview-failed: %s" % (err or "no titles"))
         return "preview-failed: %s" % (err or "no titles")
     poster = _post or requests.post
     try:
@@ -2682,11 +2730,15 @@ def _maybe_parallel_toc_design(project_id, clip_num, target_clip, _post=None):
         except Exception:
             detail = {}
         gid = detail.get("group", "")
-        return "started group %s (%d titles: %s)" % (
+        status = "started group %s (%d titles: %s)" % (
             gid, len(preview.get("items", [])),
             ", ".join(preview.get("items", [])[:6]))
+        _persist_parallel_design(project_id, clip_num, gid, status)
+        return status
     except Exception as e:
-        return "design-post failed (Mosaic run unaffected): %s" % e
+        status = "design-post failed (Mosaic run unaffected): %s" % e
+        _persist_parallel_design(project_id, clip_num, "", status)
+        return status
 
 
 def _resolve_hub_audio_readonly(ep_str, hub_root=None):
@@ -5907,6 +5959,135 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "locked": desired_locked,
                     "plan_rev": new_rev,
                 }).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/clip-parallel-manim':
+            # Issue 292: Cutroom toggle for default-on parallel Manim.
+            # Same atomic hub-first flag write as /clip-lock: updates ONLY
+            # target_clip['parallel_toc']. Absent flag = on; explicit False
+            # = off. Never touches Mosaic runs, renders, or anything else.
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            try:
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise ValueError("Missing project id or clip number.")
+                content_length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
+                desired = body.get("parallel", True)
+                desired_on = desired is not False
+                plan_data = load_plan(project_id, writer="curator")
+                if not isinstance(plan_data, list) or not plan_data:
+                    raise ValueError(f"Canonical plan for {project_id} is empty or missing.")
+                target_clip = next((c for c in plan_data if str(c.get("num")) == str(clip_num)), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+                target_clip["parallel_toc"] = desired_on
+                new_rev = save_plan(project_id, plan_data, writer="curator")
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "project_id": project_id,
+                    "num": target_clip.get("num"),
+                    "parallel_toc": desired_on,
+                    "plan_rev": new_rev,
+                }).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/parallel-design-status':
+            # Issue 292: reattachable parallel-Manim/design status for one clip.
+            # Reads the plan-stored group id, asks Beats for the live group
+            # state (5s timeout, best-effort), and falls back to artifact
+            # checks when the group is unknown (Beats restarted). Never
+            # touches Mosaic runs; a Beats outage is reported, never fatal.
+            project_id = params.get('id', [None])[0]
+            clip_num = params.get('num', [None])[0]
+            try:
+                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                    raise ValueError("Missing project id or clip number.")
+                plan_data = load_plan(project_id, writer="curator") or []
+                target_clip = next((c for c in plan_data if str(c.get("num")) == str(clip_num)), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+                gid = str(target_clip.get("parallel_design_group") or "")
+                memo = str(target_clip.get("parallel_design_status") or "")
+                enabled = _parallel_toc_enabled(target_clip)
+                out = {"success": True, "project_id": project_id,
+                       "num": target_clip.get("num"),
+                       "parallel_toc": enabled, "group": gid, "memo": memo,
+                       "state": "unknown", "progress": None, "error": ""}
+                live = None
+                if gid:
+                    try:
+                        r = requests.get(
+                            "%s/api/beats/design_status" % BEATS_BASE,
+                            params={"group": gid}, timeout=5)
+                        if r.ok:
+                            live = r.json()
+                    except Exception as be:
+                        live = {"_unreachable": str(be)[:200]}
+                if isinstance(live, dict) and live.get("success"):
+                    jobs = live.get("jobs") or []
+                    exc = live.get("exceptions") or []
+                    if any(str(j.get("status")) == "failed" for j in jobs) or exc:
+                        out["state"] = "failed"
+                        errs = ["Part %s: %s" % (j.get("clip"), j.get("error") or "failed")
+                                for j in exc or jobs if str(j.get("status")) == "failed"]
+                        out["error"] = "; ".join(errs)[:500]
+                    elif live.get("finished"):
+                        out["state"] = "done"
+                    else:
+                        out["state"] = "running"
+                        try:
+                            progs = [int(j.get("progress") or 0) for j in jobs]
+                            out["progress"] = max(progs) if progs else 0
+                        except Exception:
+                            out["progress"] = None
+                    stages = [str(j.get("stage") or "") for j in jobs
+                              if str(j.get("status")) not in ("done", "failed")]
+                    out["stage"] = "; ".join([s for s in stages if s][:3])
+                elif gid:
+                    # Group unknown on Beats (restart) — derive from artifacts.
+                    _ep = str(project_id).replace("episode_", "")
+                    _man = [os.path.join("clips", "%s-%s-infographic.mp4" % (_ep, clip_num)),
+                            os.path.join("clips", "%s-%s-manim.mp4" % (_ep, clip_num))]
+                    try:
+                        _sb = get_storyboard_filepath(project_id, clip_num)
+                    except Exception:
+                        _sb = ""
+                    if any(os.path.isfile(p) and os.path.getsize(p) > 0 for p in _man):
+                        out["state"] = "done"
+                        out["stage"] = "artifact present (Beats restarted)"
+                    elif _sb and os.path.exists(_sb):
+                        out["state"] = "designed"
+                        out["stage"] = "storyboard present (Beats restarted)"
+                    elif live is not None and isinstance(live, dict) and live.get("_unreachable"):
+                        out["state"] = "beats-unreachable"
+                        out["error"] = live.get("_unreachable", "")
+                    else:
+                        out["state"] = "unknown"
+                        out["error"] = memo
+                else:
+                    out["state"] = "off" if not enabled else "idle"
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps(out).encode('utf-8'))
             except Exception as e:
                 self.send_response(500)
                 self.send_header('Content-type', 'application/json')
