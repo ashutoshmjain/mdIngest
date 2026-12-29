@@ -1721,6 +1721,11 @@
     <header class="top-command-bar">
         <div class="brand-section">
             <span class="brand-wordmark" id="cockpit-brand-wordmark">COCKPIT</span>
+            <div class="ep-pill" style="display: flex; align-items: center; gap: 0.4rem; padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid var(--border-color);">
+                <label for="cockpit-ep" style="font-size: 0.72rem; font-weight: 700;">EPISODE:</label>
+                <select id="cockpit-ep" onchange="hsSelectCockpitEp(this.value)" style="background: transparent; border: none; font-size: 0.78rem; font-weight: 700; outline: none; cursor: pointer; font-family: var(--font-mono);">
+                </select>
+            </div>
         </div>
 
         <!-- LEVEL 1: GLOBAL WORKFLOW PILLARS (RESEARCH TO REELS) -->
@@ -1744,6 +1749,7 @@
             <!-- Unified Top-Right App Navigation (Issue 240: Workspace / Cutroom / Beats Studio / Docs; no Cockpit self-link) -->
             <nav class="cockpit-app-nav" id="cockpit-app-nav" aria-label="App navigation">
                 <a class="cockpit-app-nav-link" data-workspace-home id="btn-workspace" title="Open Workspace home page">Workspace</a>
+                <span class="cockpit-app-nav-link hs-nav-current" aria-current="page" title="Cockpit (current app)">Cockpit</span>
                 <a class="cockpit-app-nav-link" data-cutroom-home data-cutroom-page="curator.html" id="btn-nav-cutroom" title="Open Cutroom (preserves current episode)">Cutroom</a>
                 <a class="cockpit-app-nav-link" data-beats-home data-beats-page="beats.html" id="btn-nav-beats" title="Open Beats Studio (preserves current episode)">Beats Studio</a>
                 <a class="cockpit-app-nav-link" href="http://localhost:8000/docs/documentation.html" target="_blank" rel="noopener noreferrer" id="btn-nav-docs" title="Open Documentation">Docs</a>
@@ -1751,6 +1757,95 @@
 
         </div>
     </header>
+    <div class="app-status-strip" id="app-status-strip" role="status"><span class="hs-stat-na">status loading…</span></div>
+    <style id="hs-shared-style">
+.app-status-strip { font-size: 0.74rem; padding: 6px 16px; border-bottom: 1px solid var(--border-color); background: var(--panel-bg, #fff); }
+.hs-stat-ok { color: #16a34a; font-weight: 700; }
+.hs-stat-part { color: #d97706; font-weight: 700; }
+.hs-stat-bad { color: #dc2626; font-weight: 700; }
+.hs-stat-na { color: #9ca3af; }
+.hs-nav-current { background: #f97316 !important; border-color: #f97316 !important; color: #fff !important; cursor: default; }
+    </style>
+    <script>
+// Issue 291 Slice A: shared header-status core (identical in all three apps).
+function hsStatClass(n, m) {
+  if (m == null || m === 0) return 'hs-stat-na';
+  if (n >= m) return 'hs-stat-ok';
+  if (n <= 0) return 'hs-stat-na';
+  return 'hs-stat-part';
+}
+function hsStatusHTML(d) {
+  if (!d || d.ok !== true) {
+    return '<span class="hs-stat-bad">status blocked</span>';
+  }
+  const lock = d.locked, vert = d.vertical, pg = d.page;
+  const mst = (d.master && d.master.state === 'ready')
+    ? '<span class="hs-stat-ok">Master: ready</span>'
+    : '<span class="hs-stat-na">Master: none</span>';
+  const pgHtml = pg
+    ? '<span class="' + hsStatClass(pg.n, pg.m) + '">Page synced ' + pg.n + '/' + pg.m + '</span>'
+    : '<span class="hs-stat-na">Page synced n/a</span>';
+  return 'Episode ' + d.episode
+    + ' · <span class="' + hsStatClass(lock.n, lock.m) + '">Locked ' + lock.n + '/' + lock.m + '</span>'
+    + ' · <span class="' + hsStatClass(vert.n, vert.m) + '">Vertical published ' + vert.n + '/' + vert.m + '</span>'
+    + ' · ' + mst + ' · ' + pgHtml;
+}
+async function hsRefreshStrip(url, elId) {
+  const el = document.getElementById(elId || 'app-status-strip');
+  if (!el) return;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('http ' + res.status);
+    el.innerHTML = hsStatusHTML(await res.json());
+  } catch (e) {
+    el.innerHTML = '<span class="hs-stat-na">status unavailable</span>';
+  }
+}
+    function hsCockpitEp() {
+      try {
+        const fn = (typeof selectedEpisode !== 'undefined' && selectedEpisode && selectedEpisode.filename) ? selectedEpisode.filename : '';
+        const clean = String(fn).replace(/\.md$/, '').replace(/^_/, '');
+        return /^\d+$/.test(clean) ? clean : '';
+      } catch (e) { return ''; }
+    }
+    async function hsLoadCockpitEpisodes() {
+      const sel = document.getElementById('cockpit-ep');
+      if (!sel) return;
+      let eps = [], files = {};
+      try {
+        const res = await fetch('/api/header_status?ep=');
+        if (res.ok) {
+          const d = await res.json();
+          eps = Array.isArray(d.episodes) ? d.episodes.map(String) : [];
+          files = (d && d.src_files) || {};
+        }
+      } catch (e) {}
+      window._hsSrcFiles = files;
+      const nums = eps.filter(function (e) { return /^\d+$/.test(e); });
+      sel.innerHTML = nums.map(function (n) { return '<option value="' + n + '">' + n + '</option>'; }).join('');
+      hsSyncCockpitHeader();
+    }
+    async function hsSelectCockpitEp(num) {
+      const sel = document.getElementById('cockpit-ep');
+      try {
+        const files = window._hsSrcFiles || {};
+        const fn = files[String(num)];
+        if (fn && typeof loadEpisode === 'function') { await loadEpisode(fn); return; }
+      } catch (e) {}
+      if (sel) { const cur = hsCockpitEp(); if (cur) sel.value = cur; }
+      hsSyncCockpitHeader();
+    }
+    function hsSyncCockpitHeader() {
+      const sel = document.getElementById('cockpit-ep');
+      const cur = hsCockpitEp();
+      if (sel && cur && sel.querySelector('option[value="' + cur + '"]')) sel.value = cur;
+      const el = document.getElementById('app-status-strip');
+      if (!el) return;
+      if (!cur) { el.innerHTML = '<span class="hs-stat-na">Episode — · select an episode</span>'; return; }
+      hsRefreshStrip('/api/header_status?ep=' + encodeURIComponent(cur), 'app-status-strip');
+    }
+    document.addEventListener('DOMContentLoaded', function () { try { hsLoadCockpitEpisodes(); } catch (e) {} });
+    </script>
 
     <!-- 2. 3-PANE COCKPIT WORKSPACE WITH COLLAPSIBLE PANELS -->
     <div class="cockpit-workspace">
@@ -2832,6 +2927,7 @@ if __name__ == '__main__':
                 await loadDisseminationPanel(data.filename, data.title);
                 renderNarrativeTab(data, currentAudioData);
                 renderLedgerTree(currentStatus);
+                if (typeof hsSyncCockpitHeader === 'function') { try { hsSyncCockpitHeader(); } catch (eHs) {} }
 
                 // Handle scroll restoration
                 const viewResearch = document.getElementById('tab-view-research');

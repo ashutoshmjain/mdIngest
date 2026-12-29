@@ -1534,6 +1534,20 @@ class BeatsHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"episodes": [], "error": str(e)}, status=500)
             return
 
+        if path == "/api/beats/header_status":
+            # Issue 291 Slice A: shared header strip, one derivation.
+            ep = clean_ep(params.get("ep", ["248"])[0])
+            try:
+                import header_status as _hs
+                st = _hs.episode_header_status(
+                    DDMA_DIR.parent, ep,
+                    hub_root=str(DD_HUB_ROOT) if _hub_configured() else None)
+                self.send_json(st)
+            except Exception as e:
+                self.send_json({"ok": False, "episode": ep,
+                                "error": str(e)}, status=500)
+            return
+
         if path == "/api/beats/index":
             ep = clean_ep(params.get("ep", ["248"])[0])
             try:

@@ -1482,12 +1482,64 @@
         <div style="display: flex; align-items: center; gap: 0.5rem;">
             <a data-workspace-home id="topWorkspaceBtn" class="btn btn-secondary btn-mini" style="font-weight: 600; padding: 0.25rem 0.65rem; display: flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; text-decoration: none;" title="Open the Workspace home page (landing page)">Workspace</a>
             <a data-workspace-home data-workspace-page="cockpit.html" class="btn btn-secondary btn-mini" style="font-weight: 600; padding: 0.25rem 0.65rem; display: flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; text-decoration: none;" title="Open mdIngest Cockpit">Cockpit</a>
+            <span class="btn btn-secondary btn-mini hs-nav-current" aria-current="page" style="font-weight: 600; padding: 0.25rem 0.65rem; display: flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; text-decoration: none;" title="Cutroom (current app)">Cutroom</span>
             <a data-beats-home data-beats-page="beats.html" class="btn btn-secondary btn-mini" style="font-weight: 600; padding: 0.25rem 0.65rem; display: flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; text-decoration: none;" title="Open Beats Studio">Beats Studio</a>
             <a href="/docs/documentation.html" target="_blank" class="btn btn-secondary btn-mini" style="font-weight: 600; padding: 0.25rem 0.65rem; display: flex; align-items: center; gap: 0.3rem; font-size: 0.72rem; text-decoration: none;" title="Open documentation">Docs</a>
         </div>
     </header>
-
-    
+    <div class="app-status-strip" id="app-status-strip" role="status"><span class="hs-stat-na">status loading…</span></div>
+    <style id="hs-shared-style">
+.app-status-strip { font-family: var(--font-mono, monospace); font-size: 0.74rem; padding: 6px 16px; border-bottom: 1px solid var(--border-color); background: var(--panel-bg, #fff); color: var(--text-main, #111); }
+.hs-stat-ok { color: #16a34a; font-weight: 700; }
+.hs-stat-part { color: #d97706; font-weight: 700; }
+.hs-stat-bad { color: #dc2626; font-weight: 700; }
+.hs-stat-na { color: #9ca3af; }
+.hs-nav-current { background: #f97316 !important; border-color: #f97316 !important; color: #fff !important; cursor: default; }
+    </style>
+    <script>
+// Issue 291 Slice A: shared header-status core (identical in all three apps).
+function hsStatClass(n, m) {
+  if (m == null || m === 0) return 'hs-stat-na';
+  if (n >= m) return 'hs-stat-ok';
+  if (n <= 0) return 'hs-stat-na';
+  return 'hs-stat-part';
+}
+function hsStatusHTML(d) {
+  if (!d || d.ok !== true) {
+    return '<span class="hs-stat-bad">status blocked</span>';
+  }
+  const lock = d.locked, vert = d.vertical, pg = d.page;
+  const mst = (d.master && d.master.state === 'ready')
+    ? '<span class="hs-stat-ok">Master: ready</span>'
+    : '<span class="hs-stat-na">Master: none</span>';
+  const pgHtml = pg
+    ? '<span class="' + hsStatClass(pg.n, pg.m) + '">Page synced ' + pg.n + '/' + pg.m + '</span>'
+    : '<span class="hs-stat-na">Page synced n/a</span>';
+  return 'Episode ' + d.episode
+    + ' · <span class="' + hsStatClass(lock.n, lock.m) + '">Locked ' + lock.n + '/' + lock.m + '</span>'
+    + ' · <span class="' + hsStatClass(vert.n, vert.m) + '">Vertical published ' + vert.n + '/' + vert.m + '</span>'
+    + ' · ' + mst + ' · ' + pgHtml;
+}
+async function hsRefreshStrip(url, elId) {
+  const el = document.getElementById(elId || 'app-status-strip');
+  if (!el) return;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('http ' + res.status);
+    el.innerHTML = hsStatusHTML(await res.json());
+  } catch (e) {
+    el.innerHTML = '<span class="hs-stat-na">status unavailable</span>';
+  }
+}
+    function hsRefreshCutroom() {
+      let ep = (typeof activeProjectId === 'string') ? activeProjectId : '';
+      ep = String(ep).replace(/^episode_/, '').replace('.md', '').replace(/^_/, '');
+      const el = document.getElementById('app-status-strip');
+      if (!el) return;
+      if (!ep) { el.innerHTML = '<span class="hs-stat-na">Episode — · select an episode</span>'; return; }
+      hsRefreshStrip('/api/header_status?ep=' + encodeURIComponent(ep), 'app-status-strip');
+    }
+    </script>
 
     <div class="main-container">
         <!-- Left Collapsed Tab Indicator (18px edge tab matching Beats Studio) -->
@@ -3531,6 +3583,7 @@
             
             activeProjectId = projectId;
             localStorage.setItem('ddma-active-project', projectId);
+            try { hsRefreshCutroom(); } catch (eHs) {}
             
 
             try {

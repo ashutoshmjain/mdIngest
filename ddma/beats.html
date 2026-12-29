@@ -66,7 +66,7 @@ a { color: var(--accent-indigo); }
 <body>
 <header class="app-topbar">
   <div style="display: flex; align-items: center; gap: 1.25rem;">
-    <span class="brand-wordmark">SHUTRI&nbsp;BEATS</span>
+    <span class="brand-wordmark">Beats Studio</span>
     <div class="ep-pill">
       <label for="beats-ep">EPISODE:</label>
       <select id="beats-ep" onchange="beatsLoad()" style="background: transparent; border: none; color: var(--text-main); font-size: 0.78rem; font-weight: 700; outline: none; font-family: var(--font-mono); cursor: pointer;">
@@ -78,9 +78,62 @@ a { color: var(--accent-indigo); }
     <a class="btn-mini" data-workspace-home title="Open the Workspace home page (landing page)">Workspace</a>
     <a class="btn-mini" data-workspace-home data-workspace-page="cockpit.html" title="Open mdIngest Cockpit">Cockpit</a>
     <a class="btn-mini" data-cutroom-home data-cutroom-page="curator.html" title="Open Cutroom (Curator)">Cutroom</a>
+    <span class="btn-mini hs-nav-current" aria-current="page" title="Beats Studio (current app)">Beats Studio</span>
     <a class="btn-mini" data-cutroom-home data-cutroom-page="docs/documentation.html" target="_blank" title="Open documentation">Docs</a>
   </div>
 </header>
+<div class="app-status-strip" id="app-status-strip" role="status"><span class="hs-stat-na">status loading…</span></div>
+<style id="hs-shared-style">
+.app-status-strip { font-family: var(--font-mono, monospace); font-size: 0.74rem; padding: 6px 16px; border-bottom: 1px solid var(--border-color); background: var(--panel-bg); color: var(--text-main); }
+.hs-stat-ok { color: #16a34a; font-weight: 700; }
+.hs-stat-part { color: #d97706; font-weight: 700; }
+.hs-stat-bad { color: #dc2626; font-weight: 700; }
+.hs-stat-na { color: #9ca3af; }
+.hs-nav-current { background: #f97316 !important; border-color: #f97316 !important; color: #fff !important; cursor: default; }
+</style>
+<script>
+// Issue 291 Slice A: shared header-status core (identical in all three apps).
+function hsStatClass(n, m) {
+  if (m == null || m === 0) return 'hs-stat-na';
+  if (n >= m) return 'hs-stat-ok';
+  if (n <= 0) return 'hs-stat-na';
+  return 'hs-stat-part';
+}
+function hsStatusHTML(d) {
+  if (!d || d.ok !== true) {
+    return '<span class="hs-stat-bad">status blocked</span>';
+  }
+  const lock = d.locked, vert = d.vertical, pg = d.page;
+  const mst = (d.master && d.master.state === 'ready')
+    ? '<span class="hs-stat-ok">Master: ready</span>'
+    : '<span class="hs-stat-na">Master: none</span>';
+  const pgHtml = pg
+    ? '<span class="' + hsStatClass(pg.n, pg.m) + '">Page synced ' + pg.n + '/' + pg.m + '</span>'
+    : '<span class="hs-stat-na">Page synced n/a</span>';
+  return 'Episode ' + d.episode
+    + ' · <span class="' + hsStatClass(lock.n, lock.m) + '">Locked ' + lock.n + '/' + lock.m + '</span>'
+    + ' · <span class="' + hsStatClass(vert.n, vert.m) + '">Vertical published ' + vert.n + '/' + vert.m + '</span>'
+    + ' · ' + mst + ' · ' + pgHtml;
+}
+async function hsRefreshStrip(url, elId) {
+  const el = document.getElementById(elId || 'app-status-strip');
+  if (!el) return;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('http ' + res.status);
+    el.innerHTML = hsStatusHTML(await res.json());
+  } catch (e) {
+    el.innerHTML = '<span class="hs-stat-na">status unavailable</span>';
+  }
+}
+function hsRefreshBeats() {
+  const ep = (typeof beatsEpisode === 'function') ? beatsEpisode() : '';
+  const el = document.getElementById('app-status-strip');
+  if (!el) return;
+  if (!ep) { el.innerHTML = '<span class="hs-stat-na">Episode — · select an episode</span>'; return; }
+  hsRefreshStrip('/api/beats/header_status?ep=' + encodeURIComponent(ep), 'app-status-strip');
+}
+</script>
 <div id="beats-toast-container" aria-live="polite"></div>
                 <div id="submode-view-longform" style="display: block; width: 100%; max-width: 1760px; margin: 0 auto;">
                     <div id="beats-empty-state" style="display: none; background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 48px 24px; text-align: center; color: var(--text-main);">
@@ -379,6 +432,7 @@ a { color: var(--accent-indigo); }
         async function initLongformBeatStudio() {
             const mySeq = ++_beatsSwitchSeq;
             const cleanId = beatsEpisode();
+            try { hsRefreshBeats(); } catch (eHs) {}
             if (lfPreviewEp !== cleanId) {
                 lfPreviewEp = cleanId;
                 lfPreviewSel = new Set();

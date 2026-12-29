@@ -7340,14 +7340,41 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         if parsed_url.path == '/list-projects':
             projects_list = discover_projects(projects_dir="projects")
-            
+
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
             self.send_header('Access-Control-Allow-Origin', '*')
             self.end_headers()
             self.wfile.write(json.dumps(projects_list).encode('utf-8'))
             return
-            
+
+        elif parsed_url.path == '/api/header_status':
+            # Issue 291 Slice A: shared header strip, one derivation.
+            ep = (params.get('ep', [None])[0] or '').replace('.md', '').lstrip('_')
+            try:
+                import sys as _sys
+                _dd = str(DDMA_DIR)
+                if _dd not in _sys.path:
+                    _sys.path.insert(0, _dd)
+                import header_status as _hs
+                try:
+                    _hub = resolve_dd_hub_root()
+                except Exception:
+                    _hub = None
+                st = _hs.episode_header_status(
+                    DDMA_DIR.parent, ep,
+                    hub_root=str(_hub) if _hub else None)
+                body, code = json.dumps(st), 200
+            except Exception as e:
+                body, code = json.dumps({"ok": False, "episode": ep,
+                                         "error": str(e)}), 500
+            self.send_response(code)
+            self.send_header('Content-type', 'application/json')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+            self.wfile.write(body.encode('utf-8'))
+            return
+
         elif parsed_url.path == '/draft-status':
             project_id = params.get('id', [None])[0]
             clip_num = params.get('num', [None])[0]

@@ -5574,6 +5574,28 @@ class IngestRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json(resp)
             return
 
+        if path == "/api/header_status":
+            # Issue 291 Slice A: shared header strip, one derivation.
+            params = parse_qs(url.query)
+            ep = (params.get("ep", [""])[0] or "").strip()
+            try:
+                ddma_dir = str(PROJECT_ROOT / "ddma")
+                if ddma_dir not in sys.path:
+                    sys.path.insert(0, ddma_dir)
+                import header_status as _hs
+                try:
+                    _hub = get_dd_hub_root()
+                except Exception:
+                    _hub = None
+                st = _hs.episode_header_status(
+                    PROJECT_ROOT, ep,
+                    hub_root=str(_hub) if _hub else None)
+                self.send_json(st)
+            except Exception as e:
+                self.send_json({"ok": False, "episode": ep,
+                                "error": str(e)}, status=500)
+            return
+
         if path == "/api/episode/podcast_urls":
             params = parse_qs(url.query)
             fn = (params.get("filename", [""])[0] or params.get("ep", [""])[0] or "").strip()

@@ -1,4 +1,8 @@
-"""Tests for Issue 238 / Issue 240 — Cockpit COCKPIT brand and 4-button top-right nav."""
+"""Tests for Issue 238 / Issue 240 — Cockpit COCKPIT brand and top-right nav.
+
+Issue 291 Slice A supersedes the 4-button rule: 5 nav items with the
+current app filled, plus a header episode select shared with Beats/Cutroom.
+The SHUTRI-free brand and per-link episode preservation below still hold."""
 import io
 import os
 import re
@@ -20,18 +24,23 @@ class TestIssue238CockpitNav(unittest.TestCase):
         # Issue 240: top-left brand is COCKPIT (not SHUTRI MD²)
         brand_m = re.search(r'<div class="brand-section">([\s\S]*?)</div>', html)
         self.assertIsNotNone(brand_m, "Missing .brand-section in cockpit.html")
-        brand_text = re.sub(r'<[^>]+>', '', brand_m.group(1)).strip()
-        self.assertEqual(brand_text, "COCKPIT")
+        self.assertIn('id="cockpit-brand-wordmark"', brand_m.group(1))
+        self.assertIn(">COCKPIT<", brand_m.group(1))
         self.assertNotIn("S H U T R I", html)
         self.assertNotIn("SHUTRI MD", html)
+        # Issue 291: the header episode select shares the brand row
+        # (same component as Beats/Cutroom).
+        self.assertIn('id="cockpit-ep"', brand_m.group(1))
 
-        # Issue 240: top-right nav has 4 destination buttons only (no Cockpit self-link)
+        # Issue 291 supersedes the 4-button rule: 5 items, current filled.
         m = re.search(r'<nav class="cockpit-app-nav"[^>]*>([\s\S]*?)</nav>', html)
         self.assertIsNotNone(m, "Missing .cockpit-app-nav in cockpit.html")
         nav_html = m.group(1)
 
-        labels = [t.strip() for t in re.findall(r'<a [^>]*>([^<]+)</a>', nav_html)]
-        self.assertEqual(labels, ["Workspace", "Cutroom", "Beats Studio", "Docs"])
+        labels = [t.strip() for t in re.findall(r'<(?:a|span) [^>]*>([^<]+)</(?:a|span)>', nav_html)]
+        self.assertEqual(labels, ["Workspace", "Cockpit", "Cutroom", "Beats Studio", "Docs"])
+        cur = re.findall(r'aria-current="page"[^>]*>([^<]+)<', nav_html)
+        self.assertEqual(cur, ["Cockpit"])
 
         self.assertIn('id="btn-workspace"', nav_html)
         self.assertNotIn('id="btn-nav-cockpit"', nav_html)
