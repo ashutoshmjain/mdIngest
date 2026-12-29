@@ -52,12 +52,14 @@ GOLDEN_253 = [
     (4, "253-4 Catalog Of Realities", "ddma/docs/episodes/253/clips/253-4-vertical.mp4"),
     (5, "253-5 2D Possibility Space", "ddma/docs/episodes/253/clips/253-5-vertical.mp4"),
     (6, "253-6 Decisional Collapse", "ddma/docs/episodes/253/clips/253-6-vertical.mp4"),
+    (7, "253-7 Feedback Loop", "ddma/docs/episodes/253/clips/253-7-vertical.mp4"),
 ]
 # Issue 284: per-clip stage formats for the 253 player (vertical 9:16,
 # horizontal 16:9 fallback). Threaded into render_player_block.
 # Issue 287: clips 4-6 published vertical after 286 — all vertical now.
+# Issue 288: clip 7 repaired into the manifest + page.
 FORMATS_253 = {0: "vertical", 1: "vertical", 2: "vertical", 3: "vertical",
-               4: "vertical", 5: "vertical", 6: "vertical"}
+               4: "vertical", 5: "vertical", 6: "vertical", 7: "vertical"}
 TITLES = [t for _, t, _ in GOLDEN_252]
 SRCS = [s for _, _, s in GOLDEN_252]
 TITLES_253 = [t for _, t, _ in GOLDEN_253]
@@ -226,10 +228,11 @@ class TestIssue262ClipsPlayer253(unittest.TestCase):
         btns = re.findall(r'<button class="oph-clipbtn[^"]*" data-clip="(\d+)" '
                           r'onclick="window\.oph_clip_select\((\d+)\)"[^>]*>(.*?)</button>',
                           text)
-        self.assertEqual(len(btns), 7)
-        self.assertEqual([int(n) for n, _, _ in btns], [0, 1, 2, 3, 4, 5, 6])
+        # Issue 288: clip 7 repaired into the page.
+        self.assertEqual(len(btns), 8)
+        self.assertEqual([int(n) for n, _, _ in btns], [0, 1, 2, 3, 4, 5, 6, 7])
         # onclick carries the array index, data-clip the episode clip number.
-        self.assertEqual([int(i) for _, i, _ in btns], [0, 1, 2, 3, 4, 5, 6])
+        self.assertEqual([int(i) for _, i, _ in btns], [0, 1, 2, 3, 4, 5, 6, 7])
         self.assertEqual([t for _, _, t in btns], TITLES_253)
         m = re.search(r'<video[^>]*id="oph-clip-player"[^>]*>', text)
         self.assertIsNotNone(m)
@@ -270,8 +273,8 @@ class TestIssue262ClipsPlayer253(unittest.TestCase):
         self.assertEqual(out["src"], SRCS_253[3])
         self.assertEqual(out["caption"], TITLES_253[3])
         self.assertEqual(out["loads"], 1)
-        # 7 clips now (0-6): index 3 is clip 3.
-        self.assertEqual(out["active"], [False, False, False, True, False, False, False])
+        # Issue 288: 8 clips now (0-7): index 3 is clip 3.
+        self.assertEqual(out["active"], [False, False, False, True, False, False, False, False])
         out = _run_select_ep(self, 0, 253)
         self.assertEqual(out["src"], SRCS_253[0])
         self.assertTrue(out["active"][0])

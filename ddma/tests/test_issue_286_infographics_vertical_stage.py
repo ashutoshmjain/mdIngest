@@ -41,14 +41,15 @@ class TestIssue286ManifestPickup(unittest.TestCase):
         _skip_no_docs(self)
         manifest = json.loads(MANIFEST_253.read_text(encoding="utf-8"))
         got = [(c["num"], c["format"]) for c in manifest["clips"]]
-        # Issue 287: clips 4-6 published vertical after 286; the manifest
-        # follows the plan flags + tracked files, not a hardcoded list.
+        # Issue 287: clips 4-6 published vertical after 286; Issue 288:
+        # clip 7 repaired into the manifest. The manifest follows the plan
+        # flags + tracked files, not a hardcoded list.
         self.assertEqual(got, [(0, "vertical"), (1, "vertical"),
                                (2, "vertical"), (3, "vertical"),
                                (4, "vertical"), (5, "vertical"),
-                               (6, "vertical")])
+                               (6, "vertical"), (7, "vertical")])
         srcs = {c["num"]: c["src"] for c in manifest["clips"]}
-        for n in (0, 1, 2, 3, 4, 5, 6):
+        for n in (0, 1, 2, 3, 4, 5, 6, 7):
             self.assertTrue(srcs[n].endswith("-vertical.mp4"), n)
 
     def test_player_fetches_manifest(self):

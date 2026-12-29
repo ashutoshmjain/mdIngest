@@ -8,6 +8,30 @@ os.chdir(DDMA_DIR)
 os.makedirs("clips", exist_ok=True)
 os.makedirs("previews", exist_ok=True)
 
+
+def _curator_code_sha():
+    """Issue 288: the git sha this curator server was started from.
+
+    A publish served by a stale server (code predating the manifest
+    atomicity fixes) is indistinguishable in the commit shape from a
+    current-code publish — this stamp in every publish response makes
+    the serving code version visible for exactly that diagnosis.
+    Best-effort: "unknown" when git is unavailable.
+    """
+    try:
+        import subprocess as _sp
+        r = _sp.run(["git", "rev-parse", "--short", "HEAD"],
+                    cwd=str(DDMA_DIR.parent), capture_output=True,
+                    text=True, timeout=15)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+CURATOR_CODE_SHA = _curator_code_sha()
+
 def smart_format_transcript_py(raw_text):
     if not raw_text:
         return ""
@@ -6495,7 +6519,7 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header('Content-type', 'application/json')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
-                self.wfile.write(json.dumps({"success": True, "url": clip_url, "clip": vert_name, "commit": commit_sha, "already_published": already, "persisted": True, "sync": sync_detail}).encode('utf-8'))
+                self.wfile.write(json.dumps({"success": True, "url": clip_url, "clip": vert_name, "commit": commit_sha, "already_published": already, "persisted": True, "sync": sync_detail, "curator_sha": CURATOR_CODE_SHA}).encode('utf-8'))
                 return
             except Exception as e:
                 print(f"[publish-vertical] {project_id} clip {clip_num}: {e}")
