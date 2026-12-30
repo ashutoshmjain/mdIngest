@@ -1251,7 +1251,9 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
             // the existing render_both merge path for both formats.
             const cleanId = beatsEpisode();
             const cNum = normClipNum(lfActiveClipNum);
-            if (!confirm('Re-merge Part ' + cNum + ' (both formats) from the STORED Manim + Mosaic run?\nNo design, no Manim re-render — merge-stage only (sting on/off, already-rendered titles).')) return;
+            // Issue 295: no native confirm — one click starts. The in-page
+            // progress bar + persistent result message below carry the
+            // state; the busy guard below absorbs double-clicks.
             if (lfOneButtonBusy[cNum]) return;
             lfOneButtonBusy[cNum] = true;
             setOneButtonProgress(cNum, 60, 're-merging');
@@ -1289,7 +1291,13 @@ const initTocTitle = String((sbDesign && sbDesign.toc_title) || defs.toc_title |
                 return;
             }
             const freshCast = !(lfConfigState && lfConfigState.has_storyboard);
-            if (!confirm('Design + Render + Merge both formats for Part ' + cNum + '?\nThe Manim renders deterministically from the stored design' + (freshCast ? ' (none yet — casting a fresh design from this configurator)' : ' + this configurator') + ', then horizontal 1920x1080 AND vertical 1080x1920 merge on parallel threads.\nVertical 1080x1920 takes minutes when the TOC must render (cached when the design is unchanged). Test only after the merge.')) return;
+            // Issue 295: no native confirm — one click starts (a browser
+            // extension cannot see a native dialog, and this is a local
+            // deterministic render, not an external API decision like
+            // Mosaic). The gate above still refuses when nothing is
+            // submittable; the in-page progress bar + persistent copyable
+            // result message carry the state; the busy guard absorbs
+            // double-clicks.
             if (lfOneButtonBusy[cNum]) return;
             lfOneButtonBusy[cNum] = true;
             setOneButtonProgress(cNum, 2, 'design');
