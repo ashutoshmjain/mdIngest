@@ -2656,12 +2656,348 @@ def _parallel_toc_enabled(target_clip):
         return True
 
 
+def _normalize_parallel_id(project_id):
+    """Issue 293: id variants (episode_253, 253, ' 253 ', 253.md) one form."""
+    try:
+        s = str(project_id or "").strip()
+        s = s[:-3] if s.lower().endswith(".md") else s
+        s = s.lstrip("_").strip()
+        if s.lower().startswith("episode_"):
+            s = s[len("episode_"):]
+        return s.strip()
+    except Exception:
+        return ""
+
+
+def _editing_audio_segments(target_clip):
+    """Audio segments with parsed bounds (engine truth: start/end as-is)."""
+    out = []
+    for i, seg in enumerate(target_clip.get("segments") or []):
+        if not isinstance(seg, dict):
+            continue
+        if (seg.get("type") or "audio") != "audio":
+            continue
+        try:
+            s = float(seg.get("start"))
+            e = float(seg.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if e > s:
+            out.append((i, s, e))
+    return out
+
+
+def _editing_transcript_words(ep_num):
+    """Episode transcript words (episode-based), or [] when unavailable."""
+    cands = [os.path.join("projects", "episode_%s" % ep_num, "transcription.json"),
+             os.path.join("docs", "episodes", str(ep_num), "transcription.json"),
+             "transcription.json"]
+    for p in cands:
+        if p and os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                out = []
+                for seg in data.get("segments", []):
+                    for w in seg.get("words", []):
+                        if isinstance(w, dict) and str(w.get("word") or "").strip():
+                            try:
+                                out.append({"word": str(w.get("word")).strip(),
+                                            "start": float(w.get("start", 0)),
+                                            "end": float(w.get("end", w.get("start", 0)))})
+                            except (TypeError, ValueError):
+                                continue
+                if out:
+                    return out
+            except Exception:
+                continue
+    return []
+
+
+def _editing_current_words(target_clip, ep_num=None):
+    """Issue 294: words coherent with the CURRENT excision set.
+
+    Derived from the episode transcript through the same
+    _apply_excisions_to_words_by_segment mapping the compile path uses
+    (ddma.extract_clip_words), so the served words are identical before and
+    after compile — no vintage guessing. Falls back to the stored
+    _caption_words when the transcript is unavailable. Pure; read-only;
+    deterministic. Returns (words, vintage) with vintage one of
+    "transcript" | "stored" | "none".
+    """
+    segs = target_clip.get("segments") or []
+    exc = target_clip.get("excisions") or []
+    if ep_num is not None:
+        ep_words = _editing_transcript_words(ep_num)
+        if ep_words:
+            try:
+                import ddma as _engine
+                mapped = _engine._apply_excisions_to_words_by_segment(
+                    segs, ep_words, exc)
+                return ([{"word": w["word"], "start": w["start"], "end": w["end"]}
+                         for w in mapped
+                         if isinstance(w, dict) and w.get("word") is not None],
+                        "transcript")
+            except Exception:
+                pass
+    stored = []
+    for w in (target_clip.get("_caption_words") or []):
+        if not isinstance(w, dict) or w.get("word") is None:
+            continue
+        try:
+            stored.append({"word": str(w.get("word")),
+                           "start": float(w.get("start", 0)),
+                           "end": float(w.get("end", w.get("start", 0)))})
+        except (TypeError, ValueError):
+            continue
+    return (stored, "stored" if stored else "none")
+
+
+def _editing_body_pieces(target_clip, exc_override=None):
+    """Issue 294: body-timeline pieces for word-anchored editing.
+
+    Mirrors the JS calculateClipAudioDuration cursor walk (audio pieces in
+    plan order with current excisions subtracted; music stings advance the
+    cursor and shift the following speech back by crossfade, exactly like
+    the client). Returns (pieces, body_total) where pieces are
+    (body_start, body_end, seg_index, ep_start, ep_end), body in seconds.
+    Word times are body-relative (0 = first piece start). exc_override
+    replaces the clip's excisions (used for pre-delete coordinates).
+    """
+    import draft_waveform as _dw
+    segs = target_clip.get("segments") or []
+    exc = target_clip.get("excisions") if exc_override is None else exc_override
+    exc = exc or []
+    pieces = []
+    t_cursor = 0.0
+    max_end = 0.0
+    _all_cuts = _editing_merged_cuts(target_clip) if exc_override is None else []
+    for idx, seg in enumerate(segs):
+        if not isinstance(seg, dict):
+            continue
+        stype = seg.get("type") or "audio"
+        if stype == "audio":
+            try:
+                s_start = float(seg.get("start"))
+                s_end = float(seg.get("end"))
+            except (TypeError, ValueError):
+                try:
+                    s_start = 0.0
+                    s_end = s_start + float(seg.get("duration") or 0)
+                except (TypeError, ValueError):
+                    continue
+            if not s_end > s_start:
+                continue
+            seg_exc = [x for x in exc
+                       if isinstance(x, dict)
+                       and str(x.get("seg_index")) == str(idx)]
+            try:
+                cuts = _dw.subtract_excisions_from_interval(
+                    s_start, s_end, seg_exc)
+            except Exception:
+                cuts = [(s_start, s_end)]
+            if idx > 0 and isinstance(segs[idx - 1], dict) \
+                    and (segs[idx - 1].get("type") or "") == "music":
+                try:
+                    cf = float(segs[idx - 1].get("crossfade", 1.0))
+                except (TypeError, ValueError):
+                    cf = 1.0
+                t_speech = max(0.0, t_cursor - max(0.0, cf))
+            else:
+                t_speech = t_cursor
+            t = t_speech
+            for p_a, p_b in cuts:
+                d = max(0.0, p_b - p_a)
+                pieces.append((round(t, 4), round(t + d, 4), idx,
+                               round(p_a, 4), round(p_b, 4)))
+                t += d
+            # JS pill parity: 5ms interior anti-click crossfade per join.
+            try:
+                _s0 = float(seg.get("start"))
+                _e0 = float(seg.get("end"))
+                _inland = 0
+                for (_ci, _ca, _cb) in _all_cuts:
+                    if _ci == idx and _ca > _s0 + 0.01 and _cb < _e0 - 0.01:
+                        _inland += 1
+                t = max(t_speech, t - 0.005 * _inland)
+            except (TypeError, ValueError):
+                pass
+            t_cursor = t
+            max_end = max(max_end, t_cursor)
+        elif stype == "music":
+            try:
+                dur_m = float(seg.get("duration", 5.5))
+            except (TypeError, ValueError):
+                dur_m = 5.5
+            sil = seg.get("silence_before", seg.get("gap", 0.2))
+            try:
+                sil_before = max(0.0, float(sil))
+            except (TypeError, ValueError):
+                sil_before = 0.0
+            t_cursor = t_cursor + sil_before + max(0.0, dur_m)
+            max_end = max(max_end, t_cursor)
+    return pieces, round(max_end, 4)
+
+
+def _editing_merged_cuts(target_clip):
+    """Per-segment merged excision cuts [(seg_index, a, b)] episode base."""
+    exc = target_clip.get("excisions") or []
+    by_seg = {}
+    for x in exc:
+        if not isinstance(x, dict):
+            continue
+        try:
+            i = int(x.get("seg_index", -1))
+            a = float(x.get("start_s", x.get("start", 0.0)))
+            b = float(x.get("end_s", x.get("end", 0.0)))
+        except (TypeError, ValueError):
+            continue
+        if b > a + 0.002:
+            by_seg.setdefault(i, []).append((a, b))
+    cuts = []
+    for i in sorted(by_seg):
+        merged = []
+        for a, b in sorted(by_seg[i]):
+            if merged and a <= merged[-1][1] + 0.002:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        cuts.extend((i, a, b) for a, b in merged)
+    return cuts
+
+
+def _editing_joins(target_clip):
+    """Issue 294 Req 2: join list from current excisions.
+
+    Each interior cut yields one 5ms-crossfade join:
+    {body, before_ep, after_ep, seg_index, entry}. Edge trims yield none.
+    Body positions come from the piece map (undeducted accumulation;
+    ±5ms vs the deducted duration total — below word-timing precision).
+    """
+    pieces, _total = _editing_body_pieces(target_clip)
+    seg_bounds = {}
+    for i, s, e in _editing_audio_segments(target_clip):
+        seg_bounds[i] = (s, e)
+    joins = []
+    for i, a, b in _editing_merged_cuts(target_clip):
+        s0, e0 = seg_bounds.get(i, (None, None))
+        if s0 is None:
+            continue
+        if a <= s0 + 0.01 or b >= e0 - 0.01:
+            continue  # edge trim: no interior join
+        body_at_a = None
+        entry = ""
+        for (bs, be, si, ps, pe) in pieces:
+            if si == i and ps - 0.001 <= a <= pe + 0.001:
+                body_at_a = bs + max(0.0, a - ps)
+            if si == i and ps - 0.001 <= b <= pe + 0.001:
+                for x in (target_clip.get("excisions") or []):
+                    try:
+                        if int(x.get("seg_index", -1)) == i \
+                                and abs(float(x.get("start_s", x.get("start", 0))) - a) < 0.01 \
+                                and abs(float(x.get("end_s", x.get("end", 0))) - b) < 0.01:
+                            entry = str(x.get("entry") or "")
+                            break
+                    except (TypeError, ValueError):
+                        continue
+        if body_at_a is None:
+            # Cut ate the piece start: join sits at the first surviving
+            # piece boundary at/after b in this segment.
+            for (bs, be, si, ps, pe) in pieces:
+                if si == i and ps >= b - 0.001:
+                    body_at_a = bs
+                    break
+        joins.append({"body": round(body_at_a, 3) if body_at_a is not None else None,
+                      "before_ep": round(a, 3), "after_ep": round(b, 3),
+                      "seg_index": i, "entry": entry})
+    joins.sort(key=lambda j: (j["body"] if j["body"] is not None else 1e12,
+                              j["before_ep"]))
+    return joins
+
+
+def _editing_ledger(target_clip):
+    """Issue 294 Req 3: removed-parts ledger from plan excisions.
+
+    Groups new-style records by entry id; legacy records without an entry
+    id each form their own row. Item: {entry, text, seconds, start_body,
+    end_body, start_ep, end_ep}. Text is the stored removed text (captured
+    at delete time — excised words are gone from the word list afterwards,
+    so they cannot be re-derived). Display body range is pre-delete
+    coordinates: the join point (where the cut starts in the current body)
+    plus the removed seconds.
+    """
+    joins = _editing_joins(target_clip)
+    by_entry = {}
+    order = []
+    legacy_idx = 0
+    for x in (target_clip.get("excisions") or []):
+        if not isinstance(x, dict):
+            continue
+        e = str(x.get("entry") or "")
+        if not e:
+            legacy_idx += 1
+            e = "legacy-%d" % legacy_idx
+        if e not in by_entry:
+            by_entry[e] = []
+            order.append(e)
+        by_entry[e].append(x)
+    ledger = []
+    for e in order:
+        recs = by_entry[e]
+        try:
+            ep_a = min(float(r.get("start_s", r.get("start", 0))) for r in recs)
+            ep_b = max(float(r.get("end_s", r.get("end", 0))) for r in recs)
+        except (TypeError, ValueError):
+            continue
+        secs = round(sum(max(0.0, float(r.get("end_s", r.get("end", 0)))
+                             - float(r.get("start_s", r.get("start", 0))))
+                         for r in recs), 3)
+        texts = [str(r.get("text") or "").strip() for r in recs
+                 if str(r.get("text") or "").strip()]
+        jb = None
+        for j in joins:
+            if j["entry"] == e or (e.startswith("legacy-") and
+                    abs(j["before_ep"] - ep_a) < 0.02 and abs(j["after_ep"] - ep_b) < 0.02):
+                jb = j["body"]
+                break
+        ledger.append({"entry": e, "text": " ".join(texts)[:300],
+                       "seconds": secs,
+                       "start_ep": round(ep_a, 3), "end_ep": round(ep_b, 3),
+                       "start_body": jb,
+                       "end_body": round(jb + secs, 3) if jb is not None else None})
+    return ledger
+
+
+def _editing_duration(target_clip, plan_clips):
+    """Predicted clip duration incl intro + outro (mirrors the JS pill)."""
+    _pieces, body = _editing_body_pieces(target_clip)
+    if body <= 0:
+        return 0.0
+    try:
+        intro = float(target_clip.get("intro_offset", 1.7) or 1.7)
+    except (TypeError, ValueError):
+        intro = 1.7
+    try:
+        nums = [int(c.get("num")) for c in (plan_clips or [])
+                if isinstance(c, dict) and str(c.get("num")).lstrip("-").isdigit()]
+        is_last = bool(nums) and int(target_clip.get("num")) == max(nums)
+    except (TypeError, ValueError):
+        is_last = False
+    return round(max(0.0, body + intro + (0.0 if is_last else 4.0)), 2)
+
+
 def _persist_parallel_design(project_id, clip_num, group, status):
     """Best-effort plan persist of the parallel-design state (reattachable).
 
     Load-fresh + save with retries; never raises (a persist failure must
-    not touch the Mosaic run or the design post).
+    not touch the Mosaic run or the design post). Records an updated_at
+    trace so the status endpoint can show hook history (Issue 293).
     """
+    try:
+        import datetime as _dt
+        stamp = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    except Exception:
+        stamp = ""
     try:
         for _ in range(3):
             try:
@@ -2672,6 +3008,7 @@ def _persist_parallel_design(project_id, clip_num, group, status):
                     return
                 tc["parallel_design_group"] = group or ""
                 tc["parallel_design_status"] = str(status or "")[:500]
+                tc["parallel_design_updated_at"] = stamp
                 save_plan(project_id, plan, writer="curator")
                 return
             except Exception:
@@ -6010,25 +6347,45 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         elif parsed_url.path == '/parallel-design-status':
             # Issue 292: reattachable parallel-Manim/design status for one clip.
-            # Reads the plan-stored group id, asks Beats for the live group
-            # state (5s timeout, best-effort), and falls back to artifact
-            # checks when the group is unknown (Beats restarted). Never
-            # touches Mosaic runs; a Beats outage is reported, never fatal.
-            project_id = params.get('id', [None])[0]
-            clip_num = params.get('num', [None])[0]
+            # Issue 293: hardened — id/num normalized (locked clips always
+            # resolve, never 404 on format variants); hook trace included;
+            # plan-load failure reports plan-unavailable (200) instead of
+            # erroring. Reads the plan-stored group id, asks Beats for the
+            # live group state (5s timeout, best-effort), and falls back to
+            # artifact checks when the group is unknown (Beats restarted).
+            # Never touches Mosaic runs; a Beats outage is reported, never
+            # fatal.
+            raw_id = params.get('id', [None])[0]
+            raw_num = params.get('num', [None])[0]
+            project_id = "episode_%s" % _normalize_parallel_id(raw_id)
+            clip_num = str(raw_num).strip() if raw_num is not None else ""
             try:
-                if not project_id or clip_num is None or str(clip_num).strip() == "":
+                if not _normalize_parallel_id(raw_id) or not clip_num:
                     raise ValueError("Missing project id or clip number.")
-                plan_data = load_plan(project_id, writer="curator") or []
-                target_clip = next((c for c in plan_data if str(c.get("num")) == str(clip_num)), None)
+                try:
+                    plan_data = load_plan(project_id, writer="curator") or []
+                except Exception as pe:
+                    self.send_response(200)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps(
+                        {"success": True, "project_id": project_id,
+                         "num": raw_num, "state": "plan-unavailable",
+                         "error": "plan unavailable: %s" % str(pe)[:200]}).encode('utf-8'))
+                    return
+                target_clip = next((c for c in plan_data if str(c.get("num")) == clip_num), None)
                 if target_clip is None:
                     raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
                 gid = str(target_clip.get("parallel_design_group") or "")
                 memo = str(target_clip.get("parallel_design_status") or "")
+                updated = str(target_clip.get("parallel_design_updated_at") or "")
                 enabled = _parallel_toc_enabled(target_clip)
                 out = {"success": True, "project_id": project_id,
                        "num": target_clip.get("num"),
                        "parallel_toc": enabled, "group": gid, "memo": memo,
+                       "hook_fired": bool(gid or memo),
+                       "updated_at": updated,
                        "state": "unknown", "progress": None, "error": ""}
                 live = None
                 if gid:
@@ -6088,6 +6445,423 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
                 self.wfile.write(json.dumps(out).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/clip-words':
+            # Issue 294 Req 1 substrate: word list for the Cutroom Editing
+            # modal. Words are body-relative (0 = first audio piece start).
+            # Coherent in both states: if the stored words still contain
+            # already-excised spans (delete accepted, compile pending), the
+            # excised words are filtered and followers shifted; if the words
+            # are already post-delete, they are served as-is. Read-only:
+            # never writes, never compiles, never touches Mosaic.
+            try:
+                raw_id = params.get('id', [None])[0]
+                raw_num = params.get('num', [None])[0]
+                project_id = "episode_%s" % _normalize_parallel_id(raw_id)
+                clip_num = str(raw_num).strip() if raw_num is not None else ""
+                if not _normalize_parallel_id(raw_id) or not clip_num:
+                    raise ValueError("Missing project id or clip number.")
+                plan_data = load_plan(project_id, writer="curator") or []
+                target_clip = next((c for c in plan_data if str(c.get("num")) == clip_num), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+                words, vintage = _editing_current_words(
+                    target_clip, str(project_id).replace("episode_", ""))
+                _pieces, _body = _editing_body_pieces(target_clip)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True, "project_id": project_id,
+                    "num": target_clip.get("num"),
+                    "words": [{"word": w.get("word"), "start": w.get("start"),
+                               "end": w.get("end")} for w in words],
+                    "count": len(words),
+                    "vintage": vintage,
+                    "body_duration": _body,
+                }).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/clip-joins':
+            # Issue 294 Reqs 2+3 substrate: joins + removed-word ledger +
+            # predicted duration for the Editing modal. Read-only.
+            try:
+                raw_id = params.get('id', [None])[0]
+                raw_num = params.get('num', [None])[0]
+                project_id = "episode_%s" % _normalize_parallel_id(raw_id)
+                clip_num = str(raw_num).strip() if raw_num is not None else ""
+                if not _normalize_parallel_id(raw_id) or not clip_num:
+                    raise ValueError("Missing project id or clip number.")
+                plan_data = load_plan(project_id, writer="curator") or []
+                target_clip = next((c for c in plan_data if str(c.get("num")) == clip_num), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True, "project_id": project_id,
+                    "num": target_clip.get("num"),
+                    "joins": _editing_joins(target_clip),
+                    "ledger": _editing_ledger(target_clip),
+                    "duration": _editing_duration(target_clip, plan_data),
+                    "excisions_count": len(target_clip.get("excisions") or []),
+                }).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/clip-join-audio':
+            # Issue 294 Req 2: audition one join. Fresh slices from the
+            # canonical source audio (never a stale compiled preview):
+            # [before_ep-3, before_ep] + [after_ep, after_ep+3] with a 5ms
+            # crossfade at the cut. Read-only: no plan write, no compile.
+            try:
+                raw_id = params.get('id', [None])[0]
+                raw_num = params.get('num', [None])[0]
+                raw_join = params.get('join', [None])[0]
+                project_id = "episode_%s" % _normalize_parallel_id(raw_id)
+                clip_num = str(raw_num).strip() if raw_num is not None else ""
+                if not _normalize_parallel_id(raw_id) or not clip_num:
+                    raise ValueError("Missing project id or clip number.")
+                plan_data = load_plan(project_id, writer="curator") or []
+                target_clip = next((c for c in plan_data if str(c.get("num")) == clip_num), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+                try:
+                    join_idx = int(str(raw_join))
+                except (TypeError, ValueError):
+                    raise ValueError("Missing join index.")
+                joins = _editing_joins(target_clip)
+                if join_idx < 0 or join_idx >= len(joins):
+                    raise ValueError(f"Unknown join {raw_join} (clip has {len(joins)} joins).")
+                _j = joins[join_idx]
+                _ep, _plan_path, _pinfo, audio_file = _resolve_canonical_plan_and_audio(project_id)
+                if not audio_file or not os.path.exists(audio_file):
+                    raise ValueError(f"Canonical audio not found for {project_id}.")
+                try:
+                    _pb = subprocess.run(
+                        ["ffprobe", "-v", "error", "-show_entries",
+                         "format=duration", "-of",
+                         "default=noprint_wrappers=1:nokey=1", audio_file],
+                        capture_output=True, text=True, timeout=30)
+                    _alen = float((_pb.stdout or "").strip())
+                except Exception:
+                    _alen = -1.0
+                _pre0 = max(0.0, float(_j["before_ep"]) - 3.0)
+                _post0 = max(0.0, float(_j["after_ep"]))
+                if _alen > 0:
+                    _pre0 = min(_pre0, max(0.0, _alen - 0.1))
+                    _post0 = min(_post0, max(0.0, _alen - 0.1))
+                _proc = subprocess.run(
+                    ["ffmpeg", "-y", "-v", "error",
+                     "-ss", str(round(_pre0, 3)), "-t", "6", "-i", audio_file,
+                     "-ss", str(round(_post0, 3)), "-t", "6", "-i", audio_file,
+                     "-filter_complex",
+                     "[0:a][1:a]acrossfade=d=0.005:c1=tri:c2=tri[a]",
+                     "-map", "[a]", "-ac", "1", "-ar", "44100",
+                     "-b:a", "128k", "-f", "mp3", "pipe:1"],
+                    capture_output=True, timeout=120)
+                _mp3 = _proc.stdout or b""
+                if _proc.returncode != 0 or len(_mp3) < 1000:
+                    raise ValueError("Join audition render failed: %s" % ((_proc.stderr or b"")[-300:].decode("utf-8", "replace") if isinstance(_proc.stderr, bytes) else str(_proc.stderr or "")[-300:]))
+                self.send_response(200)
+                self.send_header('Content-type', 'audio/mpeg')
+                self.send_header('Content-Length', str(len(_mp3)))
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(_mp3)
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/clip-excise':
+            # Issue 294 Req 1: delete interior word/phrase selections.
+            # Body {id, num, ranges: [{start, end}]} in body seconds.
+            # One entry id per range (per-cut Undo). Interior cuts join with
+            # a 5ms crossfade; edge trims are recorded without a join;
+            # music-only selections and whole-segment-emptying deletes are
+            # refused with a reason. Locked-gated. Persists episode-based
+            # excision records (with removed text + entry id), pops the same
+            # downstream sigs /draft-accept pops, and starts the same async
+            # draft compile (skip_whisper) so words/timings rebuild.
+            try:
+                content_length = int(self.headers.get('Content-Length', 0))
+                _body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
+                raw_id = params.get('id', [None])[0] or _body.get('id')
+                raw_num = params.get('num', [None])[0] or _body.get('num')
+                project_id = "episode_%s" % _normalize_parallel_id(raw_id)
+                clip_num = str(raw_num).strip() if raw_num is not None else ""
+                if not _normalize_parallel_id(raw_id) or not clip_num:
+                    raise ValueError("Missing project id or clip number.")
+                _ranges = _body.get('ranges')
+                if _ranges is None and _body.get('start') is not None:
+                    _ranges = [{"start": _body.get('start'), "end": _body.get('end')}]
+                if not isinstance(_ranges, list) or not _ranges:
+                    raise ValueError("Missing ranges [{start, end}] in body seconds.")
+                plan_data = load_plan(project_id, writer="curator") or []
+                target_clip = next((c for c in plan_data if str(c.get("num")) == clip_num), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+
+                def _refuse(reason, msg):
+                    self.send_response(200)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps(
+                        {"success": False, "reason": reason,
+                         "error": msg}).encode('utf-8'))
+
+                if not target_clip.get("locked"):
+                    self.send_response(403)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps(
+                        {"success": False, "reason": "unlocked",
+                         "error": f"Clip {clip_num} is unlocked. Lock clip before editing."}).encode('utf-8'))
+                    return
+                pieces, body_total = _editing_body_pieces(target_clip)
+                if body_total <= 0:
+                    _refuse("no-audio", "Clip has no speech audio to edit.")
+                    return
+                words_now, _vintage = _editing_current_words(
+                    target_clip, str(project_id).replace("episode_", ""))
+                seg_bounds = {}
+                for _i, _s, _e in _editing_audio_segments(target_clip):
+                    seg_bounds[_i] = (_s, _e)
+                _existing = {(int(x.get("seg_index", -1)),
+                              round(float(x.get("start_s", x.get("start", 0))), 3),
+                              round(float(x.get("end_s", x.get("end", 0))), 3))
+                             for x in (target_clip.get("excisions") or [])
+                             if isinstance(x, dict)}
+                _max_x = 0
+                for x in (target_clip.get("excisions") or []):
+                    if not isinstance(x, dict):
+                        continue
+                    _m = re.match(r"^x(\d+)$", str(x.get("entry") or ""))
+                    if _m:
+                        _max_x = max(_max_x, int(_m.group(1)))
+                _new_records = []
+                _entries = []
+                for _r in _ranges:
+                    try:
+                        _s = float(_r.get("start"))
+                        _e = float(_r.get("end"))
+                    except (TypeError, ValueError):
+                        _refuse("bad-range", "Each range needs numeric start/end: %r." % (_r,))
+                        return
+                    if not (0 <= _s < _e <= body_total + 0.01):
+                        _refuse("range-out-of-bounds",
+                                "Range [%.3f, %.3f] is outside the %.2fs body." % (_s, _e, body_total))
+                        return
+                    _e = min(_e, body_total)
+                    _overlaps = []
+                    for (bs, be, si, ps, pe) in pieces:
+                        _o0, _o1 = max(_s, bs), min(_e, be)
+                        if _o1 > _o0 + 0.002:
+                            _overlaps.append((si,
+                                              round(ps + (_o0 - bs), 3),
+                                              round(ps + (_o1 - bs), 3)))
+                    if not _overlaps:
+                        _refuse("music-only",
+                                "Range [%.3f, %.3f] covers no speech audio (music sting)." % (_s, _e))
+                        return
+                    # Whole-segment-emptying guard (per touched segment).
+                    _by_seg = {}
+                    for si, ra, rb in _overlaps:
+                        _by_seg.setdefault(si, []).append((ra, rb))
+                    for si, _rr in _by_seg.items():
+                        _s0, _e0 = seg_bounds.get(si, (None, None))
+                        if _s0 is None:
+                            continue
+                        _cov = []
+                        for _ci, _ca, _cb in _editing_merged_cuts(target_clip):
+                            if _ci == si:
+                                _cov.append((_ca, _cb))
+                        _cov.extend(_rr)
+                        _cov.sort()
+                        _covered = 0.0
+                        _cur0 = _cur1 = None
+                        for _ca, _cb in _cov:
+                            if _cur0 is None:
+                                _cur0, _cur1 = _ca, _cb
+                            elif _ca <= _cur1 + 0.01:
+                                _cur1 = max(_cur1, _cb)
+                            else:
+                                _covered += _cur1 - _cur0
+                                _cur0, _cur1 = _ca, _cb
+                        if _cur0 is not None:
+                            _covered += _cur1 - _cur0
+                        if _covered >= (_e0 - _s0) - 0.01:
+                            _refuse("would-empty-segment",
+                                    "Range [%.3f, %.3f] would empty speech segment %d — split/trim the segment instead." % (_s, _e, si))
+                            return
+                    _max_x += 1
+                    _entry = "x%d" % _max_x
+                    _entries.append(_entry)
+                    _txt = " ".join(
+                        str(w.get("word") or "").strip() for w in words_now
+                        if (float(w.get("start", -1)) + float(w.get("end", w.get("start", -1)))) / 2 >= _s - 0.001
+                        and (float(w.get("start", -1)) + float(w.get("end", w.get("start", -1)))) / 2 <= _e + 0.001
+                    ).strip()[:300]
+                    for si, ra, rb in _overlaps:
+                        if (si, ra, rb) in _existing:
+                            continue  # idempotent: already excised
+                        _new_records.append({
+                            "seg_index": si, "start_s": ra, "end_s": rb,
+                            "duration_s": round(rb - ra, 3),
+                            "entry": _entry, "text": _txt,
+                            "selected_body": [round(_s, 3), round(_e, 3)],
+                            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        })
+                        _existing.add((si, ra, rb))
+                if not _new_records:
+                    _refuse("already-excised", "Selection is already fully excised.")
+                    return
+                _exc = list(target_clip.get("excisions") or [])
+                _exc.extend(_new_records)
+                target_clip["excisions"] = _exc
+                # Same downstream invalidation /draft-accept applies.
+                target_clip.pop("mosaic_run_id", None)
+                target_clip.pop("rendered_duration", None)
+                target_clip.pop("audio_duration", None)
+                target_clip.pop("_caption_sig", None)
+                target_clip.pop("_caption_words_sig", None)
+                target_clip.pop("_caption_words", None)
+                target_clip.pop("caption_chunks", None)
+                try:
+                    mosaic_runs.pop((project_id, int(clip_num)), None)
+                    _mj = load_mosaic_jobs(project_id)
+                    if int(clip_num) in _mj:
+                        del _mj[int(clip_num)]
+                        save_mosaic_jobs(project_id, _mj)
+                except Exception:
+                    pass
+                target_clip.pop("_compiled_sig", None)
+                target_clip.pop("_audio_sig", None)
+                save_plan(project_id, plan_data, writer="curator")
+                job = _start_async_draft_compile(project_id, clip_num, force=True, skip_whisper=True)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True, "project_id": project_id,
+                    "num": target_clip.get("num"), "entries": _entries,
+                    "removed_s": round(sum(r["duration_s"] for r in _new_records), 3),
+                    "excisions": target_clip.get("excisions") or [],
+                    "ledger": _editing_ledger(target_clip),
+                    "joins": _editing_joins(target_clip),
+                    "duration": _editing_duration(target_clip, plan_data),
+                    "job": job,
+                }).encode('utf-8'))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
+            return
+
+        elif parsed_url.path == '/clip-unexcise':
+            # Issue 294 Req 3: per-cut Undo. Body {id, num, entry}.
+            # Removes every record of that entry, invalidates downstream
+            # like /clip-excise, and recompiles. Unknown entry = refusal.
+            try:
+                content_length = int(self.headers.get('Content-Length', 0))
+                _body = json.loads(self.rfile.read(content_length).decode('utf-8')) if content_length else {}
+                raw_id = params.get('id', [None])[0] or _body.get('id')
+                raw_num = params.get('num', [None])[0] or _body.get('num')
+                _entry = str(params.get('entry', [None])[0] or _body.get('entry') or "")
+                project_id = "episode_%s" % _normalize_parallel_id(raw_id)
+                clip_num = str(raw_num).strip() if raw_num is not None else ""
+                if not _normalize_parallel_id(raw_id) or not clip_num:
+                    raise ValueError("Missing project id or clip number.")
+                if not _entry:
+                    raise ValueError("Missing entry.")
+                plan_data = load_plan(project_id, writer="curator") or []
+                target_clip = next((c for c in plan_data if str(c.get("num")) == clip_num), None)
+                if target_clip is None:
+                    raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
+                if not target_clip.get("locked"):
+                    self.send_response(403)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps(
+                        {"success": False, "reason": "unlocked",
+                         "error": f"Clip {clip_num} is unlocked. Lock clip before editing."}).encode('utf-8'))
+                    return
+                _before = list(target_clip.get("excisions") or [])
+                _after = [x for x in _before
+                          if not (isinstance(x, dict) and str(x.get("entry") or "") == _entry)]
+                if len(_after) == len(_before):
+                    self.send_response(200)
+                    self.send_header('Content-type', 'application/json')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+                    self.wfile.write(json.dumps(
+                        {"success": False, "reason": "unknown-entry",
+                         "error": f"Entry {_entry} not found on clip {clip_num}."}).encode('utf-8'))
+                    return
+                target_clip["excisions"] = _after
+                target_clip.pop("mosaic_run_id", None)
+                target_clip.pop("rendered_duration", None)
+                target_clip.pop("audio_duration", None)
+                target_clip.pop("_caption_sig", None)
+                target_clip.pop("_caption_words_sig", None)
+                target_clip.pop("_caption_words", None)
+                target_clip.pop("caption_chunks", None)
+                try:
+                    mosaic_runs.pop((project_id, int(clip_num)), None)
+                    _mj = load_mosaic_jobs(project_id)
+                    if int(clip_num) in _mj:
+                        del _mj[int(clip_num)]
+                        save_mosaic_jobs(project_id, _mj)
+                except Exception:
+                    pass
+                target_clip.pop("_compiled_sig", None)
+                target_clip.pop("_audio_sig", None)
+                save_plan(project_id, plan_data, writer="curator")
+                job = _start_async_draft_compile(project_id, clip_num, force=True, skip_whisper=True)
+                self.send_response(200)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True, "project_id": project_id,
+                    "num": target_clip.get("num"), "entry": _entry,
+                    "excisions": target_clip.get("excisions") or [],
+                    "ledger": _editing_ledger(target_clip),
+                    "joins": _editing_joins(target_clip),
+                    "duration": _editing_duration(target_clip, plan_data),
+                    "job": job,
+                }).encode('utf-8'))
             except Exception as e:
                 self.send_response(500)
                 self.send_header('Content-type', 'application/json')

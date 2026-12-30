@@ -1682,6 +1682,53 @@ async function hsRefreshStrip(url, elId) {
         </div>
     </div>
 
+    <!-- Issue 294: Cutroom word-level Editing modal (locked clips only).
+         Words (body-relative) -> Delete selection (interior cut, 5ms join) ->
+         join audition (fresh source-audio slices) -> removed-parts ledger
+         with per-cut Undo. No Mosaic, no transcription, no auto-advance. -->
+    <div class="modal-overlay" id="clipEditingModalOverlay" style="display: none; position: fixed; inset: 0; background: rgba(28, 25, 23, 0.5); backdrop-filter: blur(4px); z-index: 1100; align-items: center; justify-content: center;">
+        <div class="modal-card" style="background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px; max-width: 780px; width: 94%; max-height: 92vh; display: flex; flex-direction: column; box-shadow: 0 20px 40px rgba(0,0,0,0.15); overflow: hidden;">
+            <div style="padding: 0.9rem 1.25rem; border-bottom: 1px solid var(--border-color); display: flex; align-items: center; justify-content: space-between; background: var(--bg-light);">
+                <div>
+                    <h3 id="clipEditingModalTitle" style="font-family: var(--font-sans); font-size: 1.05rem; font-weight: 700; color: var(--text-dark-primary); margin: 0;">Editing</h3>
+                    <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 0.15rem; font-family: var(--font-mono);" id="clipEditingModalSubtitle">word-level delete + joins + ledger</div>
+                </div>
+                <button class="icon-btn" id="closeClipEditingModalBtn" style="font-size: 1rem; cursor: pointer;">✖</button>
+            </div>
+            <div style="padding: 1rem 1.25rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.85rem; flex-grow: 1;">
+                <div id="clipEditingModalMsg" style="font-size: 0.78rem; font-family: var(--font-mono); color: var(--text-main); background: var(--bg-light); border: 1px solid var(--border-color); border-radius: 8px; padding: 0.5rem 0.7rem; user-select: text; word-break: break-word;">Ready.</div>
+                <div id="clipEditingModalDuration" style="font-size: 0.8rem; font-family: var(--font-mono); color: var(--text-main);">Duration: —</div>
+                <div style="display: flex; flex-direction: column; gap: 0.4rem;">
+                    <div style="font-size: 0.74rem; font-weight: 700; font-family: var(--font-mono); text-transform: uppercase;">Words (click a word, then another, to select a phrase)</div>
+                    <div id="clipEditingModalWords" style="border: 1px solid var(--border-color); border-radius: 8px; padding: 0.7rem; font-size: 0.85rem; line-height: 2.0; max-height: 220px; overflow-y: auto; background: #f8fafc; user-select: none;"></div>
+                    <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                        <button class="btn btn-primary btn-mini" id="clipEditingDeleteBtn" style="padding: 0.35rem 1rem; font-size: 0.78rem; font-weight: 600;" disabled>Delete selection</button>
+                        <button class="btn btn-secondary btn-mini" id="clipEditingClearSelBtn" style="padding: 0.35rem 0.85rem; font-size: 0.78rem;">Clear</button>
+                        <span id="clipEditingSelLabel" style="font-size: 0.76rem; font-family: var(--font-mono); color: var(--text-muted);">no selection</span>
+                    </div>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 0.4rem; border-top: 1px solid var(--border-color); padding-top: 0.75rem;">
+                    <div style="font-size: 0.74rem; font-weight: 700; font-family: var(--font-mono); text-transform: uppercase;">Joins (5ms crossfade — 3s before / 3s after)</div>
+                    <div id="clipEditingModalJoins" style="display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.8rem; font-family: var(--font-mono);">No joins yet — delete a phrase to create one.</div>
+                    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                        <button class="btn btn-secondary btn-mini" id="clipEditingJoinPrevBtn" style="padding: 0.3rem 0.7rem; font-size: 0.76rem;">◀ Prev</button>
+                        <button class="btn btn-secondary btn-mini" id="clipEditingJoinPlayBtn" style="padding: 0.3rem 0.9rem; font-size: 0.76rem; font-weight: 600;">▶ Join audition</button>
+                        <button class="btn btn-secondary btn-mini" id="clipEditingJoinNextBtn" style="padding: 0.3rem 0.7rem; font-size: 0.76rem;">Next ▶</button>
+                        <span id="clipEditingJoinLabel" style="font-size: 0.76rem; font-family: var(--font-mono); color: var(--text-muted);"></span>
+                    </div>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 0.4rem; border-top: 1px solid var(--border-color); padding-top: 0.75rem;">
+                    <div style="font-size: 0.74rem; font-weight: 700; font-family: var(--font-mono); text-transform: uppercase;">Removed parts</div>
+                    <div id="clipEditingModalLedger" style="display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.8rem;">Nothing removed.</div>
+                </div>
+            </div>
+            <div style="padding: 0.8rem 1.25rem; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 0.6rem; background: var(--bg-light);">
+                <button class="btn btn-secondary btn-mini" id="clipEditingRefreshBtn" style="padding: 0.35rem 0.85rem; font-size: 0.78rem;">Refresh</button>
+                <button class="btn btn-secondary btn-mini" id="closeClipEditingModalBtn2" style="padding: 0.35rem 0.85rem; font-size: 0.78rem;">Close</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Issue 214: Dedicated Clip Audio Preview Modal (independent from bottom full-episode bar) -->
     <div class="export-modal-overlay" id="clipAudioModalOverlay" style="display: none; z-index: 3200;">
         <div class="export-modal" style="max-width: 640px; width: 92vw; padding: 0; overflow: hidden;">
@@ -3032,6 +3079,302 @@ async function hsRefreshStrip(url, elId) {
             activeTextClipIndex = null;
         }
 
+        // Issue 294: Cutroom word-level Editing modal. Single contiguous
+        // selection (click + click), Delete -> /clip-excise, per-cut Undo ->
+        // /clip-unexcise, joins auditioned from fresh source-audio slices.
+        // No auto-advance: after a delete the user manually picks the next
+        // clip (manual-next-clip rule). Never touches Mosaic/transcription.
+        let editingModalState = null;
+        function editingFmtT(s) {
+            const v = Math.max(0, parseFloat(s) || 0);
+            const m = Math.floor(v / 60);
+            const sec = v - m * 60;
+            return m + ':' + (sec < 10 ? '0' : '') + sec.toFixed(1);
+        }
+        function editingSetMsg(t) {
+            const el = document.getElementById('clipEditingModalMsg');
+            if (el) el.textContent = t;
+        }
+        function openClipEditingModal(clipIndex) {
+            if (clipIndex === undefined || clipIndex === null || !clips[clipIndex]) return;
+            const clip = clips[clipIndex];
+            if (!clip.locked) {
+                updateStateBar(`Editing needs a locked clip — lock Part ${clip.num} first.`);
+                return;
+            }
+            editingModalState = {
+                clipIndex, clipNum: clip.num, projectId: activeProjectId,
+                words: [], joins: [], ledger: [], duration: null, bodyDuration: null,
+                anchor: null, selA: null, selB: null, joinIdx: 0, audio: null, reqToken: 0,
+            };
+            document.getElementById('clipEditingModalTitle').textContent =
+                `Cutroom P${clip.num} — word editing${clip.title ? ' — ' + clip.title : ''}`;
+            document.getElementById('clipEditingModalSubtitle').textContent =
+                `Episode ${currentEpisodeNum()} | Part ${clip.num} | locked | manual next clip (no auto-advance)`;
+            document.getElementById('clipEditingModalOverlay').style.display = 'flex';
+            editingSetMsg('Loading words…');
+            editingReload();
+        }
+        function closeClipEditingModal() {
+            try { if (editingModalState && editingModalState.audio) editingModalState.audio.pause(); } catch (e) {}
+            editingModalState = null;
+            document.getElementById('clipEditingModalOverlay').style.display = 'none';
+        }
+        async function editingReload() {
+            const st = editingModalState;
+            if (!st) return;
+            const token = ++st.reqToken;
+            st.anchor = st.selA = st.selB = null;
+            editingRenderSel();
+            try {
+                const [rw, rj] = await Promise.all([
+                    fetch(`/clip-words?id=${encodeURIComponent(st.projectId)}&num=${encodeURIComponent(st.clipNum)}`, { method: 'POST' }),
+                    fetch(`/clip-joins?id=${encodeURIComponent(st.projectId)}&num=${encodeURIComponent(st.clipNum)}`, { method: 'POST' }),
+                ]);
+                const dw = await rw.json();
+                const dj = await rj.json();
+                if (!rw.ok || dw.success === false) throw new Error((dw && dw.error) || ('HTTP ' + rw.status));
+                if (!rj.ok || dj.success === false) throw new Error((dj && dj.error) || ('HTTP ' + rj.status));
+                if (editingModalState !== st || st.reqToken !== token) return;
+                st.words = Array.isArray(dw.words) ? dw.words : [];
+                st.bodyDuration = dw.body_duration;
+                st.joins = Array.isArray(dj.joins) ? dj.joins : [];
+                st.ledger = Array.isArray(dj.ledger) ? dj.ledger : [];
+                st.duration = dj.duration;
+                if (st.joinIdx >= st.joins.length) st.joinIdx = 0;
+                editingRenderWords();
+                editingRenderJoins();
+                editingRenderLedger();
+                editingRenderDuration();
+                editingSetMsg(`Loaded ${st.words.length} words (${dw.vintage || 'stored'}), ${st.joins.length} joins, ${st.ledger.length} removed parts. Predicted duration ${st.duration}s incl intro/outro.`);
+            } catch (e) {
+                if (editingModalState !== st || st.reqToken !== token) return;
+                editingSetMsg('Load failed: ' + (e && e.message ? e.message : e));
+            }
+        }
+        function editingRenderDuration() {
+            const st = editingModalState;
+            const el = document.getElementById('clipEditingModalDuration');
+            if (!st || !el) return;
+            el.textContent = `Duration: predicted ${st.duration}s incl intro/outro (body ${st.bodyDuration}s) — updates live on delete/undo.`;
+        }
+        function editingRenderWords() {
+            const st = editingModalState;
+            const box = document.getElementById('clipEditingModalWords');
+            if (!st || !box) return;
+            box.innerHTML = '';
+            st.words.forEach((w, i) => {
+                const sp = document.createElement('span');
+                sp.textContent = w.word;
+                sp.title = `${editingFmtT(w.start)} → ${editingFmtT(w.end)}`;
+                sp.dataset.i = i;
+                const inSel = st.selA !== null && st.selB !== null && i >= st.selA && i <= st.selB;
+                sp.style.cssText = `cursor:pointer;padding:0 2px;border-radius:3px;${inSel ? 'background:#4f46e5;color:#fff;' : ''}`;
+                sp.addEventListener('click', () => editingWordClick(i));
+                box.appendChild(sp);
+                box.appendChild(document.createTextNode(' '));
+            });
+        }
+        function editingWordClick(i) {
+            const st = editingModalState;
+            if (!st || !st.words[i]) return;
+            if (st.anchor === null || (st.selA !== null && st.selB !== null && st.selA !== st.selB)) {
+                st.anchor = i; st.selA = i; st.selB = i;
+            } else {
+                st.selA = Math.min(st.anchor, i);
+                st.selB = Math.max(st.anchor, i);
+            }
+            editingRenderWords();
+            editingRenderSel();
+        }
+        function editingRenderSel() {
+            const st = editingModalState;
+            const btn = document.getElementById('clipEditingDeleteBtn');
+            const lab = document.getElementById('clipEditingSelLabel');
+            if (!st || !btn || !lab) return;
+            if (st.selA === null || !st.words.length) {
+                btn.disabled = true;
+                lab.textContent = 'no selection';
+                return;
+            }
+            const a = st.words[st.selA];
+            const b = st.words[st.selB];
+            const s = Math.min(a.start, b.start);
+            const e = Math.max(a.end, b.end);
+            const txt = st.words.slice(st.selA, st.selB + 1).map(w => w.word).join(' ');
+            btn.disabled = false;
+            lab.textContent = `${editingFmtT(s)}–${editingFmtT(e)} (${(e - s).toFixed(1)}s): “${txt.slice(0, 80)}${txt.length > 80 ? '…' : ''}”`;
+            st.selStart = s; st.selEnd = e;
+        }
+        async function editingDoDelete() {
+            const st = editingModalState;
+            if (!st || st.selStart === undefined || st.selEnd === undefined) return;
+            const btn = document.getElementById('clipEditingDeleteBtn');
+            if (btn) btn.disabled = true;
+            editingSetMsg(`Deleting ${editingFmtT(st.selStart)}–${editingFmtT(st.selEnd)}…`);
+            try {
+                const res = await fetch(`/clip-excise?id=${encodeURIComponent(st.projectId)}&num=${encodeURIComponent(st.clipNum)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ranges: [{ start: st.selStart, end: st.selEnd }] }),
+                });
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+                if (d.success === false) {
+                    editingSetMsg(`Delete refused (${d.reason || 'refused'}): ${d.error}`);
+                    if (btn) btn.disabled = false;
+                    return;
+                }
+                const clip = clips[st.clipIndex];
+                if (clip && Array.isArray(d.excisions)) {
+                    clip.excisions = d.excisions;
+                    refreshClipDurationPill(st.clipIndex);
+                }
+                st.joins = d.joins || [];
+                st.ledger = d.ledger || [];
+                st.duration = d.duration;
+                st.joinIdx = 0;
+                editingRenderJoins();
+                editingRenderLedger();
+                editingRenderDuration();
+                const job = d.job && (d.job.job_id || d.job.id);
+                editingSetMsg(`Delete accepted (${(d.entries || []).join(', ')}, ${d.removed_s}s removed). Draft recompiling${job ? ' (job ' + job + ')' : ''} — words reload below; Mosaic untouched.`);
+                editingReloadWordsOnly(st);
+            } catch (e) {
+                editingSetMsg('Delete failed: ' + (e && e.message ? e.message : e));
+                if (btn) btn.disabled = false;
+            }
+        }
+        async function editingReloadWordsOnly(st) {
+            const token = ++st.reqToken;
+            st.anchor = st.selA = st.selB = null;
+            editingRenderSel();
+            try {
+                const res = await fetch(`/clip-words?id=${encodeURIComponent(st.projectId)}&num=${encodeURIComponent(st.clipNum)}`, { method: 'POST' });
+                const d = await res.json();
+                if (!res.ok || d.success === false) throw new Error((d && d.error) || ('HTTP ' + res.status));
+                if (editingModalState !== st || st.reqToken !== token) return;
+                st.words = Array.isArray(d.words) ? d.words : [];
+                st.bodyDuration = d.body_duration;
+                editingRenderWords();
+                editingRenderDuration();
+            } catch (e) {
+                if (editingModalState !== st || st.reqToken !== token) return;
+                editingSetMsg('Words reload failed: ' + (e && e.message ? e.message : e));
+            }
+        }
+        function editingRenderJoins() {
+            const st = editingModalState;
+            const box = document.getElementById('clipEditingModalJoins');
+            const lab = document.getElementById('clipEditingJoinLabel');
+            if (!st || !box) return;
+            box.innerHTML = '';
+            if (!st.joins.length) {
+                box.textContent = 'No joins yet — delete a phrase to create one.';
+                if (lab) lab.textContent = '';
+                return;
+            }
+            st.joins.forEach((j, i) => {
+                const row = document.createElement('div');
+                const cur = i === st.joinIdx ? '▶ ' : '';
+                row.textContent = `${cur}join ${i + 1}/${st.joins.length}: body ${editingFmtT(j.body)} (ep ${editingFmtT(j.before_ep)} ⨝ ${editingFmtT(j.after_ep)})${j.entry ? ' [' + j.entry + ']' : ''}`;
+                row.style.cssText = `cursor:pointer;${i === st.joinIdx ? 'font-weight:700;' : ''}`;
+                row.addEventListener('click', () => { st.joinIdx = i; editingRenderJoins(); editingPlayJoin(); });
+                box.appendChild(row);
+            });
+            if (lab) {
+                const j = st.joins[st.joinIdx];
+                lab.textContent = j ? `join ${st.joinIdx + 1}/${st.joins.length} @ body ${editingFmtT(j.body)}` : '';
+            }
+        }
+        async function editingPlayJoin() {
+            const st = editingModalState;
+            if (!st || !st.joins.length) return;
+            const j = st.joins[st.joinIdx];
+            if (!j) return;
+            try { if (st.audio) st.audio.pause(); } catch (e) {}
+            editingSetMsg(`Auditioning join ${st.joinIdx + 1}/${st.joins.length} (body ${editingFmtT(j.body)})…`);
+            try {
+                const res = await fetch(`/clip-join-audio?id=${encodeURIComponent(st.projectId)}&num=${encodeURIComponent(st.clipNum)}&join=${st.joinIdx}`, { method: 'POST' });
+                if (!res.ok) {
+                    let msg = 'HTTP ' + res.status;
+                    try { const d = await res.json(); msg = d.error || msg; } catch (e) {}
+                    throw new Error(msg);
+                }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const au = new Audio(url);
+                st.audio = au;
+                au.onended = () => { try { URL.revokeObjectURL(url); } catch (e) {} };
+                await au.play();
+                editingSetMsg(`Playing join ${st.joinIdx + 1}/${st.joins.length}: 3s before + 3s after the cut (5ms crossfade).`);
+            } catch (e) {
+                editingSetMsg('Join audition failed: ' + (e && e.message ? e.message : e));
+            }
+        }
+        function editingRenderLedger() {
+            const st = editingModalState;
+            const box = document.getElementById('clipEditingModalLedger');
+            if (!st || !box) return;
+            box.innerHTML = '';
+            if (!st.ledger.length) {
+                box.textContent = 'Nothing removed.';
+                return;
+            }
+            st.ledger.forEach((item, i) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;';
+                const txt = document.createElement('span');
+                const range = (item.start_body !== null && item.start_body !== undefined)
+                    ? `${editingFmtT(item.start_body)}–${editingFmtT(item.end_body)}`
+                    : 'range pending';
+                txt.textContent = `${i + 1}. ${range} “${(item.text || '').slice(0, 120)}” ${item.seconds}s (ep ${editingFmtT(item.start_ep)}–${editingFmtT(item.end_ep)}) [${item.entry}]`;
+                txt.style.cssText = 'font-family:var(--font-mono);user-select:text;';
+                const btn = document.createElement('button');
+                btn.textContent = 'Undo';
+                btn.className = 'btn btn-secondary btn-mini';
+                btn.style.cssText = 'padding:0.2rem 0.7rem;font-size:0.74rem;';
+                btn.addEventListener('click', () => editingDoUndo(item.entry));
+                row.appendChild(txt);
+                row.appendChild(btn);
+                box.appendChild(row);
+            });
+        }
+        async function editingDoUndo(entry) {
+            const st = editingModalState;
+            if (!st || !entry) return;
+            editingSetMsg(`Undoing ${entry}…`);
+            try {
+                const res = await fetch(`/clip-unexcise?id=${encodeURIComponent(st.projectId)}&num=${encodeURIComponent(st.clipNum)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ entry }),
+                });
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+                if (d.success === false) {
+                    editingSetMsg(`Undo refused (${d.reason || 'refused'}): ${d.error}`);
+                    return;
+                }
+                const clip = clips[st.clipIndex];
+                if (clip && Array.isArray(d.excisions)) {
+                    clip.excisions = d.excisions;
+                    refreshClipDurationPill(st.clipIndex);
+                }
+                st.joins = d.joins || [];
+                st.ledger = d.ledger || [];
+                st.duration = d.duration;
+                st.joinIdx = 0;
+                editingRenderJoins();
+                editingRenderLedger();
+                editingRenderDuration();
+                editingSetMsg(`Undone ${entry} — words reload below; draft recompiling.`);
+                editingReloadWordsOnly(st);
+            } catch (e) {
+                editingSetMsg('Undo failed: ' + (e && e.message ? e.message : e));
+            }
+        }
+
         // Setup Event Listeners for Clip Captions Modal
         document.addEventListener('DOMContentLoaded', () => {
             const modal = document.getElementById('clipTextModalOverlay');
@@ -3049,6 +3392,43 @@ async function hsRefreshStrip(url, elId) {
                     if (e.target === modal) closeClipTextModal();
                 });
             }
+
+            // Issue 294: Editing modal static wiring (state lives in
+            // editingModalState; open/close per clip).
+            const edModal = document.getElementById('clipEditingModalOverlay');
+            const edClose = document.getElementById('closeClipEditingModalBtn');
+            const edClose2 = document.getElementById('closeClipEditingModalBtn2');
+            const edRefresh = document.getElementById('clipEditingRefreshBtn');
+            const edDelete = document.getElementById('clipEditingDeleteBtn');
+            const edClear = document.getElementById('clipEditingClearSelBtn');
+            const edPrev = document.getElementById('clipEditingJoinPrevBtn');
+            const edPlay = document.getElementById('clipEditingJoinPlayBtn');
+            const edNext = document.getElementById('clipEditingJoinNextBtn');
+            if (edClose) edClose.addEventListener('click', closeClipEditingModal);
+            if (edClose2) edClose2.addEventListener('click', closeClipEditingModal);
+            if (edModal) {
+                edModal.addEventListener('click', (e) => {
+                    if (e.target === edModal) closeClipEditingModal();
+                });
+            }
+            if (edRefresh) edRefresh.addEventListener('click', () => editingReload());
+            if (edDelete) edDelete.addEventListener('click', () => editingDoDelete());
+            if (edClear) edClear.addEventListener('click', () => {
+                if (!editingModalState) return;
+                editingModalState.anchor = editingModalState.selA = editingModalState.selB = null;
+                editingModalState.selStart = editingModalState.selEnd = undefined;
+                editingRenderWords();
+                editingRenderSel();
+            });
+            const edStep = (d) => {
+                const st = editingModalState;
+                if (!st || !st.joins.length) return;
+                st.joinIdx = (st.joinIdx + d + st.joins.length) % st.joins.length;
+                editingRenderJoins();
+            };
+            if (edPrev) edPrev.addEventListener('click', () => edStep(-1));
+            if (edNext) edNext.addEventListener('click', () => edStep(1));
+            if (edPlay) edPlay.addEventListener('click', () => editingPlayJoin());
 
 
             if (revertBtn) revertBtn.addEventListener('click', async () => {
@@ -8449,6 +8829,12 @@ async function hsRefreshStrip(url, elId) {
                     mosaicBtnHtml = `<button class="btn btn-mini btn-card-mosaic btn-status-gray" style="font-weight: 600; opacity: 0.4; cursor: not-allowed;" disabled title="Lock clip first to enable Mosaic">🌌 Mosaic</button>`;
                 }
 
+                // Issue 294: word-level Editing modal — locked clips only (the
+                // server also gates mutations on locked; unlocked refuses).
+                const editingBtnHtml = isLocked
+                    ? `<button class="btn btn-secondary btn-mini btn-card-text" id="editingCardBtn_${index}" data-index="${index}" style="font-weight:600;" title="Word-level editing: delete phrases, audition joins, removed-words ledger">✂️ Editing</button>`
+                    : `<button class="btn btn-secondary btn-mini btn-card-text btn-status-gray" style="font-weight:600; opacity:0.4; cursor:not-allowed;" disabled title="Lock clip first to enable word editing">✂️ Editing</button>`;
+
                 // Issue 292: parallel-Manim toggle (default ON). Same lock
                 // gating as Mosaic; unchecking writes parallel_toc=false.
                 const parallelOn = clip.parallel_toc !== false;
@@ -8498,6 +8884,7 @@ async function hsRefreshStrip(url, elId) {
                                 <div style="width: 1px; height: 16px; background: var(--border-color); margin: 0 0.1rem;"></div>
                                 
                                 <button class="btn btn-secondary btn-mini btn-card-text" id="textCardBtn_${index}" data-index="${index}" style="font-weight:600;" title="View, edit, and align 1080×1920 burned ASS captions & spoken transcript">💬 Captions</button>
+                                ${editingBtnHtml}
                                 ${infographicBtnHtml}
                                 ${parallelToggleHtml}
                                 ${mosaicBtnHtml}
@@ -8561,6 +8948,11 @@ async function hsRefreshStrip(url, elId) {
                 card.querySelector(`#textCardBtn_${index}`)?.addEventListener('click', function(e) {
                     e.stopPropagation();
                     openClipTextModal(index);
+                });
+
+                card.querySelector(`#editingCardBtn_${index}`)?.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                    openClipEditingModal(index);
                 });
 
                 card.querySelector(`#parallelManimToggle_${index}`)?.addEventListener('change', function(e) {
