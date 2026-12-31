@@ -6600,11 +6600,13 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         elif parsed_url.path == '/clip-excise':
             # Issue 294 Req 1: delete interior word/phrase selections.
+            # Issue 296: pre-lock gate — refuses locked clips (unlock to
+            # edit; editing invalidates the downstream Mosaic run).
             # Body {id, num, ranges: [{start, end}]} in body seconds.
             # One entry id per range (per-cut Undo). Interior cuts join with
             # a 5ms crossfade; edge trims are recorded without a join;
             # music-only selections and whole-segment-emptying deletes are
-            # refused with a reason. Locked-gated. Persists episode-based
+            # refused with a reason. Persists episode-based
             # excision records (with removed text + entry id), pops the same
             # downstream sigs /draft-accept pops, and starts the same async
             # draft compile (skip_whisper) so words/timings rebuild.
@@ -6636,14 +6638,14 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                         {"success": False, "reason": reason,
                          "error": msg}).encode('utf-8'))
 
-                if not target_clip.get("locked"):
+                if target_clip.get("locked"):
                     self.send_response(403)
                     self.send_header('Content-type', 'application/json')
                     self.send_header('Access-Control-Allow-Origin', '*')
                     self.end_headers()
                     self.wfile.write(json.dumps(
-                        {"success": False, "reason": "unlocked",
-                         "error": f"Clip {clip_num} is unlocked. Lock clip before editing."}).encode('utf-8'))
+                        {"success": False, "reason": "locked",
+                         "error": f"Clip {clip_num} is locked. Unlock clip to edit — editing invalidates the Mosaic run and draft."}).encode('utf-8'))
                     return
                 pieces, body_total = _editing_body_pieces(target_clip)
                 if body_total <= 0:
@@ -6808,14 +6810,14 @@ class RangeHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
                 target_clip = next((c for c in plan_data if str(c.get("num")) == clip_num), None)
                 if target_clip is None:
                     raise ValueError(f"Clip {clip_num} not found in plan for {project_id}.")
-                if not target_clip.get("locked"):
+                if target_clip.get("locked"):
                     self.send_response(403)
                     self.send_header('Content-type', 'application/json')
                     self.send_header('Access-Control-Allow-Origin', '*')
                     self.end_headers()
                     self.wfile.write(json.dumps(
-                        {"success": False, "reason": "unlocked",
-                         "error": f"Clip {clip_num} is unlocked. Lock clip before editing."}).encode('utf-8'))
+                        {"success": False, "reason": "locked",
+                         "error": f"Clip {clip_num} is locked. Unlock clip to edit — editing invalidates the Mosaic run and draft."}).encode('utf-8'))
                     return
                 _before = list(target_clip.get("excisions") or [])
                 _after = [x for x in _before

@@ -167,21 +167,24 @@ class TestIssue294Endpoints(unittest.TestCase):
         seg = RUN_CURATOR_SRC.split("'%s'" % route)[1]
         return seg.split("'%s'" % nxt)[0]
 
-    def test_routes_present_and_locked_gated(self):
+    def test_routes_present_and_prelock_gated(self):
+        # Issue 296: mutations refuse LOCKED clips (pre-lock gate) — the
+        # 294 locked-only polarity is superseded.
         for route in ("'/clip-words'", "'/clip-joins'", "'/clip-join-audio'",
                       "'/clip-excise'", "'/clip-unexcise'"):
             self.assertIn(route, RUN_CURATOR_SRC, route)
         for route, nxt in (("/clip-excise", "/clip-unexcise"),
                            ("/clip-unexcise", "/draft-accept")):
             block = self._block(route, nxt)
-            self.assertIn('target_clip.get("locked")', block, route)
+            self.assertIn('if target_clip.get("locked"):', block, route)
             self.assertIn("403", block, route)
+            self.assertIn('"reason": "locked"', block, route)
 
     def test_refusals_reported_never_substituted(self):
         excise = self._block("/clip-excise", "/clip-unexcise")
         for reason in ("music-only", "would-empty-segment",
                        "range-out-of-bounds", "already-excised",
-                       "unknown-entry", "unlocked"):
+                       "unknown-entry", "locked"):
             self.assertIn('"%s"' % reason, RUN_CURATOR_SRC, reason)
         # Refusals are success:false with a reason, not a swapped file.
         self.assertIn('"success": False, "reason"', excise)
@@ -241,8 +244,11 @@ class TestIssue294Modal(unittest.TestCase):
                       "/clip-excise", "/clip-unexcise", "/clip-words",
                       "/clip-joins", "/clip-join-audio"):
             self.assertIn(token, CURATOR_HTML, token)
-        # Locked gating mirrors Mosaic (disabled grey when unlocked).
-        self.assertIn("Lock clip first to enable word editing", CURATOR_HTML)
+        # Issue 296 pre-lock gate: active when unlocked, disabled grey
+        # with a reason when locked.
+        self.assertIn("const editingBtnHtml = !isLocked", CURATOR_HTML)
+        self.assertIn("Locked — unlock clip to edit words", CURATOR_HTML)
+        self.assertIn("if (clip.locked)", CURATOR_HTML)
 
     def test_modal_never_starts_runs_or_advances(self):
         # Scope to the added regions only (the page has pre-existing

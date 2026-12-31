@@ -3098,8 +3098,9 @@ async function hsRefreshStrip(url, elId) {
         function openClipEditingModal(clipIndex) {
             if (clipIndex === undefined || clipIndex === null || !clips[clipIndex]) return;
             const clip = clips[clipIndex];
-            if (!clip.locked) {
-                updateStateBar(`Editing needs a locked clip — lock Part ${clip.num} first.`);
+            // Issue 296: pre-lock gate — locked clips refuse with a reason.
+            if (clip.locked) {
+                updateStateBar(`Part ${clip.num} is locked — unlock it to edit words (editing invalidates the Mosaic run and draft).`);
                 return;
             }
             editingModalState = {
@@ -3110,7 +3111,7 @@ async function hsRefreshStrip(url, elId) {
             document.getElementById('clipEditingModalTitle').textContent =
                 `Cutroom P${clip.num} — word editing${clip.title ? ' — ' + clip.title : ''}`;
             document.getElementById('clipEditingModalSubtitle').textContent =
-                `Episode ${currentEpisodeNum()} | Part ${clip.num} | locked | manual next clip (no auto-advance)`;
+                `Episode ${currentEpisodeNum()} | Part ${clip.num} | unlocked — pre-lock editing | manual next clip (no auto-advance)`;
             document.getElementById('clipEditingModalOverlay').style.display = 'flex';
             editingSetMsg('Loading words…');
             editingReload();
@@ -3238,7 +3239,7 @@ async function hsRefreshStrip(url, elId) {
                 editingRenderLedger();
                 editingRenderDuration();
                 const job = d.job && (d.job.job_id || d.job.id);
-                editingSetMsg(`Delete accepted (${(d.entries || []).join(', ')}, ${d.removed_s}s removed). Draft recompiling${job ? ' (job ' + job + ')' : ''} — words reload below; Mosaic untouched.`);
+                editingSetMsg(`Delete accepted (${(d.entries || []).join(', ')}, ${d.removed_s}s removed). Draft recompiling${job ? ' (job ' + job + ')' : ''} — words reload below; no Mosaic run started.`);
                 editingReloadWordsOnly(st);
             } catch (e) {
                 editingSetMsg('Delete failed: ' + (e && e.message ? e.message : e));
@@ -8829,11 +8830,13 @@ async function hsRefreshStrip(url, elId) {
                     mosaicBtnHtml = `<button class="btn btn-mini btn-card-mosaic btn-status-gray" style="font-weight: 600; opacity: 0.4; cursor: not-allowed;" disabled title="Lock clip first to enable Mosaic">🌌 Mosaic</button>`;
                 }
 
-                // Issue 294: word-level Editing modal — locked clips only (the
-                // server also gates mutations on locked; unlocked refuses).
-                const editingBtnHtml = isLocked
+                // Issue 294: word-level Editing modal. Issue 296: pre-lock
+                // gate — active on unlocked clips; disabled with a reason
+                // once locked (the server refuses locked mutations; editing
+                // invalidates the downstream Mosaic run).
+                const editingBtnHtml = !isLocked
                     ? `<button class="btn btn-secondary btn-mini btn-card-text" id="editingCardBtn_${index}" data-index="${index}" style="font-weight:600;" title="Word-level editing: delete phrases, audition joins, removed-words ledger">✂️ Editing</button>`
-                    : `<button class="btn btn-secondary btn-mini btn-card-text btn-status-gray" style="font-weight:600; opacity:0.4; cursor:not-allowed;" disabled title="Lock clip first to enable word editing">✂️ Editing</button>`;
+                    : `<button class="btn btn-secondary btn-mini btn-card-text btn-status-gray" style="font-weight:600; opacity:0.4; cursor:not-allowed;" disabled title="Locked — unlock clip to edit words (editing invalidates the Mosaic run and draft)">✂️ Editing</button>`;
 
                 // Issue 292: parallel-Manim toggle (default ON). Same lock
                 // gating as Mosaic; unchecking writes parallel_toc=false.
